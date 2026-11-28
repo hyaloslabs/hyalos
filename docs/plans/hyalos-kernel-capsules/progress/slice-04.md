@@ -95,7 +95,15 @@ CI runs each line with it (below).
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+CI run 46173376852 on `96ddcb2fd45185381b315df7ade86cae2ddcbe15`, the commit that holds this slice's
+code: `gh run view 46173376852 --json conclusion,headSha --jq '.conclusion + " " + .headSha'` gives
+`success 96ddcb2fd45185381b315df7ade86cae2ddcbe15`. Both jobs ran with `HYALOS_REQUIRE_KVM: 1`, so a KVM
+leg could not skip:
+
+- `hyalos-os` (job 141066630299): all 17 of this slice's tests ok (`grants_tests::capsules_…`, 15;
+  `capsules_4_2_…`; `capsules_4_3_…`), every S-04 and S-05.1 row and 4.1 and 4.3 on both backends.
+- `hyalos-os (spike contract)` (job 141066630248): the same 17 ok, and the whole spike suite, with
+  `local_4_2_generate`, passed on this run.
 
 ## Deviations
 
