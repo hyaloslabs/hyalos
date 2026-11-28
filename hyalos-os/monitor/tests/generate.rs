@@ -1,0 +1,448 @@
+//! The SDK generator, `hyalos-os/generate/generate.py` (Slice 7 of
+//! `docs/plans/hyalos-kernel-capsules`: S-06.1's SDK side, S-09.1 to S-09.4, 7.1 to 7.4; ADR-018,
+//! ADR-028). Each test runs the generator with the host's `python3`, and the generated SDK under
+//! that `python3` with a stub `_hyalos` module in `sys.modules`, so no monitor is needed. A test
+//! that cannot run `python3` panics with `python3 is required`: it never skips.
+
+use hyalos_audit::{Contract, QUESTION_CEILING};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn generator() -> PathBuf {
+    root().join("generate/generate.py")
+}
+
+/// `python3 -I` with these arguments. A host where it cannot be started fails the test.
+fn python(args: &[&str]) -> Output {
+    Command::new("python3")
+        .arg("-I")
+        .args(args)
+        .output()
+        .unwrap_or_else(|_| panic!("python3 is required"))
+}
+
+/// A directory of this test's own.
+fn scratch(label: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("generate-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// What `generate.py <contract> <out>` did: its exit code and the file it wrote, if any.
+fn generate(dir: &Path, contract: &[u8]) -> (Option<i32>, Option<Vec<u8>>) {
+    let input = dir.join("contract");
+    let out = dir.join("sdk.py");
+    fs::write(&input, contract).unwrap();
+    let _ = fs::remove_file(&out);
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        input.to_str().unwrap(),
+        out.to_str().unwrap(),
+    ]);
+    (ran.status.code(), fs::read(&out).ok())
+}
+
+/// The SDK a contract the generator accepts gives.
+fn sdk_of(dir: &Path, contract: &[u8]) -> Vec<u8> {
+    match generate(dir, contract) {
+        (Some(0), Some(sdk)) => sdk,
+        other => panic!("refused: {other:?}"),
+    }
+}
+
+/// Runs `script` against the SDK under `python3`, with a stub `_hyalos` whose `infer` returns
+/// `answers` in turn and whose `read` serves `records` from the first data record. `script` sees
+/// `task` and fills `out`. The report holds `out`, every call the SDK made and the SDK's public
+/// names.
+const HARNESS: &str = r#"
+import json, sys, types
+sdk_path, answers, records, first, script = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+calls = []
+stub = types.ModuleType("_hyalos")
+def infer(schema, question):
+    calls.append(["infer", schema, question.decode()])
+    return answers.pop(0)
+def effect(kind, body):
+    calls.append(["effect", kind, body.hex()])
+def read(index):
+    calls.append(["read", index])
+    at = index - first
+    return bytes.fromhex(records[at]) if 0 <= at < len(records) else None
+def finish(result):
+    calls.append(["finish", result.decode()])
+stub.infer, stub.effect, stub.read, stub.finish = infer, effect, read, finish
+sys.modules["_hyalos"] = stub
+sdk = types.ModuleType("hyalos")
+exec(compile(open(sdk_path).read(), "hyalos", "exec"), sdk.__dict__)
+sys.modules["hyalos"] = sdk
+def public(value, prefix):
+    return [prefix + n for n in dir(value) if not n.startswith("_")]
+names = public(sdk, "")
+for member in ("ask", "notify"):
+    if hasattr(sdk.task, member):
+        names += public(getattr(sdk.task, member), member + ".")
+names += [n for n in public(sdk.task, "") if n not in ("ask", "notify")]
+out = {}
+exec(script, {"task": sdk.task, "out": out})
+print(json.dumps({"out": out, "calls": calls, "public": sorted(names)}))
+"#;
+
+fn run_sdk(dir: &Path, sdk: &[u8], answers: &[i32], records: &[&[u8]], script: &str) -> Value {
+    let sdk_path = dir.join("hyalos.py");
+    let harness = dir.join("harness.py");
+    fs::write(&sdk_path, sdk).unwrap();
+    fs::write(&harness, HARNESS).unwrap();
+    let records: Vec<String> = records.iter().map(hex).collect();
+    let ran = python(&[
+        harness.to_str().unwrap(),
+        sdk_path.to_str().unwrap(),
+        &json!(answers).to_string(),
+        &json!(records).to_string(),
+        "1",
+        script,
+    ]);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    serde_json::from_slice(&ran.stdout).unwrap()
+}
+
+fn hex(bytes: &&[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A canonical contract with these `asks` and `may_touch`, `code` 0, checked by `Contract::parse`.
+fn contract(asks: &str, may_touch: &str) -> Vec<u8> {
+    let text = format!(
+        r#"{{"asks":[{asks}],"may_touch":[{may_touch}],"questions":200,"code":0,"accepts":{{"records":200,"record_bytes":16384,"bytes":3276800}},"returns":{{"bytes":4096}}}}"#
+    );
+    assert!(Contract::parse(text.as_bytes()).is_some(), "{text}");
+    text.into_bytes()
+}
+
+/// S-06.1's three types, one schema each.
+fn typed_contract() -> Vec<u8> {
+    contract(
+        r#"{"id":0,"name":"flag","type":"bool"},{"id":1,"name":"severity","type":"int","min":1,"max":5},{"id":2,"name":"pick","type":"choice","choices":["a","b","c"]}"#,
+        "0",
+    )
+}
+
+/// What `task.ask.<name>` gives when the raw `infer` returns `raw`, and the raw call it made.
+fn asked(label: &str, name: &str, raw: i32) -> (Value, Value) {
+    let dir = scratch(label);
+    let sdk = sdk_of(&dir, &typed_contract());
+    let report = run_sdk(
+        &dir,
+        &sdk,
+        &[raw],
+        &[],
+        &format!("out['value'] = task.ask.{name}('a question')"),
+    );
+    (report["out"]["value"].clone(), report["calls"][0].clone())
+}
+
+// S-06.1, SDK side: the raw value comes back as the schema's type.
+
+#[test]
+fn capsules_s_06_1_e1_a_raw_bool_of_1_is_true_sdk() {
+    let (value, call) = asked("s-06-1-e1", "flag", 1);
+    assert_eq!(value, json!(true));
+    assert_eq!(call, json!(["infer", 0, "a question"]));
+}
+
+#[test]
+fn capsules_s_06_1_e2_a_raw_int_of_5_is_5_sdk() {
+    let (value, call) = asked("s-06-1-e2", "severity", 5);
+    assert_eq!(value, json!(5));
+    assert_eq!(call, json!(["infer", 1, "a question"]));
+}
+
+#[test]
+fn capsules_s_06_1_e3_a_raw_choice_of_1_is_b_sdk() {
+    let (value, call) = asked("s-06-1-e3", "pick", 1);
+    assert_eq!(value, json!("b"));
+    assert_eq!(call, json!(["infer", 2, "a question"]));
+}
+
+/// The corpus files in `good/` or `bad/`, by name.
+fn corpus(kind: &str) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(root().join("tasks/corpus").join(kind))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no {kind} corpus files");
+    files
+}
+
+// S-09.1 and S-09.4, generator side, on the corpus.
+
+#[test]
+fn capsules_s_09_1_every_good_contract_gives_the_same_sdk_twice_corpus() {
+    let dir = scratch("s-09-1");
+    for (name, bytes) in corpus("good") {
+        let first = sdk_of(&dir, &bytes);
+        let second = sdk_of(&dir, &bytes);
+        assert_eq!(first, second, "good/{name}");
+    }
+}
+
+#[test]
+fn capsules_s_09_4_every_non_canonical_contract_is_refused_and_nothing_written_corpus() {
+    let dir = scratch("s-09-4");
+    for (name, bytes) in corpus("bad") {
+        assert_eq!(generate(&dir, &bytes), (Some(1), None), "bad/{name}");
+    }
+}
+
+// S-09.2: the SDK's public names are exactly what the contract grants.
+
+#[test]
+fn capsules_s_09_2_e1_one_choice_schema_and_effect_0_give_one_ask_and_one_notify() {
+    let dir = scratch("s-09-2-e1");
+    let sdk = sdk_of(
+        &dir,
+        &contract(
+            r#"{"id":0,"name":"classify","type":"choice","choices":["bug","feature","security","other"]}"#,
+            "0",
+        ),
+    );
+    let report = run_sdk(&dir, &sdk, &[], &[], "task.notify.team(b'hello')");
+    assert_eq!(
+        report["public"],
+        json!([
+            "ask.classify",
+            "finish",
+            "notify.team",
+            "read_inputs",
+            "task"
+        ])
+    );
+    assert_eq!(report["calls"], json!([["effect", 0, "68656c6c6f"]]));
+}
+
+#[test]
+fn capsules_s_09_2_e2_one_bool_schema_and_no_effect_give_no_notify() {
+    let dir = scratch("s-09-2-e2");
+    let sdk = sdk_of(
+        &dir,
+        &contract(r#"{"id":0,"name":"flag","type":"bool"}"#, ""),
+    );
+    let report = run_sdk(&dir, &sdk, &[], &[], "");
+    assert_eq!(
+        report["public"],
+        json!(["ask.flag", "finish", "read_inputs", "task"])
+    );
+}
+
+// S-09.3.e1: the generator never reaches the monitor's or the audit's build.
+
+/// Every `.rs` file under `dir`, skipping build output.
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n != "target") {
+                sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn capsules_s_09_3_e1_no_build_step_runs_or_embeds_the_generator_or_an_sdk() {
+    let includes = [concat!("include", "_str!("), concat!("include", "_bytes!(")];
+    let mut files = Vec::new();
+    sources(&root().join("monitor"), &mut files);
+    sources(&root().join("audit"), &mut files);
+    assert!(files.len() > 10, "the sources were not found");
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        for include in includes {
+            for (at, _) in text.match_indices(include) {
+                let rest = &text[at + include.len()..];
+                let argument = &rest[..rest.find(')').unwrap_or(rest.len())];
+                assert!(
+                    !argument.contains(".py\""),
+                    "{} embeds a Python file: {argument}",
+                    file.display()
+                );
+            }
+        }
+    }
+    let mut scripts = Vec::new();
+    sources(&root(), &mut scripts);
+    let builds: Vec<&PathBuf> = scripts
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == "build.rs"))
+        .collect();
+    assert!(!builds.is_empty(), "no build script was found to read");
+    for build in builds {
+        let text = fs::read_to_string(build).unwrap();
+        for named in ["generate.py", "hyalos-os/generate/"] {
+            assert!(!text.contains(named), "{} names {named}", build.display());
+        }
+    }
+}
+
+// 7.1: the generator accepts exactly what `Contract::parse` accepts, and holds its ceiling.
+
+/// A corpus file's `<field>`: its name without its last `-` segment, as Slice 3's pairing reads it.
+fn field(name: &str) -> &str {
+    name.rsplit_once('-').map_or(name, |(field, _)| field)
+}
+
+#[test]
+fn capsules_7_1_the_generator_and_contract_parse_agree_on_the_corpus() {
+    let dir = scratch("7-1");
+    let good = corpus("good");
+    for (name, bytes) in &good {
+        assert!(Contract::parse(bytes).is_some(), "good/{name}");
+        assert_eq!(generate(&dir, bytes).0, Some(0), "good/{name}");
+    }
+    for (name, bytes) in corpus("bad") {
+        assert!(Contract::parse(&bytes).is_none(), "bad/{name}");
+        assert_eq!(generate(&dir, &bytes).0, Some(1), "bad/{name}");
+        // Its good twin, one path apart (Slice 3's 3.1), is accepted by both, so each refusal is
+        // for that one path.
+        for (twin, twin_bytes) in good.iter().filter(|(g, _)| field(g) == field(&name)) {
+            assert!(Contract::parse(twin_bytes).is_some(), "good/{twin}");
+            assert_eq!(generate(&dir, twin_bytes).0, Some(0), "good/{twin}");
+        }
+    }
+    let base = fs::read(root().join("tasks/corpus/base")).unwrap();
+    assert_eq!(generate(&dir, &base).0, Some(0), "the base");
+    let source = fs::read_to_string(generator()).unwrap();
+    let ceilings: Vec<u32> = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("QUESTION_CEILING = "))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert_eq!(ceilings, [QUESTION_CEILING]);
+    // Usage errors are exit 2, and write nothing.
+    let ran = python(&[generator().to_str().unwrap(), "only-one"]);
+    assert_eq!(ran.status.code(), Some(2));
+}
+
+// 7.2: a data record that is not UTF-8 is skipped before any question is asked.
+
+#[test]
+fn capsules_7_2_a_record_that_is_not_utf8_is_skipped_before_any_question() {
+    let dir = scratch("7-2");
+    let sdk = sdk_of(&dir, &typed_contract());
+    let records: [&[u8]; 4] = [
+        b"457\tfix a crash",
+        b"\xff\xfe",
+        b"\xed\xa0\x80",
+        "café".as_bytes(),
+    ];
+    let report = run_sdk(
+        &dir,
+        &sdk,
+        &[1],
+        &records,
+        "out['records'] = task.read_inputs()\nout['flag'] = task.ask.flag(out['records'][0])",
+    );
+    assert_eq!(
+        report["out"]["records"],
+        json!(["457\tfix a crash", "café"])
+    );
+    let calls = report["calls"].as_array().unwrap();
+    // Every read, past the last record too, comes before the one question.
+    let asked = calls.iter().position(|c| c[0] == "infer").unwrap();
+    assert_eq!(asked, 5, "{calls:?}");
+    assert!(calls[..asked].iter().all(|c| c[0] == "read"));
+}
+
+// 7.3: a keyword name gets `_` appended until it is unused.
+
+#[test]
+fn capsules_7_3_a_class_and_class_underscore_pair_gives_two_underscores_and_one() {
+    let dir = scratch("7-3");
+    let pair = fs::read(root().join("tasks/corpus/good/keyword-collision")).unwrap();
+    assert!(Contract::parse(&pair).is_some());
+    let sdk = sdk_of(&dir, &pair);
+    let report = run_sdk(
+        &dir,
+        &sdk,
+        &[2, 1],
+        &[],
+        "out['class'] = task.ask.class__('q')\nout['class_'] = task.ask.class_('q')",
+    );
+    assert_eq!(
+        report["public"],
+        json!([
+            "ask.class_",
+            "ask.class__",
+            "ask.severity",
+            "finish",
+            "notify.team",
+            "read_inputs",
+            "task"
+        ])
+    );
+    // `class__` is schema 0, the choice; `class_` is schema 1, the bool.
+    assert_eq!(report["out"], json!({"class": "security", "class_": true}));
+    assert_eq!(report["calls"][0], json!(["infer", 0, "q"]));
+    assert_eq!(report["calls"][1], json!(["infer", 1, "q"]));
+}
+
+// 7.4: `--check` passes the SDK the contract generates, and nothing else.
+
+fn check(dir: &Path, sdk: &[u8]) -> Option<i32> {
+    let contract = root().join("tasks/corpus/base");
+    let file = dir.join("checked.py");
+    fs::write(&file, sdk).unwrap();
+    let before = fs::read_dir(dir).unwrap().count();
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        "--check",
+        contract.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        fs::read_dir(dir).unwrap().count(),
+        before,
+        "--check wrote a file"
+    );
+    assert_eq!(fs::read(&file).unwrap(), sdk, "--check changed the SDK");
+    ran.status.code()
+}
+
+#[test]
+fn capsules_7_4_check_passes_the_sdk_its_contract_generates() {
+    let dir = scratch("7-4-pass");
+    let sdk = sdk_of(&dir, &fs::read(root().join("tasks/corpus/base")).unwrap());
+    let checked = scratch("7-4-pass-check");
+    assert_eq!(check(&checked, &sdk), Some(0));
+}
+
+#[test]
+fn capsules_7_4_check_refuses_the_sdk_with_one_byte_changed() {
+    let dir = scratch("7-4-refuse");
+    let mut sdk = sdk_of(&dir, &fs::read(root().join("tasks/corpus/base")).unwrap());
+    let at = sdk.len() / 2;
+    sdk[at] ^= 0x01;
+    let checked = scratch("7-4-refuse-check");
+    assert_eq!(check(&checked, &sdk), Some(1));
+}
