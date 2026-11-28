@@ -85,6 +85,39 @@ pub fn standin(dir: &Path, controls: &[&str]) -> Standin {
     }
 }
 
+/// One plain request to the stand-in over TLS under its own root, and the body of its reply.
+pub async fn standin_reply(standin: &Standin) -> Vec<u8> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio_rustls::rustls::{self, pki_types};
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(pki_types::CertificateDer::from(
+            std::fs::read(&standin.root).unwrap(),
+        ))
+        .unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS12])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let socket = tokio::net::TcpStream::connect(&standin.address)
+        .await
+        .unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        .connect(pki_types::ServerName::try_from(NAME).unwrap(), socket)
+        .await
+        .unwrap();
+    tls.write_all(b"POST /v1/messages HTTP/1.1\r\ncontent-length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = Vec::new();
+    let _ = tls.read_to_end(&mut reply).await;
+    let body = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    reply[body..].to_vec()
+}
+
 pub struct Notary {
     pub dir: PathBuf,
     pub signing: String,

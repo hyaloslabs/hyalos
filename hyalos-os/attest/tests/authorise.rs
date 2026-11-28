@@ -390,9 +390,12 @@ impl Serving {
         let mut stream = link::connect(&notary.address, &me, &notary.transport)
             .await
             .unwrap();
-        link::write_line(&mut stream, &format!("{RELEASE} {run} {authorisation}"))
-            .await
-            .unwrap();
+        link::write_line(
+            &mut stream,
+            &format!("{} {run} {authorisation}", RELEASE.as_str()),
+        )
+        .await
+        .unwrap();
         let said = link::read_line(&mut stream, 16).await.unwrap();
         drop(stream);
         notary.line_after(seen);
@@ -733,4 +736,29 @@ fn record_4_2_a_requester_extension_is_refused() {
         notary.line_after(0).ends_with("refused dropped"),
         "the notary signed nothing"
     );
+}
+
+#[test]
+fn capsules_6_1_standin_answer_and_delay() {
+    let scratch = Scratch::new("6-1");
+    let standin = common::standin(&scratch.0, &["--answer", "6", "--delay", "200"]);
+    let started = std::time::Instant::now();
+    let reply = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(common::standin_reply(&standin));
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(200),
+        "the reply came after {:?}",
+        started.elapsed()
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(reply["content"][0]["text"], r#"{"answer":6}"#);
+    // Without `--answer`, the reply is today's label.
+    fs::create_dir_all(scratch.0.join("today")).unwrap();
+    let today = common::standin(&scratch.0.join("today"), &[]);
+    let reply = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(common::standin_reply(&today));
+    let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(reply["content"][0]["text"], r#"{"label":"bug"}"#);
 }

@@ -258,6 +258,7 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --bins
           cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary
+          cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features free-text --bin free-text-ask
       # The two backends are compared on the runner's KVM, so the kernel image's target is needed.
       # The guest's target is for its lint below.
       - name: Open KVM and add the kernel image's and the guest's targets
@@ -270,8 +271,9 @@ jobs:
           fi
       # Every hyalOS crate holds to rustfmt and clippy (S-05.3 of docs/plans/hyalos-kernel-core),
       # before the long tests, so a lint fails fast. The test switches and the self-test kernel
-      # compile other code, so clippy runs with and without them. `forging-notary` needs a feature
-      # `notary` cannot compile with. The kernel image and the guest are workspaces of their own.
+      # compile other code, so clippy runs with and without them. `forging-notary` and
+      # `free-text-ask` need features that `notary` and the `attest` tool cannot compile with. The
+      # kernel image and the guest are workspaces of their own.
       - name: Format and lint every crate
         run: |
           cargo fmt --manifest-path hyalos-os/Cargo.toml --all --check
@@ -280,6 +282,7 @@ jobs:
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml --workspace --all-targets --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches -- -D warnings
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary -- -D warnings
+          cargo clippy --locked --manifest-path hyalos-os/Cargo.toml -p attest --features free-text --bin free-text-ask -- -D warnings
           (cd hyalos-os/kernel-image && cargo clippy --release --locked -- -D warnings && cargo clippy --release --locked --features selftest -- -D warnings)
           (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown -- -D warnings)
           (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown --features digest-v5 -- -D warnings)
@@ -361,6 +364,7 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --bins
           cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary
+          cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features free-text --bin free-text-ask
       - name: Open KVM and add the kernel image's target
         run: |
           rustup target add x86_64-unknown-none

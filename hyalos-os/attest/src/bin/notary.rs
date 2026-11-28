@@ -747,7 +747,7 @@ impl Notary {
             .map_err(|_| "dropped")?;
         // The release first, so an older tool's two-field line hears `release`.
         let (release, rest) = first.split_once(' ').ok_or("dropped")?;
-        if release != RELEASE {
+        if release != RELEASE.as_str() {
             let _ = link::write_line(&mut tls, "release").await;
             let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
             return Err("release");

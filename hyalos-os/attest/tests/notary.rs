@@ -161,6 +161,77 @@ fn s_01_2_e1_s_01_5_e1_a_session_is_attested_under_the_printed_key_with_one_line
     assert_eq!(rig.notary.lines().len(), 1);
 }
 
+/// A version 5 run's canonical type: the digest contract's schema 0.
+const DIGEST_TYPE: &str = r#"{"type":"choice","choices":["bug","feature","security","other"]}"#;
+
+#[test]
+fn capsules_s_06_6_e1_a_notary_and_a_run_of_the_same_release_open_the_session() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("s-06-6-e1", &["--answer", r#""security""#]);
+    // The canonical type is `ask`'s fourth argument, after the file, the intent and the position.
+    let mut ask = rig.command();
+    ask.arg("ask")
+        .arg(rig.file("v5.presentation"))
+        .args([INTENT, "0", DIGEST_TYPE]);
+    let output = run_typed(ask);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (said["label"].as_str(), said["sequence"].as_u64()),
+        (Some("security"), Some(0))
+    );
+    let line = rig.notary.line_after(0);
+    assert!(line.ends_with(&format!("attested {INTENT} 0")), "{line}");
+}
+
+#[test]
+fn capsules_s_06_6_e2_a_run_of_the_old_release_is_refused_and_no_ticket_is_spent() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("s-06-6-e2", &[]);
+    // The release before this one's template digest: the tag and the crate's version.
+    let (old, digest) = attest::RELEASE.rsplit_once('/').unwrap();
+    assert_eq!(digest.len(), 64);
+    let first = format!("{old} {INTENT} {}", rig.notary.authorisation);
+    let me = link::Identity::load(&rig.who.key).unwrap();
+    let word = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut stream = link::connect(&rig.notary.address, &me, &rig.notary.transport)
+            .await
+            .unwrap();
+        link::write_line(&mut stream, &first).await.unwrap();
+        link::read_line(&mut stream, 16).await.unwrap()
+    });
+    assert_eq!(word, "release");
+    // Refused before the canary and before `spend`: the run holds no number and no ticket.
+    let sequences = std::fs::read_to_string(rig.notary.dir.join("sequences")).unwrap_or_default();
+    assert!(!sequences.contains(INTENT), "{sequences}");
+    // The same notary still opens a session of its own release, and it takes ticket 0.
+    let said = said(&rig.ask("after.presentation", INTENT, 0));
+    assert_eq!(said["sequence"], 0);
+    assert!(recorded(&rig.notary.dir));
+}
+
+/// Runs one prepared `ask`, the question on standard input.
+fn run_typed(mut command: Command) -> std::process::Output {
+    use std::io::Write as _;
+    let mut child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"The build fails on a clean checkout")
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn s_01_3_e1_a_certificate_for_another_name_is_refused() {
     let _one = one_at_a_time();

@@ -67,7 +67,7 @@ impl Source for Mode {
                 provider_proofs: Vec::new(),
             }),
             Mode::Live(live) => {
-                let (label, model, response_id, attestation) = live.infer(question)?;
+                let (label, model, response_id, attestation) = live.infer(question, schema)?;
                 Ok(Asked {
                     label,
                     model,
@@ -785,7 +785,9 @@ fn main_inner() -> Result<bool, String> {
                 // Every model call goes through the customer's notary, and its presentation is
                 // kept beside the record. With no notary configured, the run is refused.
                 Mode::Live(
-                    live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?))
+                    // The live command runs version 4 until Slice 11 gives it a version 5 path,
+                    // so its questions name no type and the tool sends today's template.
+                    live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?), None)
                         .ok_or("bad repository name")?,
                 )
             };
