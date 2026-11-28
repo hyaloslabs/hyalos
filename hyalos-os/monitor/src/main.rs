@@ -1033,6 +1033,8 @@ mod inputs_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
+mod generate_tests;
+#[cfg(test)]
 mod grants_tests;
 #[cfg(test)]
 mod typed_tests;
