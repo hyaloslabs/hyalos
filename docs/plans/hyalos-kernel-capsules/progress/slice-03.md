@@ -107,7 +107,17 @@ From the repository root, without `HYALOS_REQUIRE_KVM` (the KVM gates skipped):
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+CI run 46166054428 on `e0b021031de18bb4d4a0ce0f76cbdbf0463d5f7d`, the commit that holds this slice's
+code: `gh run view 46166054428 --json conclusion,headSha --jq '.conclusion + " " + .headSha'` gives
+`success e0b021031de18bb4d4a0ce0f76cbdbf0463d5f7d`. Both jobs ran with `HYALOS_REQUIRE_KVM: 1`, so a KVM
+leg could not skip:
+
+- `hyalos-os` (job 141043768260): all 29 `contract_tests::capsules_…` tests ok, the KVM legs of
+  S-02.1.e1 to e3, S-02.3.e1, S-02.5.e1's replays, S-04.3.e1 to e5, S-06.2.e1 to e5 and S-07.4.e1 to
+  e3 included; `capsules_3_make_v5_records` ignored. Its release-switches step ran S-02.7.e1's
+  default column.
+- `hyalos-os (spike contract)` (job 141043768277): the same 29 ok, and every committed spike record
+  replays under `SpikeContract`.
 
 ## Deviations
 
