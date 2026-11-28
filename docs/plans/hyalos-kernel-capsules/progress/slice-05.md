@@ -80,7 +80,15 @@ this host; CI runs each line with them (below).
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+CI run 46179953989 on `7658f8ae017fa45d432216eb74df32520fb8a40e`, the commit that holds this slice's
+code: `gh run view 46179953989 --json conclusion,headSha --jq '.conclusion + " " + .headSha'` gives
+`success 7658f8ae017fa45d432216eb74df32520fb8a40e`. Both jobs ran with `HYALOS_REQUIRE_KVM: 1`, so a KVM
+leg could not skip:
+
+- `hyalos-os` (job 141087062053): all 12 `typed_tests::capsules_…` tests ok, every row and 5.1's pins
+  on both backends.
+- `hyalos-os (spike contract)` (job 141087062101): the same 12 ok, and every committed spike record
+  replays with the typed `Source`.
 
 ## Deviations
 
