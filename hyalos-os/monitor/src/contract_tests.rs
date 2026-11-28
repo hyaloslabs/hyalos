@@ -794,3 +794,44 @@ fn capsules_4_3_data_over_accepts_bytes_is_refused_input_limit() {
         Err(Reason::InvalidModule)
     );
 }
+
+const TRIAGE_CONTRACT: &str = include_str!("../../tasks/triage/contract");
+const ADR_0139: &str = include_str!("../../../docs/adr/0139-the-triage-contract-accepts.md");
+
+/// ADR 0139's limit for `field`: the one table line whose first cell is the field's name and whose
+/// second is a number, commas allowed.
+fn adr_limit(field: &str) -> u32 {
+    let rows: Vec<u32> = ADR_0139
+        .lines()
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.strip_prefix('|')?.split('|').map(str::trim).collect();
+            (cells.len() > 2 && cells[0].trim_matches('`') == field)
+                .then(|| cells[1].replace(',', "").parse().ok())?
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "ADR 0139 has one {field} row");
+    rows[0]
+}
+
+/// 8.3 (S-05.3): the committed triage contract's limits are ADR 0139's table, with `records` and
+/// `questions` lowered to the audit's question ceiling, and `bytes` with them, should it be below
+/// 200.
+#[test]
+fn capsules_8_3_the_triage_contract_matches_adr_0139() {
+    let contract = Contract::parse(TRIAGE_CONTRACT.as_bytes()).unwrap();
+    let ceiling = hyalos_audit::QUESTION_CEILING;
+    let (records, questions, record_bytes) = (
+        adr_limit("records"),
+        adr_limit("questions"),
+        adr_limit("record_bytes"),
+    );
+    let (records, questions, bytes) = if ceiling < 200 {
+        (ceiling, ceiling, ceiling * record_bytes)
+    } else {
+        (records, questions, adr_limit("bytes"))
+    };
+    assert_eq!(contract.records, records);
+    assert_eq!(contract.record_bytes, record_bytes);
+    assert_eq!(contract.bytes, bytes);
+    assert_eq!(contract.questions, questions);
+}

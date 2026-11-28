@@ -47,6 +47,10 @@ pub(crate) enum Mode {
         answers: Vec<Answer>,
         effects: Vec<EffectRecord>,
     },
+    /// Test-only: the answers given, in order, as `Record`'s stand-in gives one; past the list's end,
+    /// `ModelUnavailable`. It sends no effect for real (Slice 8's forced choices, S-05.2.e3).
+    #[cfg(all(test, feature = "test-trust"))]
+    Forced(Vec<i32>),
 }
 
 impl Source for Mode {
@@ -79,6 +83,14 @@ impl Source for Mode {
             Mode::Replay { answers, .. } => {
                 ReplaySource::answer(answers, at, schema, digest, answer)
             }
+            #[cfg(all(test, feature = "test-trust"))]
+            Mode::Forced(given) => Ok(Asked {
+                label: *given.get(at).ok_or(Reason::ModelUnavailable)?,
+                model: "stub".to_string(),
+                response_id: String::new(),
+                attestation: String::new(),
+                provider_proofs: Vec::new(),
+            }),
         }
     }
 
@@ -91,6 +103,8 @@ impl Source for Mode {
     ) -> Result<String, Reason> {
         match self {
             Mode::Record { .. } => Ok(String::new()),
+            #[cfg(all(test, feature = "test-trust"))]
+            Mode::Forced(_) => Ok(String::new()),
             Mode::Live(live) => live.notify(body),
             // A replay performs nothing: it only checks the task would have sent the same bytes.
             Mode::Replay { effects, .. } => ReplaySource::sent(effects, at, kind, body_hex),
@@ -1030,6 +1044,8 @@ mod abi_tests;
 #[cfg(test)]
 mod inputs_tests;
 
+#[cfg(test)]
+mod contract_evidence_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
