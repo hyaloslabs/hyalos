@@ -219,6 +219,11 @@ _FIRST_DATA = {first}
 
 
 def _utf8(data):
+    # The usual record is ASCII, which two built-in integer operations show without a loop here:
+    # the guest's MicroPython has no `max`, and its `decode` checks nothing. Only a record holding
+    # a byte of 0x80 or more is walked.
+    if not int.from_bytes(data, "little") & int.from_bytes(b"\\x80" * len(data), "little"):
+        return True
     i = 0
     n = len(data)
     while i < n:

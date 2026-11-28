@@ -1,0 +1,1 @@
+{"asks":[{"id":0,"name":"classify","type":"choice","choices":["bug","feature","security","other"]}],"may_touch":[0],"questions":200,"code":2,"accepts":{"records":200,"record_bytes":720,"bytes":144000},"returns":{"bytes":4096}}

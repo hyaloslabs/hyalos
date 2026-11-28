@@ -446,3 +446,71 @@ fn capsules_7_4_check_refuses_the_sdk_with_one_byte_changed() {
     let checked = scratch("7-4-refuse-check");
     assert_eq!(check(&checked, &sdk), Some(1));
 }
+
+// Slice 8: the triage contract and its committed SDK (S-09.1.e1, S-09.4.e1, S-09.5).
+
+fn triage(file: &str) -> Vec<u8> {
+    fs::read(root().join("tasks/triage").join(file)).unwrap()
+}
+
+/// `--check` of the triage contract against these SDK bytes.
+fn check_triage(dir: &Path, sdk: &[u8]) -> Option<i32> {
+    let file = dir.join("sdk.py");
+    fs::write(&file, sdk).unwrap();
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        "--check",
+        root().join("tasks/triage/contract").to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]);
+    ran.status.code()
+}
+
+#[test]
+fn capsules_s_09_1_e1_the_triage_contract_gives_the_same_sdk_twice_triage() {
+    let dir = scratch("s-09-1-e1");
+    let contract = triage("contract");
+    let first = sdk_of(&dir, &contract);
+    assert_eq!(sdk_of(&dir, &contract), first);
+    assert_eq!(
+        first,
+        triage("sdk.py"),
+        "the committed SDK is the generated one"
+    );
+}
+
+#[test]
+fn capsules_s_09_4_e1_the_triage_contract_with_its_fields_reordered_is_refused_triage() {
+    let dir = scratch("s-09-4-e1");
+    let contract = String::from_utf8(triage("contract")).unwrap();
+    let (head, tail) = contract.split_once(r#","may_touch":[0]"#).unwrap();
+    // `may_touch` moved after `questions`: the same grants in another byte form.
+    let (questions, rest) = tail.split_once(r#","code":"#).unwrap();
+    let reordered = format!(r#"{head}{questions},"may_touch":[0],"code":{rest}"#);
+    assert_ne!(reordered, contract);
+    let parsed: Value = serde_json::from_str(&reordered).unwrap();
+    assert_eq!(parsed, serde_json::from_str::<Value>(&contract).unwrap());
+    assert!(Contract::parse(reordered.as_bytes()).is_none());
+    assert_eq!(generate(&dir, reordered.as_bytes()), (Some(1), None));
+}
+
+#[test]
+fn capsules_s_09_5_e1_check_passes_the_committed_triage_sdk() {
+    assert_eq!(
+        check_triage(&scratch("s-09-5-e1"), &triage("sdk.py")),
+        Some(0)
+    );
+}
+
+#[test]
+fn capsules_s_09_5_e2_check_refuses_the_triage_sdk_with_one_choice_name_remapped() {
+    let sdk = String::from_utf8(triage("sdk.py")).unwrap();
+    let choices = r#"("bug", "feature", "security", "other", )"#;
+    assert_eq!(sdk.matches(choices).count(), 1);
+    // `security` answered as `bug`: the SDK would report a security issue as a bug.
+    let remapped = sdk.replace(choices, r#"("bug", "feature", "bug", "other", )"#);
+    assert_eq!(
+        check_triage(&scratch("s-09-5-e2"), remapped.as_bytes()),
+        Some(1)
+    );
+}
