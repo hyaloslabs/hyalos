@@ -2,6 +2,8 @@
 //!
 //! Reads up to 200 records of `<issue number>\t<issue title>`, classifies each
 //! title with `infer` (schema 0), and sends one digest through one `effect`.
+//! Built with `digest-v5`, it is the version 5 guest: record 0 is the digest contract and the
+//! records after it are the data.
 
 #![no_std]
 // One of the files allowed `unsafe` (`UNSAFE_FILES` in crates/xtask/src/hyalos.rs, ADR-0133).
@@ -24,6 +26,14 @@ extern "C" {
 }
 
 const MAX_RECORDS: usize = 200;
+/// The version 5 guest's last data record: the digest contract's `accepts.records`, never above
+/// `MAX_RECORDS`.
+#[cfg(feature = "digest-v5")]
+const V5_RECORDS: usize = 200;
+/// The digest contract's canonical bytes. A version 5 run whose record 0 is anything else gives no
+/// digest (ADR-0138).
+#[cfg(feature = "digest-v5")]
+const CONTRACT: &[u8] = include_bytes!("../../tasks/digest/contract");
 /// Buffer for one input record (number, tab and title).
 const REC_CAP: usize = 16384;
 /// The infer question limit, also the most title text kept per security entry.
@@ -118,7 +128,25 @@ pub extern "C" fn run() {
     let mut total: u32 = 0;
     let mut nsec: usize = 0;
 
-    for index in 0..MAX_RECORDS as i32 {
+    // Version 5: record 0 must be the digest contract, byte for byte, or the run ends with an
+    // empty result and no effect; the data are records 1 to `V5_RECORDS`.
+    #[cfg(feature = "digest-v5")]
+    let records = {
+        // SAFETY: the host writes at most `REC_CAP` bytes at `rec_ptr`, the buffer `rec` holds.
+        let n = unsafe { host_read(0, rec_ptr, REC_CAP as i32) };
+        if n < 0 || rec[..core::cmp::min(n as usize, REC_CAP)] != *CONTRACT {
+            // SAFETY: the host reads no bytes for an empty result, and does not return.
+            unsafe {
+                host_return(rec_ptr, 0);
+                unreachable()
+            }
+        }
+        1..=V5_RECORDS as i32
+    };
+    #[cfg(not(feature = "digest-v5"))]
+    let records = 0..MAX_RECORDS as i32;
+
+    for index in records {
         // SAFETY: the host writes at most `REC_CAP` bytes at `rec_ptr`, the buffer `rec` holds.
         let n = unsafe { host_read(index, rec_ptr, REC_CAP as i32) };
         if n == -1 {

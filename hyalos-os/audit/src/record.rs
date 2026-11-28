@@ -6,6 +6,12 @@ use sha2::{Digest, Sha256};
 
 /// The guest interface both backends implement, as `ABI.md` states it. A record does not carry it.
 pub const ABI: &str = "hyalos.abi/1";
+/// The interface a version 5 record names in its `abi` field (ADR-0138).
+pub const ABI_2: &str = "hyalos.abi/2";
+/// The refusal a build without `test-trust` gives every version 5 record until `hyalos.abi/2` is
+/// pinned: inconclusive, since a later build reads it (ADR-0138).
+pub const PRE_PIN: &str =
+    "a version 5 record is read only by a test-trust build until hyalos.abi/2 is pinned";
 pub const MAX_QUESTION: usize = 4 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 4 * 1024;
@@ -110,6 +116,13 @@ pub struct EffectRecord {
 #[serde(deny_unknown_fields)]
 pub struct Transcript {
     pub version: u32,
+    /// The interface the run used. Required in version 5, and absent from older versions' bytes.
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub abi: Option<String>,
     /// The execution profile's name. Required in version 4, and absent from older versions' bytes.
     #[serde(
         default,
@@ -151,11 +164,68 @@ pub fn sha(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// Why `read_transcript` gave no record. `Inconclusive` is only a version 5 record read before
+/// `hyalos.abi/2` is pinned by a build that cannot read one; every other case is a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriptError {
+    Inconclusive(String),
+    Refused(String),
+}
+
+impl std::fmt::Display for TranscriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TranscriptError::Inconclusive(message) | TranscriptError::Refused(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl PartialEq<&str> for TranscriptError {
+    fn eq(&self, other: &&str) -> bool {
+        match self {
+            TranscriptError::Inconclusive(message) | TranscriptError::Refused(message) => {
+                message == other
+            }
+        }
+    }
+}
+
+impl From<TranscriptError> for String {
+    fn from(error: TranscriptError) -> String {
+        error.to_string()
+    }
+}
+
+impl From<String> for TranscriptError {
+    fn from(message: String) -> Self {
+        TranscriptError::Refused(message)
+    }
+}
+
+impl From<&str> for TranscriptError {
+    fn from(message: &str) -> Self {
+        TranscriptError::Refused(message.into())
+    }
+}
+
 /// Reads a record, refusing a version this program does not know and a task that is not the one
 /// its own guest and inputs give. Every command that takes a record reads it here.
-pub fn read_transcript(bytes: &[u8]) -> Result<Transcript, String> {
+pub fn read_transcript(bytes: &[u8]) -> Result<Transcript, TranscriptError> {
     let t: Transcript = serde_json::from_slice(bytes).map_err(|_| "cannot parse")?;
-    if matches!(t.version, 1..=4) {
+    if t.version == 5 && !cfg!(feature = "test-trust") {
+        return Err(TranscriptError::Inconclusive(PRE_PIN.into()));
+    }
+    match (t.version, t.abi.as_deref()) {
+        (1..=4, Some(_)) => {
+            return Err(format!("unknown field `abi` in a version {} record", t.version).into());
+        }
+        (5, Some(ABI_2)) => {}
+        (5, _) => return Err("a version 5 record must name hyalos.abi/2".into()),
+        _ => {}
+    }
+    if matches!(t.version, 1..=5) {
         profile_for(t.version, t.profile.as_deref())?;
         let mut proofs = t
             .answers
@@ -172,10 +242,10 @@ pub fn read_transcript(bytes: &[u8]) -> Result<Transcript, String> {
     match t.version {
         1 if t.task.is_empty() => Ok(t),
         1 => Err("a version 1 record cannot carry a task".into()),
-        version @ 2..=4 if t.task.is_empty() => {
-            Err(format!("this version {version} record has no task"))
+        version @ 2..=5 if t.task.is_empty() => {
+            Err(format!("this version {version} record has no task").into())
         }
-        2..=4 => {
+        2..=5 => {
             let inputs = t
                 .inputs_hex
                 .iter()
@@ -190,7 +260,7 @@ pub fn read_transcript(bytes: &[u8]) -> Result<Transcript, String> {
                 Err("this record's task is not the one its guest and inputs give".into())
             }
         }
-        other => Err(format!("record version {other} is not known")),
+        other => Err(format!("record version {other} is not known").into()),
     }
 }
 
@@ -212,6 +282,12 @@ pub fn task_v4(profile: &str, guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<
     framed_task(b"hyalos.task/4", Some(profile), guest_sha256, inputs)
 }
 
+/// The version 5 task identity: version 4's frame under its own tag, over every input record, the
+/// contract and any code records included (ADR-0138).
+pub fn task_v5(profile: &str, guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<String> {
+    framed_task(b"hyalos.task/5", Some(profile), guest_sha256, inputs)
+}
+
 /// The identity a new run has, which is what a customer authorises.
 pub fn current_task(guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<String> {
     task_v4(hyalos_profile::CURRENT.name, guest_sha256, inputs)
@@ -228,6 +304,7 @@ pub fn task_for(
     match version {
         2 | 3 => task_v2(guest_sha256, inputs),
         4 => task_v4(profile?, guest_sha256, inputs),
+        5 => task_v5(profile?, guest_sha256, inputs),
         _ => None,
     }
 }
@@ -244,6 +321,11 @@ pub fn profile_for(version: u32, named: Option<&str>) -> Result<&'static Profile
         )),
         (4, None) => Err("version 4 record names no profile".into()),
         (4, Some(name)) => hyalos_profile::lookup(name)
+            .ok_or_else(|| format!("unknown profile {}", shown_profile(name))),
+        (5, None) => Err("version 5 record names no profile".into()),
+        // No version 5 record runs under a spike profile, in any build.
+        (5, Some(name)) => hyalos_profile::lookup(name)
+            .filter(|_| !name.starts_with("hyalos.spike/"))
             .ok_or_else(|| format!("unknown profile {}", shown_profile(name))),
         _ => Err(format!("record version {version} is not known")),
     }

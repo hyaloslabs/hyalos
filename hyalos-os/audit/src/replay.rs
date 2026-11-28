@@ -96,10 +96,12 @@ pub struct Host<S> {
     pub inputs: Vec<Vec<u8>>,
     pub answers: Vec<Answer>,
     pub effects: Vec<EffectRecord>,
-    /// Under a spike profile, the contract from input record 0, which every call is checked against
-    /// before the existing checks (ADR-0136).
-    #[cfg(feature = "spike-contract")]
+    /// A version 5 run's contract, input record 0, read before the guest loads (ADR-0138).
     pub contract: Option<crate::contract::Contract>,
+    /// Under a spike profile, the draft contract from input record 0, which every call is checked
+    /// against before the existing checks (ADR-0136).
+    #[cfg(feature = "spike-contract")]
+    pub spike_contract: Option<crate::spike_contract::SpikeContract>,
     /// When the guest first called the host, for the spike's timing. It is printed, never recorded.
     #[cfg(feature = "spike-contract")]
     pub first_call: std::cell::Cell<Option<std::time::Instant>>,
@@ -112,8 +114,9 @@ impl<S: Source> Host<S> {
             inputs,
             answers: Vec::new(),
             effects: Vec::new(),
-            #[cfg(feature = "spike-contract")]
             contract: None,
+            #[cfg(feature = "spike-contract")]
+            spike_contract: None,
             #[cfg(feature = "spike-contract")]
             first_call: std::cell::Cell::new(None),
         }
@@ -141,7 +144,7 @@ impl<S: Source> Host<S> {
         {
             self.called();
             if self
-                .contract
+                .spike_contract
                 .as_ref()
                 .is_some_and(|c| !c.asks.contains(&schema))
             {
@@ -178,7 +181,7 @@ impl<S: Source> Host<S> {
         {
             self.called();
             if self
-                .contract
+                .spike_contract
                 .as_ref()
                 .is_some_and(|c| !c.may_touch.contains(&kind))
             {
@@ -432,11 +435,9 @@ pub fn execute_with<S: Source>(
         1 => String::new(),
         _ => task_for(version, named, &sha(guest), &inputs).ok_or(Reason::ReplayDiverged)?,
     };
-    #[allow(unused_mut)]
     let mut host = Host::new(source, inputs);
-    // Under a spike profile the contract is input record 0, read before the guest loads (ADR-0136).
-    #[cfg(feature = "spike-contract")]
-    if profile.enforces_contract() {
+    // A version 5 run's contract is input record 0, read before the guest loads (ADR-0138).
+    if version == 5 {
         host.contract = Some(
             host.inputs
                 .first()
@@ -444,9 +445,21 @@ pub fn execute_with<S: Source>(
                 .ok_or(Reason::BadContract)?,
         );
     }
+    // Under a spike profile the draft contract is input record 0, read before the guest loads
+    // (ADR-0136).
+    #[cfg(feature = "spike-contract")]
+    if profile.enforces_contract() {
+        host.spike_contract = Some(
+            host.inputs
+                .first()
+                .and_then(|record| crate::spike_contract::SpikeContract::parse(record))
+                .ok_or(Reason::BadContract)?,
+        );
+    }
     let (host, result, fuel_used) = run(guest, host, profile)?;
     Ok(Transcript {
         version,
+        abi: (version == 5).then(|| ABI_2.to_string()),
         profile: named.map(str::to_string),
         task,
         guest_sha256: sha(guest),

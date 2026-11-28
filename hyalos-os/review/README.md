@@ -30,7 +30,7 @@ workspace under `hyalos-os/` (ADR-0130), x86-64 Linux with KVM only.
 | Part | Path | What a reviewer should know |
 |---|---|---|
 | Kernel image | `hyalos-os/kernel-image/` | `no_std`, `x86_64-unknown-none`, holds the `wasmi` interpreter. Runs in 64-bit ring 3 with no fault handlers. Its own workspace and lockfile |
-| Guest | `hyalos-os/guest/` | The one committed guest, `digest.wasm`, built from `guest/src/lib.rs` |
+| Guest | `hyalos-os/guest/` | The two committed guests, both built from `guest/src/lib.rs`: `digest.wasm`, which every version 1 to 4 record names, and `digest-v5.wasm`, the version 5 digest guest, built with the `digest-v5` feature, which reads its data from record 1 after the task's contract (ADR-0138) |
 | Monitor (`task-kernel`) | `hyalos-os/monitor/` | The holder and, re-executed as `machine-runner`, the confined runner. `kvm.rs` builds the machine, `runner.rs` is the channel and confinement, `live.rs` a live run |
 | Audit and replay | `hyalos-os/audit/` | `Host`, the call limits, replay, and what an audit states (`report.rs`) |
 | Verifier | `hyalos-os/verify/` | `hyalos-verify`, the customer's program |

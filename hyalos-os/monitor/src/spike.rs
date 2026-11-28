@@ -4,7 +4,7 @@
 //! audit reads the contract from record 0 and holds every call to it, on either backend.
 
 use crate::{Backend, CURRENT_VERSION, Mode, load_backend, on_backend, sha, task_v4, unhex};
-use hyalos_audit::Contract;
+use hyalos_audit::SpikeContract;
 use hyalos_profile::Profile;
 use std::{env, fs, time::Instant};
 
@@ -174,7 +174,11 @@ pub(crate) fn task(args: &[String]) -> Result<bool, String> {
     let profile = profile()?;
     let guest = fs::read(guest).map_err(|_| "cannot read guest")?;
     let inputs = inputs(contract, sdk, script, data)?;
-    if inputs.first().and_then(|c| Contract::parse(c)).is_none() {
+    if inputs
+        .first()
+        .and_then(|c| SpikeContract::parse(c))
+        .is_none()
+    {
         return Err("BadContract".into());
     }
     println!(

@@ -22,6 +22,10 @@ use std::{
 /// Whether this test binary, and so the `task-kernel` binary beside it, has the feature.
 const SWITCHES: bool = cfg!(feature = "test-switches");
 
+/// Whether this build can read the stand-in trust settings and, until `hyalos.abi/2` is pinned,
+/// version 5 records (ADR-0138).
+const TRUST: bool = cfg!(feature = "test-trust");
+
 /// The refusal a release build gives the `attacks` command.
 const ATTACKS_REFUSED: &str =
     "refused: the attacks command needs a build with the test-switches feature\n";
@@ -582,5 +586,27 @@ fn python_4_2_a_spike_profile_runs_only_on_its_own_image() {
     );
     for profile in [None, Some("hyalos.spike/1"), Some("hyalos.spike/2")] {
         assert_eq!(run(&unknown, profile), refused, "{profile:?}");
+    }
+}
+
+/// S-02.7.e1 (`docs/plans/hyalos-kernel-capsules`): before `hyalos.abi/2` is pinned, a build
+/// without `test-trust` finds a version 5 record inconclusive, the verdict `hyalos-verify` exits 2
+/// for, never refused, since a later build reads it. Built with the feature, the record is read.
+/// It calls `hyalos-audit` directly, since `task-kernel` exits 1 for every failure.
+#[test]
+fn capsules_s_02_7_e1_a_default_build_finds_a_version_5_record_inconclusive() {
+    let record = fs::read(root().join("audit/tests/v5/digest.record")).unwrap();
+    let read = hyalos_audit::read_transcript(&record);
+    assert_eq!(read.is_ok(), TRUST, "{:?}", read.as_ref().err());
+    match read {
+        Ok(t) => assert_eq!(t.version, 5),
+        Err(error) => {
+            let failure = hyalos_audit::Failure::from(error);
+            assert_eq!(failure.kind, hyalos_audit::FailureKind::Inconclusive);
+            assert_eq!(
+                failure.message,
+                "a version 5 record is read only by a test-trust build until hyalos.abi/2 is pinned"
+            );
+        }
     }
 }

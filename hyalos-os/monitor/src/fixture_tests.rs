@@ -416,7 +416,7 @@ fn local_4_2_generate() {
 
 /// A record's bytes must be refused by the parser, and the refusal is kept.
 pub(super) fn parse_refused(bytes: &[u8]) -> String {
-    let said = read_transcript(bytes).unwrap_err();
+    let said = read_transcript(bytes).unwrap_err().to_string();
     keep_unparsable(bytes, &said);
     said
 }

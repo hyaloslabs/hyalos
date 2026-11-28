@@ -282,6 +282,7 @@ jobs:
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary -- -D warnings
           (cd hyalos-os/kernel-image && cargo clippy --release --locked -- -D warnings && cargo clippy --release --locked --features selftest -- -D warnings)
           (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown -- -D warnings)
+          (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown --features digest-v5 -- -D warnings)
       # The test-only switches (the hostile machine runner and the injected confinement failures)
       # run here, and the runner's confinement must hold on this kernel (ADR-0132). The channel's
       # frame fuzzer, 100,000 frames from a fixed seed, is one of these tests
