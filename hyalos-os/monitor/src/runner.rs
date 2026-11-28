@@ -59,9 +59,10 @@ pub(crate) const INFER: u8 = 6;
 pub(crate) const EFFECT: u8 = 7;
 pub(crate) const FINISHED: u8 = 8;
 pub(crate) const FAILED: u8 = 9;
+pub(crate) const RESULT: u8 = 10;
 
 /// How many reasons the channel carries, in every build (ADR-0138).
-const REASON_COUNT: usize = 31;
+const REASON_COUNT: usize = 33;
 
 /// Every reason, by the byte that carries it on the channel. The order is this table's own, not
 /// the `Reason` enum's, so reordering the enum changes nothing here. A new reason goes at the end.
@@ -95,9 +96,12 @@ pub(crate) const REASONS: [Reason; REASON_COUNT] = [
     Reason::CanaryHeld,
     Reason::EffectFailed,
     Reason::LedgerFailed,
-    // The holder decides these before any machine boots, so neither is in `RUNNER_REASONS`.
+    // The holder decides these, so none is in `RUNNER_REASONS`: the first three before any
+    // machine boots, `ResultLimit` at the result call.
     Reason::BadContract,
     Reason::BadInputs,
+    Reason::InputLimit,
+    Reason::ResultLimit,
 ];
 
 /// The reasons a runner can end a run with: what the machine and the kernel's requests give. Any
@@ -163,6 +167,8 @@ pub(crate) enum Request {
     Effect(i32, Vec<u8>),
     Finished(Vec<u8>, u64),
     Failed(Reason),
+    /// A result's length, asked before its bytes are read, so the holder's grants can refuse it.
+    Result(u32),
 }
 
 fn word(bytes: &[u8]) -> Option<i32> {
@@ -183,6 +189,7 @@ impl Request {
             Request::Effect(kind, body) => frame(EFFECT, &[&kind.to_le_bytes(), body]),
             Request::Finished(result, fuel) => frame(FINISHED, &[&fuel.to_le_bytes(), result]),
             Request::Failed(reason) => frame(FAILED, &[&[reason_byte(*reason)]]),
+            Request::Result(len) => frame(RESULT, &[&len.to_le_bytes()]),
         }
     }
 
@@ -202,6 +209,7 @@ impl Request {
                 [byte] => Request::Failed(reason_of(*byte)?),
                 _ => return None,
             },
+            RESULT => Request::Result(u32::from_le_bytes(fields.try_into().ok()?)),
             _ => return None,
         })
     }
@@ -435,7 +443,15 @@ pub(crate) fn serve<S: Source>(
                     Err(reason) => return refuse(stream, reason, deadline),
                 }
             }
+            (Turn::Request, Request::Result(len)) if len as usize <= MAX_RESULT => {
+                match host.result(len as usize) {
+                    Ok(()) => Reply::Ok,
+                    Err(reason) => return refuse(stream, reason, deadline),
+                }
+            }
+            // A runner that never asked `Result` is held to the grants all the same.
             (Turn::Request, Request::Finished(result, fuel)) if result.len() <= MAX_RESULT => {
+                host.result(result.len())?;
                 return Ok((host, result, fuel));
             }
             (Turn::Request, Request::Failed(reason)) if RUNNER_REASONS.contains(&reason) => {
@@ -766,6 +782,14 @@ impl Calls for Channel {
 
     fn effect(&mut self, kind: i32, body: &[u8]) -> Result<(), Reason> {
         match self.ask(Request::Effect(kind, body.to_vec()))? {
+            Reply::Ok => Ok(()),
+            _ => Err(Reason::KernelFault),
+        }
+    }
+
+    fn result(&mut self, len: usize) -> Result<(), Reason> {
+        let len = u32::try_from(len).map_err(|_| Reason::KernelFault)?;
+        match self.ask(Request::Result(len))? {
             Reply::Ok => Ok(()),
             _ => Err(Reason::KernelFault),
         }

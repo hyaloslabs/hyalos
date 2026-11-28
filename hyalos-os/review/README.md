@@ -139,7 +139,7 @@ the instructions then fault is the host's (see **Limits**).
 **The runner channel, `hyalos.runner/1`.** Internal, with its own version byte
 (`hyalos-os/monitor/src/runner.rs::VERSION`). A frame is a 4-byte little-endian length, a version
 byte, a type byte (`Boot`, Reply, `Input`, `PreInfer`, `PreEffect`, `Infer`, `Effect`,
-`Finished`, `Failed`) and its fields. Limits: `Boot` 8 MiB (`::BOOT_LIMIT`), a reply 16 MiB and 64
+`Finished`, `Failed`, `Result`) and its fields. Limits: `Boot` 8 MiB (`::BOOT_LIMIT`), a reply 16 MiB and 64
 bytes (`::REPLY_LIMIT`), a request 64 KiB and 64 bytes (`::REQUEST_LIMIT`). A reason is its index in
 the closed table `::REASONS`. A frame over its limit, of an unknown type or out of turn ends the run
 as `KernelFault`.

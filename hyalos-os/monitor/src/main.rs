@@ -155,13 +155,13 @@ fn execute_as(
     )
 }
 
-/// Runs a guest on this backend.
-fn on_backend(
+/// Runs a guest on this backend, its calls answered by `host`'s source.
+fn on_backend<S: Source + 'static>(
     backend: &Backend,
     guest: &[u8],
-    host: Host,
+    host: hyalos_audit::Host<S>,
     profile: &'static hyalos_profile::Profile,
-) -> Result<(Host, Vec<u8>, u64), Reason> {
+) -> Result<(hyalos_audit::Host<S>, Vec<u8>, u64), Reason> {
     match backend {
         Backend::Process => hyalos_audit::in_process(guest, host, profile),
         // The kernel image is built with one profile, so it runs only a profile with the same
@@ -1014,6 +1014,8 @@ mod inputs_tests;
 
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod grants_tests;
 
 #[cfg(test)]
 mod live_tests;

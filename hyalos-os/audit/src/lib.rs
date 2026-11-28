@@ -26,7 +26,7 @@ pub use failure::{Failure, FailureKind};
 pub use files::{FileError, FileKind, Files, PlainFiles};
 pub use record::*;
 pub use replay::{
-    Asked, Host, ReplaySource, Source, execute_with, in_process, replay, replay_with,
+    Asked, Grants, Host, ReplaySource, Source, execute_with, in_process, replay, replay_with,
 };
 pub use report::{HIDDEN_BYTES_LIMIT, attested_report, audit_report, utc};
 #[cfg(feature = "spike-contract")]

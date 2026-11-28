@@ -379,7 +379,8 @@ fn capsules_2_1_frame_then_read_gives_back_the_records() {
 /// and the holder decides both, so neither is a runner's reason.
 #[test]
 fn capsules_2_3_bad_contract_takes_byte_29_and_bad_inputs_byte_30() {
-    assert_eq!(runner::REASONS.len(), 31);
+    // 31 as Slice 2 left it; Slice 4 appends `InputLimit` and `ResultLimit` after them.
+    assert_eq!(runner::REASONS.len(), 33);
     assert_eq!(runner::REASONS[29], Reason::BadContract);
     assert_eq!(runner::REASONS[30], Reason::BadInputs);
     for reason in [Reason::BadContract, Reason::BadInputs] {

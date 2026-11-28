@@ -90,12 +90,47 @@ impl Source for ReplaySource {
     }
 }
 
+/// What a run's `Host` allows (design.md §2.3): a version 5 run's from its contract, and for
+/// versions 1 to 4 the legacy grants, which are exactly the checks those versions always had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grants {
+    /// The schemas a question may name.
+    pub asks: Vec<i32>,
+    /// The effect kinds the run may request.
+    pub may_touch: Vec<i32>,
+    /// The most bytes a result may have.
+    pub returns: usize,
+}
+
+impl Grants {
+    /// Versions 1 to 4: schema 0, the notification, and a result of up to `MAX_RESULT` bytes.
+    pub fn legacy() -> Self {
+        Self {
+            asks: vec![0],
+            may_touch: vec![NOTIFY],
+            returns: MAX_RESULT,
+        }
+    }
+
+    /// A version 5 run's: what its contract's `asks`, `may_touch` and `returns` name.
+    pub fn of(contract: &crate::contract::Contract) -> Self {
+        Self {
+            asks: contract.asks.iter().map(|schema| schema.id).collect(),
+            may_touch: contract.may_touch.clone(),
+            returns: contract.returns as usize,
+        }
+    }
+}
+
 /// What a run may read, ask and do. Both backends answer the guest's calls only through this.
 pub struct Host<S> {
     pub source: S,
     pub inputs: Vec<Vec<u8>>,
     pub answers: Vec<Answer>,
     pub effects: Vec<EffectRecord>,
+    /// What every call is checked against: the legacy grants until `execute_with` sets a version 5
+    /// run's from its contract.
+    pub grants: Grants,
     /// A version 5 run's contract, input record 0, read before the guest loads (ADR-0138).
     pub contract: Option<crate::contract::Contract>,
     /// Under a spike profile, the draft contract from input record 0, which every call is checked
@@ -114,6 +149,7 @@ impl<S: Source> Host<S> {
             inputs,
             answers: Vec::new(),
             effects: Vec::new(),
+            grants: Grants::legacy(),
             contract: None,
             #[cfg(feature = "spike-contract")]
             spike_contract: None,
@@ -151,7 +187,7 @@ impl<S: Source> Host<S> {
                 return Err(Reason::UnknownSchema);
             }
         }
-        if schema == 0 {
+        if self.grants.asks.contains(&schema) {
             Ok(MAX_QUESTION)
         } else {
             Err(Reason::UnknownSchema)
@@ -188,13 +224,24 @@ impl<S: Source> Host<S> {
                 return Err(Reason::UnknownEffect);
             }
         }
-        if kind != NOTIFY {
+        if !self.grants.may_touch.contains(&kind) {
             return Err(Reason::UnknownEffect);
         }
         if self.effects.len() >= MAX_EFFECTS {
             Err(Reason::EffectLimit)
         } else {
             Ok(MAX_BODY)
+        }
+    }
+
+    /// Checks a result's length before any of its bytes are read: `ResultLimit` over the grants'
+    /// `returns`. Under the legacy grants that is `MAX_RESULT`, which `TooLarge` has already
+    /// refused, so versions 1 to 4 never see it.
+    pub fn result(&self, len: usize) -> Result<(), Reason> {
+        if len > self.grants.returns {
+            Err(Reason::ResultLimit)
+        } else {
+            Ok(())
         }
     }
 
@@ -317,6 +364,16 @@ fn linker<S: Source + 'static>(engine: &Engine) -> Result<Linker<Process<S>>, Re
             "hyalos",
             "return",
             |mut c: Caller<'_, Process<S>>, ptr: i32, len: i32| -> Result<(), Error> {
+                // `TooLarge`, then the grants' `ResultLimit`, then the bytes: no byte of a result
+                // the grants refuse is read.
+                let length = len as u32 as usize;
+                if length > MAX_RESULT {
+                    return Err(refuse(&mut c, Reason::TooLarge));
+                }
+                c.data()
+                    .host
+                    .result(length)
+                    .map_err(|r| refuse(&mut c, r))?;
                 let result = guest_bytes(&mut c, ptr, len, MAX_RESULT)?;
                 c.data_mut().result = Some(result);
                 Err(Error::i32_exit(0))
@@ -437,13 +494,18 @@ pub fn execute_with<S: Source>(
     };
     let mut host = Host::new(source, inputs);
     // A version 5 run's contract is input record 0, read before the guest loads (ADR-0138).
+    // Then its records are checked against the contract, and its grants become the contract's.
     if version == 5 {
-        host.contract = Some(
-            host.inputs
-                .first()
-                .and_then(|record| crate::contract::Contract::parse(record))
-                .ok_or(Reason::BadContract)?,
-        );
+        let contract = host
+            .inputs
+            .first()
+            .and_then(|record| crate::contract::Contract::parse(record))
+            .ok_or(Reason::BadContract)?;
+        if !contract.accepts(&host.inputs[1..]) {
+            return Err(Reason::InputLimit);
+        }
+        host.grants = Grants::of(&contract);
+        host.contract = Some(contract);
     }
     // Under a spike profile the draft contract is input record 0, read before the guest loads
     // (ADR-0136).
