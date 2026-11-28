@@ -588,12 +588,14 @@ fn s_03_2_e1_s_03_3_e1_s_03_5_e1_s_04_3_e1_an_honest_record_of_eight_passes_and_
         world.refused(),
         "answer 0: the session is not later than the run's intent"
     );
-    // S-03.3.e3: the log signed the result before the last session.
-    world.sign_times(first - 1, last - 1);
-    assert!(
-        world
-            .refused()
-            .ends_with("the session is later than the run's result")
+    // S-03.3.e3: the log signed the result before the last session. It is signed before the first,
+    // so answer 0 is the one named however the eight sessions fell across second boundaries; one
+    // second before the last session named answer 6 or 7 by timing, and the fixture this case
+    // writes drifted (#526).
+    world.sign_times(first - 2, first - 1);
+    assert_eq!(
+        world.refused(),
+        "answer 0: the session is later than the run's result"
     );
     // The window's own edge: a session in the result's second is inside it.
     world.sign_times(first - 1, last);
