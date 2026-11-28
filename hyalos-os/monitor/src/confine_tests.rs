@@ -201,10 +201,17 @@ mod hostile {
     struct Counting(Arc<AtomicUsize>);
 
     impl Source for Counting {
-        fn infer(&mut self, _: usize, _: i32, q: &[u8], _: &str) -> Result<Asked, Reason> {
+        fn infer(
+            &mut self,
+            _: usize,
+            _: i32,
+            q: &[u8],
+            _: &str,
+            answer: &AnswerType,
+        ) -> Result<Asked, Reason> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(Asked {
-                label: stub_model(q, 0),
+                label: stub_model(q, 0, answer),
                 model: "stub".into(),
                 response_id: String::new(),
                 attestation: String::new(),
@@ -435,13 +442,20 @@ mod hostile {
         let seen: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
         struct Peek(Arc<std::sync::Mutex<Option<String>>>, u32);
         impl Source for Peek {
-            fn infer(&mut self, _: usize, _: i32, q: &[u8], _: &str) -> Result<Asked, Reason> {
+            fn infer(
+                &mut self,
+                _: usize,
+                _: i32,
+                q: &[u8],
+                _: &str,
+                answer: &AnswerType,
+            ) -> Result<Asked, Reason> {
                 let mut seen = self.0.lock().unwrap();
                 if seen.is_none() {
                     *seen = fs::read_to_string(format!("/proc/{}/status", self.1)).ok();
                 }
                 Ok(Asked {
-                    label: stub_model(q, 0),
+                    label: stub_model(q, 0, answer),
                     model: "stub".into(),
                     response_id: String::new(),
                     attestation: String::new(),

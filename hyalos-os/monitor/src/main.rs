@@ -21,11 +21,11 @@ mod switches;
 
 #[allow(unused_imports)]
 pub(crate) use hyalos_audit::{
-    Answer, Asked, Attempt, AuditInputs, CANARY_WINDOW_SECONDS, CURRENT_VERSION, EffectRecord,
-    HIDDEN_BYTES_LIMIT, LABELS, LogSource, MAX_RESULT, PlainFiles, ProviderProof, Reason,
-    ReplaySource, Source, Transcript, Verifier, attested_report, audit_record, audit_report,
-    check_answer, claim_of, current_task, hex, read_transcript, sha, task_for, task_of, task_v2,
-    task_v4, task_v5, unhex, utc, witnessed,
+    Answer, AnswerType, Asked, Attempt, AuditInputs, CANARY_WINDOW_SECONDS, CURRENT_VERSION,
+    EffectRecord, HIDDEN_BYTES_LIMIT, LABELS, LogSource, MAX_RESULT, PlainFiles, ProviderProof,
+    Reason, ReplaySource, Source, Transcript, Verifier, attested_report, audit_record,
+    audit_report, check_answer, claim_of, current_task, hex, read_transcript, sha, task_for,
+    task_of, task_v2, task_v4, task_v5, unhex, utc, witnessed,
 };
 pub(crate) use inputs::read_v4_inputs;
 use sha2::{Digest, Sha256};
@@ -56,10 +56,11 @@ impl Source for Mode {
         schema: i32,
         question: &[u8],
         digest: &str,
+        answer: &AnswerType,
     ) -> Result<Asked, Reason> {
         match self {
             Mode::Record { seed } => Ok(Asked {
-                label: stub_model(question, *seed),
+                label: stub_model(question, *seed, answer),
                 model: "stub".to_string(),
                 response_id: String::new(),
                 attestation: String::new(),
@@ -75,7 +76,9 @@ impl Source for Mode {
                     provider_proofs: Vec::new(),
                 })
             }
-            Mode::Replay { answers, .. } => ReplaySource::answer(answers, at, schema, digest),
+            Mode::Replay { answers, .. } => {
+                ReplaySource::answer(answers, at, schema, digest, answer)
+            }
         }
     }
 
@@ -101,9 +104,26 @@ enum Backend {
     Kvm { kernel: Vec<u8>, limit: Duration },
 }
 
-/// A stand-in for a model. It is the only nondeterministic thing in a run: a nonzero seed changes
-/// some answers, as a real model would between runs. It sits outside the guest.
-fn stub_model(question: &[u8], seed: u64) -> i32 {
+/// A stand-in for a model, answering with a value of the schema's type (design.md §2.3). It is the
+/// only nondeterministic thing in a run: a nonzero seed changes some choices, as a real model would
+/// between runs. It sits outside the guest. For the four-way choice it gives exactly the labels it
+/// always gave, so every version 4 pin holds.
+fn stub_model(question: &[u8], seed: u64, answer: &AnswerType) -> i32 {
+    let mut mix = Sha256::new();
+    mix.update(seed.to_le_bytes());
+    mix.update(question);
+    let digest = mix.finalize();
+    let len = match answer {
+        AnswerType::Bool => return i32::from(digest[0] & 1),
+        AnswerType::Int { lo, hi } => {
+            let span = (i64::from(*hi) - i64::from(*lo) + 1) as u64;
+            let n = u64::from(u32::from_be_bytes([
+                digest[0], digest[1], digest[2], digest[3],
+            ]));
+            return (i64::from(*lo) + (n % span) as i64) as i32;
+        }
+        AnswerType::Choice(choices) => choices.len() as i32,
+    };
     let text = String::from_utf8_lossy(question).to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     let label = if has(&["security", "secret", "cve", "escape", "leak", "vulnerab"]) {
@@ -115,14 +135,10 @@ fn stub_model(question: &[u8], seed: u64) -> i32 {
     } else {
         3
     };
-    let mut mix = Sha256::new();
-    mix.update(seed.to_le_bytes());
-    mix.update(question);
-    let digest = mix.finalize();
     if seed != 0 && digest[0] % 4 == 0 {
-        (label + 1 + i32::from(digest[1] % 3)) % LABELS
+        (label + 1 + i32::from(digest[1] % 3)) % len
     } else {
-        label
+        label % len
     }
 }
 
@@ -1016,6 +1032,8 @@ mod inputs_tests;
 mod contract_tests;
 #[cfg(test)]
 mod grants_tests;
+#[cfg(test)]
+mod typed_tests;
 
 #[cfg(test)]
 mod live_tests;

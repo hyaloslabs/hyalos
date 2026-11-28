@@ -37,6 +37,29 @@ pub enum AnswerType {
     Choice(Vec<String>),
 }
 
+impl AnswerType {
+    /// The four-way choice every version 1 to 4 run answers, labels 0 to 3.
+    pub fn four_way() -> Self {
+        AnswerType::Choice(
+            ["bug", "feature", "security", "other"]
+                .map(String::from)
+                .to_vec(),
+        )
+    }
+
+    /// Whether `value` is a value of this type as the guest receives it: 0 or 1 for `bool`, a
+    /// number within the bounds for `int`, an index into the list for `choice`.
+    pub fn holds(&self, value: i32) -> bool {
+        match self {
+            AnswerType::Bool => value == 0 || value == 1,
+            AnswerType::Int { lo, hi } => (*lo..=*hi).contains(&value),
+            AnswerType::Choice(choices) => {
+                usize::try_from(value).is_ok_and(|index| index < choices.len())
+            }
+        }
+    }
+}
+
 /// One question schema a contract grants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {

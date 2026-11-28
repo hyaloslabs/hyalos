@@ -57,10 +57,17 @@ struct Tally {
 }
 
 impl Source for Tally {
-    fn infer(&mut self, _: usize, _: i32, question: &[u8], _: &str) -> Result<Asked, Reason> {
+    fn infer(
+        &mut self,
+        _: usize,
+        _: i32,
+        question: &[u8],
+        _: &str,
+        answer: &AnswerType,
+    ) -> Result<Asked, Reason> {
         self.questions.fetch_add(1, Ordering::SeqCst);
         Ok(Asked {
-            label: stub_model(question, 0),
+            label: stub_model(question, 0, answer),
             model: "stub".into(),
             response_id: String::new(),
             attestation: String::new(),

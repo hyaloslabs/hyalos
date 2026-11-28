@@ -64,11 +64,18 @@ impl Counting {
 }
 
 impl Source for Counting {
-    fn infer(&mut self, _: usize, _: i32, question: &[u8], _: &str) -> Result<Asked, Reason> {
+    fn infer(
+        &mut self,
+        _: usize,
+        _: i32,
+        question: &[u8],
+        _: &str,
+        answer: &AnswerType,
+    ) -> Result<Asked, Reason> {
         let call = self.counts.infers.fetch_add(1, Ordering::SeqCst);
         (self.on_infer)(call);
         Ok(Asked {
-            label: stub_model(question, 0),
+            label: stub_model(question, 0, answer),
             model: "stub".into(),
             response_id: String::new(),
             attestation: String::new(),
@@ -514,7 +521,7 @@ fn core_s_04_4_the_reason_table_is_closed_and_every_message_round_trips() {
     // The same table in every build (ADR-0138).
     assert_eq!(
         names.join(" "),
-        "InvalidModule BadImport BadExport OutOfFuel GuestTrap BadPointer TooLarge UnknownSchema UnknownEffect EffectLimit NoResult ReplayDiverged GuestMismatch KernelFault BadHypercall Timeout NoKvm ModelUnavailable ModelRefused NotaryUnreachable NotaryDeadline WrongNotaryKey ReleaseMismatch ProviderRefused NoAuthorisation AttemptsSpent CanaryHeld EffectFailed LedgerFailed BadContract BadInputs InputLimit ResultLimit"
+        "InvalidModule BadImport BadExport OutOfFuel GuestTrap BadPointer TooLarge UnknownSchema UnknownEffect EffectLimit NoResult ReplayDiverged GuestMismatch KernelFault BadHypercall Timeout NoKvm ModelUnavailable ModelRefused NotaryUnreachable NotaryDeadline WrongNotaryKey ReleaseMismatch ProviderRefused NoAuthorisation AttemptsSpent CanaryHeld EffectFailed LedgerFailed BadContract BadInputs InputLimit ResultLimit QuestionLimit"
     );
     // A new reason fails to compile here until it has a byte.
     for reason in runner::REASONS {
@@ -551,7 +558,8 @@ fn core_s_04_4_the_reason_table_is_closed_and_every_message_round_trips() {
             | Reason::BadContract
             | Reason::BadInputs
             | Reason::InputLimit
-            | Reason::ResultLimit => {}
+            | Reason::ResultLimit
+            | Reason::QuestionLimit => {}
         }
     }
     let decode = |bytes: &[u8]| (bytes[5], bytes[6..].to_vec());

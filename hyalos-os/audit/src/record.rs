@@ -68,6 +68,9 @@ pub enum Reason {
     /// A result longer than the contract's `returns.bytes`, refused before its bytes are read
     /// (ADR-0138).
     ResultLimit,
+    /// A version 5 run's question past its contract's `questions`, refused before its bytes are
+    /// read (ADR-0138).
+    QuestionLimit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
