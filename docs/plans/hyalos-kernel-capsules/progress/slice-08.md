@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #515 |
 | **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
@@ -98,7 +98,7 @@ this host; CI runs each line with them (below), and the harness's KVM legs also 
 - `generate.py --check` of the triage contract and SDK: exit 0.
 - ADR 0139: header `1`; `R_max` lines `1`; rows `bytes questions record_bytes records `;
   `margin-ok`; hash `bab5dca5…adcf = bab5dca5…adcf`; `edge shown at 960`; no duplicate rows; `200`
-  rows `2`; README row `1`. Its Status line is Proposed until the developer's last commit.
+  rows `2`; README row `1`. Its Status line is Accepted in the last commit.
 - `cmp` of `seed-0.tsv` and `issues.tsv`: `same`.
 - Context §4: `cargo xtask layout` `layout ok: 21 workspace crates`; `lines` exit 0,
   `hyalOS: 10475 / 12000 lines (87.3%)`; `docs` `docs ok: 194 references in 3 pages`;
@@ -158,6 +158,4 @@ contract-evidence harness: 470 s (run 46200573578)
 
 ## Blocked on
 
-The developer's acceptance of ADR 0139: they set its Status and README row to Accepted and this
-file's Status to `done` in this pull request's last commit (ADR-032, ADR-035). No KVM leg is
-pending.
+Nothing. The developer accepted ADR 0139 on 2026-11-28; this commit sets it Accepted.
