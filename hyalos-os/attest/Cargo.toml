@@ -40,11 +40,21 @@ test = false
 forge-ticket = []
 # Lets a test fail the rename of a staged canary result. A default build ignores the setting.
 canary-test-hooks = []
+# Builds `free-text-ask`, the one test client that sends a request other than the template.
+free-text = []
 
 [[bin]]
 name = "forging-notary"
 path = "src/bin/forging-notary.rs"
 required-features = ["forge-ticket"]
+test = false
+
+# Sends a file's bytes in place of the request template, for the audit's tests (ADR-028). Off by
+# default, and the `attest` tool does not compile with it on.
+[[bin]]
+name = "free-text-ask"
+path = "src/bin/free-text-ask.rs"
+required-features = ["free-text"]
 test = false
 
 [lints]

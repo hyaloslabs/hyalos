@@ -189,6 +189,34 @@ fn s_03_1_every_committed_record_gives_its_golden_report() {
 }
 
 #[test]
+fn capsules_s_02_5_e3_the_records_holding_presentations_keep_their_golden_reports() {
+    if !stand_in("capsules_s_02_5_e3") {
+        return;
+    }
+    // The committed real records with presentations, versions 2 and 3, after the template change:
+    // each is rebuilt with today's template, so its report is byte for byte as before.
+    for (dir, notary, version) in [
+        ("two-machines-record", "evidence/out/two-machines-record", 2),
+        ("two-machines-canary", CANARY, 3),
+    ] {
+        let record = at(&format!("evidence/out/{dir}/record.json"));
+        let read: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        assert_eq!(read["version"], version, "{dir}");
+        let presentations = fs::read_dir(format!("{record}.attest")).unwrap().count();
+        assert!(presentations > 0, "{dir} holds no presentation");
+        let mut one = Check::of(record, at("evidence/ledger"));
+        one.notary = at(&format!("{notary}/notary.pub"));
+        let output = one.run();
+        assert_eq!(output.status.code(), Some(0), "{dir}: {}", stderr(&output));
+        let golden = fs::read(at(&format!(
+            "audit/tests/golden/evidence-out-{dir}-record.json.report"
+        )))
+        .unwrap();
+        assert_eq!(output.stdout, golden, "{dir}");
+    }
+}
+
+#[test]
 fn s_03_1_e1_the_canary_record_matches_the_monitors_audit() {
     if !stand_in("s_03_1_e1") {
         return;

@@ -18,8 +18,8 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use attest::{
-    Answer, CREDENTIAL_LENGTH, DEADLINE, END, MAX_QUESTION, MAX_RECV, MAX_SENT, Trust, answer,
-    approved, binding, find,
+    Answer, CREDENTIAL_LENGTH, Closed, DEADLINE, END, MAX_QUESTION, MAX_RECV, MAX_SENT, OutOfType,
+    Trust, answer, approved, binding, body, body_v4, find,
     link::{self, Identity, LinkFailure},
     pinned_credential, read_run_sequence, read_ticket, request, written_head,
 };
@@ -70,6 +70,8 @@ enum Word {
     Authorisation,
     Spent,
     Canary,
+    /// A version 5 reply that is not a value of the question's closed type.
+    OutOfType,
 }
 
 impl std::fmt::Display for Word {
@@ -83,6 +85,7 @@ impl std::fmt::Display for Word {
             Word::Authorisation => "authorisation",
             Word::Spent => "spent",
             Word::Canary => "canary",
+            Word::OutOfType => "out-of-type",
         })
     }
 }
@@ -195,17 +198,18 @@ fn credential() -> Result<String> {
     Ok(value.to_string())
 }
 
-/// Asks one question through a notarized session and returns the answer with its presentation.
+/// Asks one question, the request `body`, through a notarized session and returns the answer with
+/// its presentation. With a closed type the reply must be a value of it.
 async fn ask(
-    title: &str,
-    binding: &str,
+    body: &str,
+    closed: Option<&Closed>,
     run: &str,
     trust: &Trust,
     credential: &str,
     notary: &NotaryLink,
     broke: &Arc<AtomicBool>,
 ) -> Result<(Answer, Vec<u8>)> {
-    let (bytes, hidden) = request(title, binding, &trust.server, credential);
+    let (bytes, hidden) = request(body, &trust.server, credential);
     ensure!(
         bytes.len() <= MAX_SENT - 256,
         "the question is too large to attest"
@@ -367,12 +371,43 @@ async fn ask(
         return Err(Word::NotaryKey.into());
     }
     // Read only now, so a reply that is no label still gets its attestation.
-    let answer = answer(&received[..line], &received[blank..]).map_err(|_| Word::Provider)?;
+    let answer = answer(&received[..line], &received[blank..], closed).map_err(|error| {
+        if error.is::<OutOfType>() {
+            Word::OutOfType
+        } else {
+            Word::Provider
+        }
+    })?;
     Ok((answer, bincode::serialize(&presentation)?))
 }
 
-/// Checks a presentation offline. On success, what a stranger may now believe, as JSON.
-fn verify(bytes: &[u8], trusted_notary: &str, trust: &Trust) -> Result<Value> {
+/// The record version a presentation is checked against: 5 with a canonical type, 4 without one.
+/// It comes from the argument alone, never from the bytes.
+fn verify_version(answer_type: Option<&str>) -> u32 {
+    if answer_type.is_some() { 5 } else { 4 }
+}
+
+/// The template check of `verify`: the body is the template of the version `answer_type` gives,
+/// and at version 5 the type it was built from is `answer_type`. A refusal is the word `template`.
+fn verify_body(
+    body_bytes: &[u8],
+    answer_type: Option<&str>,
+) -> Result<(String, String, u64, Option<String>)> {
+    let approved =
+        approved(body_bytes, verify_version(answer_type)).map_err(|_| anyhow!("template"))?;
+    ensure!(approved.3.as_deref() == answer_type, "template");
+    Ok(approved)
+}
+
+/// Checks a presentation offline, against the template of the version `answer_type` gives. On
+/// success, what a stranger may now believe, as JSON. A request other than that template, or one
+/// whose type is not `answer_type`, is refused `template`, naming no bytes.
+fn verify(
+    bytes: &[u8],
+    trusted_notary: &str,
+    trust: &Trust,
+    answer_type: Option<&str>,
+) -> Result<Value> {
     let presentation: Presentation = bincode::deserialize(bytes).context("not a presentation")?;
     let notary = hex::encode(&presentation.verifying_key().data);
     ensure!(
@@ -422,12 +457,12 @@ fn verify(bytes: &[u8], trusted_notary: &str, trust: &Trust) -> Result<Value> {
         "the hidden bytes are not a credential's length"
     );
     let body_bytes = &sent[head_end + END.len()..];
-    let (title, intent, position) = approved(body_bytes)?;
+    let (title, intent, position, derived) = verify_body(body_bytes, answer_type)?;
+    let closed = derived.as_deref().map(Closed::parse).transpose()?;
     ensure!(
         written_head(
             &sent[..shown[0].end],
-            &title,
-            &binding(&intent, position)?,
+            std::str::from_utf8(body_bytes).context("bad request body")?,
             &trust.server
         ),
         "the request's head is not the one this tool writes"
@@ -442,7 +477,11 @@ fn verify(bytes: &[u8], trusted_notary: &str, trust: &Trust) -> Result<Value> {
         shown.len() == 2 && shown[0].start == 0 && shown[1].end == received.len(),
         "the reply is not shown as expected"
     );
-    let answer = answer(&received[shown[0].clone()], &received[shown[1].clone()])?;
+    let answer = answer(
+        &received[shown[0].clone()],
+        &received[shown[1].clone()],
+        closed.as_ref(),
+    )?;
 
     let mut report = json!({
         "server": server,
@@ -459,6 +498,11 @@ fn verify(bytes: &[u8], trusted_notary: &str, trust: &Trust) -> Result<Value> {
         "model": answer.model,
         "response_id": answer.response_id,
     });
+    // A version 5 answer is its closed value, beside the type it was asked as.
+    if let (Some(value), Some(answer_type)) = (&answer.value, derived) {
+        report["label"] = value.clone();
+        report["answer_type"] = json!(answer_type);
+    }
     if trust.test {
         // Not the real provider: say so in the report itself, so it cannot be read as one.
         report["trust"] = json!("test trust settings");
@@ -483,7 +527,7 @@ async fn run() -> Result<ExitCode> {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("ask") => {
-            let usage = "usage: ask <presentation file> <intent hash> <position>, the question on standard input";
+            let usage = "usage: ask <presentation file> <intent hash> <position> [<type>], the question on standard input";
             let out = args.get(2).context(usage)?;
             let intent = args.get(3).context(usage)?;
             let position: u64 = args
@@ -492,6 +536,9 @@ async fn run() -> Result<ExitCode> {
                 .parse()
                 .map_err(|_| anyhow!("the position is not a number"))?;
             let binding = binding(intent, position)?;
+            // A version 5 run names the question's canonical type; versions 1 to 4 name none.
+            let answer_type = args.get(5).map(String::as_str);
+            let closed = answer_type.map(Closed::parse).transpose()?;
             let trust = Trust::read()?;
             let notary = NotaryLink::read()?;
             let mut title = String::new();
@@ -517,13 +564,24 @@ async fn run() -> Result<ExitCode> {
                     bail!("the run to tell the notary is not text")
                 }
             };
+            let request = match answer_type {
+                Some(answer_type) => body(&title, &binding, answer_type)?,
+                None => body_v4(&title, &binding),
+            };
+            // The one test hook that sends a file's bytes in place of the template (ADR-028). Only
+            // `free-text-ask`, built with its own feature, defines `free_text_body`.
+            #[cfg(feature = "free-text")]
+            let request = {
+                drop(request);
+                crate::free_text_body()?
+            };
             let started = Instant::now();
             let broke = Arc::new(AtomicBool::new(false));
             let call = tokio::time::timeout(
                 DEADLINE,
                 ask(
-                    &title,
-                    &binding,
+                    &request,
+                    closed.as_ref(),
                     &told,
                     &trust,
                     &credential,
@@ -544,7 +602,7 @@ async fn run() -> Result<ExitCode> {
                     if env::var_os("HYALOS_TEST_KEEP_PRESENTATION").is_some() {
                         fs::write(out, &presentation).context("cannot write the presentation")?;
                     }
-                    match verify(&presentation, &notary.signer, &trust) {
+                    match verify(&presentation, &notary.signer, &trust, answer_type) {
                         Ok(report) => Ok((answer, presentation, report["sequence"].clone())),
                         Err(_) => Err(Word::Provider),
                     }
@@ -559,7 +617,8 @@ async fn run() -> Result<ExitCode> {
                 }
             };
             fs::write(out, &presentation).context("cannot write the presentation")?;
-            let mut said = json!({"label": answer.label, "model": answer.model, "response_id": answer.response_id,
+            let label = answer.value.clone().unwrap_or_else(|| json!(answer.label));
+            let mut said = json!({"label": label, "model": answer.model, "response_id": answer.response_id,
                                   "presentation_sha256": hex::encode(Sha256::digest(&presentation)), "sequence": sequence});
             if trust.test {
                 said["trust"] = json!("test trust settings");
@@ -567,10 +626,9 @@ async fn run() -> Result<ExitCode> {
             println!("{said}");
         }
         Some("verify") => {
-            let bytes = fs::read(
-                args.get(2)
-                    .context("usage: verify <presentation file> <trusted notary public key>")?,
-            )
+            let bytes = fs::read(args.get(2).context(
+                "usage: verify <presentation file> <trusted notary public key> [<type>]",
+            )?)
             .context("cannot read")?;
             println!(
                 "{}",
@@ -578,7 +636,8 @@ async fn run() -> Result<ExitCode> {
                     &bytes,
                     args.get(3)
                         .context("name the notary public key you trust")?,
-                    &Trust::read()?
+                    &Trust::read()?,
+                    args.get(4).map(String::as_str),
                 )?
             );
         }
@@ -593,7 +652,7 @@ async fn run() -> Result<ExitCode> {
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
+pub(crate) async fn main() -> ExitCode {
     match run().await {
         Ok(code) => code,
         Err(error) => {
@@ -734,13 +793,45 @@ mod tests {
         let attested = tokio::time::timeout(
             Duration::from_secs(120),
             ask(
-                "A title", &carried, &run, &trust, credential, &notary, &broke,
+                &body_v4("A title", &carried),
+                None,
+                &run,
+                &trust,
+                credential,
+                &notary,
+                &broke,
             ),
         )
         .await;
         let (_, presentation) =
             attested.map_err(|_| anyhow!("the attested call did not finish in 120 seconds"))??;
-        verify(&presentation, &signer, &trust)
+        verify(&presentation, &signer, &trust, None)
+    }
+
+    #[test]
+    fn capsules_6_5_verify_takes_version_5_only_with_a_type() {
+        let answer_type = r#"{"type":"int","min":1,"max":5}"#;
+        assert_eq!(verify_version(Some(answer_type)), 5);
+        assert_eq!(verify_version(None), 4);
+        let carried = binding(&"a".repeat(64), 1).unwrap();
+        let request = body("A title", &carried, answer_type).unwrap();
+        assert!(approved(request.as_bytes(), 4).is_err());
+        let (_, _, _, derived) = approved(request.as_bytes(), 5).unwrap();
+        assert_eq!(derived.as_deref(), Some(answer_type));
+        // A type other than the derived one is refused by verify's comparison.
+        let other = r#"{"type":"int","min":1,"max":6}"#;
+        assert_ne!(derived.as_deref(), Some(other));
+        // Verify refuses a request that is not its version's template with the one fixed word.
+        let refusal = verify_body(request.as_bytes(), None).unwrap_err();
+        assert_eq!(refusal.to_string(), "template");
+        let refusal = verify_body(request.as_bytes(), Some(other)).unwrap_err();
+        assert_eq!(refusal.to_string(), "template");
+        assert_eq!(
+            verify_body(request.as_bytes(), Some(answer_type))
+                .unwrap()
+                .3,
+            Some(answer_type.to_string())
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

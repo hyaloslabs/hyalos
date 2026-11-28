@@ -209,7 +209,7 @@ impl Rig {
         let inputs = fixture_lines(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/fixtures/issues.tsv"),
         );
-        let mode = Mode::Live(Live::new("test.invalid/none", 0, attest).unwrap());
+        let mode = Mode::Live(Live::new("test.invalid/none", 0, attest, None).unwrap());
         let mut links = Vec::new();
         let mut append = |link: serde_json::Value| {
             let hash = sha(link.to_string().as_bytes());
@@ -284,15 +284,139 @@ fn s_02_1_e1_an_attested_answer_names_a_presentation_hash_that_matches_the_file(
     rig.notary();
     let attest = rig.attest();
     let file = format!("{}/000.presentation", attest.dir);
-    let mut live = Live::new("test.invalid/none", 0, Some(attest)).unwrap();
+    let mut live = Live::new("test.invalid/none", 0, Some(attest), None).unwrap();
     live.bind(INTENT, Some(0));
-    let (label, model, response, presentation) =
-        live.infer(b"The build fails on a clean checkout").unwrap();
+    let (label, model, response, presentation) = live
+        .infer(b"The build fails on a clean checkout", 0)
+        .unwrap();
     assert_eq!(
         (label, model.as_str(), response.as_str()),
         (0, "standin", "msg_standin")
     );
     assert_eq!(presentation, sha(&fs::read(file).unwrap()));
+}
+
+/// A canonical version 5 contract granting `schema` as id 0 and effect 0.
+fn contract_granting(schema: &str) -> Vec<u8> {
+    let text = format!(
+        r#"{{"asks":[{schema}],"may_touch":[0],"questions":200,"code":0,"accepts":{{"records":200,"record_bytes":16384,"bytes":3276800}},"returns":{{"bytes":4096}}}}"#
+    );
+    assert!(
+        hyalos_audit::Contract::parse(text.as_bytes()).is_some(),
+        "{text}"
+    );
+    text.into_bytes()
+}
+
+/// How an attested version 5 run ended, and what `attest verify` says of its one presentation,
+/// when there is one.
+struct Attested {
+    outcome: Result<Transcript, Reason>,
+    /// The hash of the presentation file and what `attest verify` read from it.
+    verified: Option<(String, serde_json::Value)>,
+}
+
+/// A version 5 live run of a guest that asks one question on schema 0 and returns, as 4 bytes, the
+/// `i32` it received, against the stand-in answering `answer` and a notary of its own. It sends no
+/// effect, so no notification can be sent, and it makes no log link.
+fn attested(label: &str, schema: &str, answer: &str) -> Attested {
+    let _one = locked();
+    let mut rig = Rig::new(label);
+    rig.standin(&["--answer", answer]);
+    rig.notary();
+    let attest = rig.attest();
+    let file = format!("{}/000.presentation", attest.dir);
+    let bytes = contract_granting(schema);
+    let contract = hyalos_audit::Contract::parse(&bytes).unwrap();
+    let canonical = String::from_utf8(contract.canonical_type(0).unwrap()).unwrap();
+    let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(contract)).unwrap();
+    live.bind(INTENT, Some(0));
+    let guest = wat::parse_str(with_run(
+        "(i32.store (i32.const 100) (call $infer (i32.const 0) (i32.const 0) (i32.const 4)))
+         (call $ret (i32.const 100) (i32.const 4))",
+    ))
+    .unwrap();
+    let outcome = execute_as(5, &Backend::Process, &guest, vec![bytes], Mode::Live(live));
+    let verified = Path::new(&file).exists().then(|| {
+        let signer = rig
+            .settings
+            .iter()
+            .find(|(name, _)| name == "HYALOS_NOTARY_SIGNER_PUBLIC")
+            .unwrap()
+            .1
+            .clone();
+        let output = Command::new(built("attest"))
+            .args(["verify", &file, &signer, &canonical])
+            .envs(rig.settings.iter().map(|(name, value)| (name, value)))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "the presentation does not verify");
+        (
+            sha(&fs::read(&file).unwrap()),
+            serde_json::from_slice(&output.stdout).unwrap(),
+        )
+    });
+    Attested { outcome, verified }
+}
+
+/// The value the guest received and the label recorded, beside what `attest verify` read.
+fn received(attested: Attested) -> (i32, i32, serde_json::Value) {
+    let t = attested
+        .outcome
+        .unwrap_or_else(|reason| panic!("refused: {reason:?}"));
+    let result: [u8; 4] = unhex(&t.result_hex).unwrap().try_into().unwrap();
+    let (presentation, verified) = attested.verified.expect("the run kept its presentation");
+    assert_eq!(t.answers[0].attestation, presentation);
+    (i32::from_le_bytes(result), t.answers[0].label, verified)
+}
+
+#[test]
+fn capsules_s_06_1_e1_a_bool_answered_yes_gives_the_guest_1_attested() {
+    let schema = r#"{"id":0,"name":"flag","type":"bool"}"#;
+    let (value, label, verified) = received(attested("s-06-1-e1", schema, "true"));
+    assert_eq!((value, label), (1, 1));
+    assert_eq!(verified["label"], true);
+    assert_eq!(verified["answer_type"], r#"{"type":"bool"}"#);
+}
+
+#[test]
+fn capsules_s_06_1_e2_an_int_from_1_to_5_answered_5_gives_the_guest_5_attested() {
+    let schema = r#"{"id":0,"name":"severity","type":"int","min":1,"max":5}"#;
+    let (value, label, verified) = received(attested("s-06-1-e2", schema, "5"));
+    assert_eq!((value, label), (5, 5));
+    assert_eq!(verified["label"], 5);
+    assert_eq!(verified["answer_type"], r#"{"type":"int","min":1,"max":5}"#);
+}
+
+#[test]
+fn capsules_s_06_1_e3_a_choice_of_a_b_c_answered_b_gives_the_guest_its_index_1_attested() {
+    let schema = r#"{"id":0,"name":"pick","type":"choice","choices":["a","b","c"]}"#;
+    let (value, label, verified) = received(attested("s-06-1-e3", schema, r#""b""#));
+    assert_eq!((value, label), (1, 1));
+    assert_eq!(verified["label"], "b");
+    assert_eq!(
+        verified["answer_type"],
+        r#"{"type":"choice","choices":["a","b","c"]}"#
+    );
+}
+
+/// An out-of-type reply: the tool refuses it `out-of-type` before writing any presentation, and the
+/// run ends `ModelRefused` with nothing given to the guest.
+fn assert_out_of_type(attested: Attested) {
+    assert_eq!(attested.outcome.unwrap_err(), Reason::ModelRefused);
+    assert!(attested.verified.is_none(), "the tool kept a presentation");
+}
+
+#[test]
+fn capsules_s_06_3_e1_an_int_from_1_to_5_answered_6_is_model_refused() {
+    let schema = r#"{"id":0,"name":"severity","type":"int","min":1,"max":5}"#;
+    assert_out_of_type(attested("s-06-3-e1", schema, "6"));
+}
+
+#[test]
+fn capsules_s_06_3_e2_a_choice_of_a_b_answered_d_is_model_refused() {
+    let schema = r#"{"id":0,"name":"pick","type":"choice","choices":["a","b"]}"#;
+    assert_out_of_type(attested("s-06-3-e2", schema, r#""d""#));
 }
 
 #[test]
@@ -446,7 +570,7 @@ fn t_3_3_with_no_notary_a_task_that_asks_nothing_does_not_run() {
     let rig = Rig::new("t-3-3-silent");
     let guest =
         fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm")).unwrap();
-    let mode = Mode::Live(Live::new("test.invalid/none", 0, None).unwrap());
+    let mode = Mode::Live(Live::new("test.invalid/none", 0, None, None).unwrap());
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
         let hash = sha(link.to_string().as_bytes());
@@ -531,12 +655,13 @@ fn t_5_the_first_call_waits_until_two_seconds_past_the_intents_signed_time() {
         "test.invalid/none",
         0,
         Some(script(&rig, "cat >/dev/null; echo provider; exit 1")),
+        None,
     )
     .unwrap();
     let signed = now();
     live.bind(INTENT, Some(signed));
     assert_eq!(
-        live.infer(b"A question").unwrap_err(),
+        live.infer(b"A question", 0).unwrap_err(),
         Reason::ProviderRefused
     );
     assert!(now() >= signed + 2, "the call was made inside the wait");
@@ -548,9 +673,12 @@ fn t_5_with_no_signed_time_or_one_far_ahead_no_call_is_made() {
         let rig = Rig::new(&format!("t-5-no-time-{label}"));
         let called = rig.dir.join("called");
         let body = format!("touch '{}'; exit 1", called.display());
-        let mut live = Live::new("test.invalid/none", 0, Some(script(&rig, &body))).unwrap();
+        let mut live = Live::new("test.invalid/none", 0, Some(script(&rig, &body)), None).unwrap();
         live.bind(INTENT, signed);
-        assert_eq!(live.infer(b"A question").unwrap_err(), Reason::LedgerFailed);
+        assert_eq!(
+            live.infer(b"A question", 0).unwrap_err(),
+            Reason::LedgerFailed
+        );
         assert!(!called.exists(), "the tool was started");
     }
 }

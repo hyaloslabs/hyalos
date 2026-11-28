@@ -201,15 +201,20 @@ pub fn witnessed(
                 "answer {index}: the attestation is not the one the record names"
             ));
         }
-        let seen = attest_check::check(&bytes, notary, &verifier.trust).map_err(|refusal| {
-            refused!(
-                "answer {index}: {}",
-                match refusal {
-                    Refusal::UntrustedNotary => "not attested by the trusted notary",
-                    Refusal::Invalid => "the attestation does not verify",
-                }
-            )
-        })?;
+        let seen =
+            attest_check::check(&bytes, notary, &verifier.trust, t.version).map_err(|refusal| {
+                refused!(
+                    "answer {index}: {}",
+                    match refusal {
+                        Refusal::UntrustedNotary => "not attested by the trusted notary",
+                        Refusal::Invalid => "the attestation does not verify",
+                        // Versions 1 to 4 keep today's message, so their golden reports hold.
+                        Refusal::Template if t.version < 5 => "the attestation does not verify",
+                        Refusal::Template =>
+                            "the request is not this version's closed-type template",
+                    }
+                )
+            })?;
         let named =
             run.get_or_insert_with(|| seen["intent_hash"].as_str().unwrap_or_default().to_string());
         check_answer(&seen, answer, index, named, chain.map(|(_, window)| window))?;

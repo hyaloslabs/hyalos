@@ -11,6 +11,11 @@
 //! order the connections arrive, then 500 after the list ends, and overrides `--status`. `--quiet` reads the request and never answers.
 //! `--drop` reads the request and closes the connection with no reply.
 //!
+//! `--answer <text>` replies `{"answer":<text>}`, the text inserted as raw JSON, so `true`, `3` and
+//! `"bug"` give a boolean, a number and a string, and any other text an out-of-type or malformed
+//! reply: the version 5 reply. Without it the reply is `{"label":"bug"}`, versions 1 to 4's.
+//! `--delay <ms>` waits that long after reading a request before replying (design.md §2.11).
+//!
 //! `standin other-release <directory> <operator's transport public key>` is a peer on the link
 //! that runs another release: it prints `transport <key>` and `listening <address>`, and answers
 //! every enrolled first message with `release`.
@@ -34,6 +39,20 @@ use tokio_rustls::{
 
 const REPLY: &str = r#"{"id":"msg_standin","type":"message","role":"assistant","model":"standin","content":[{"type":"text","text":"{\"label\":\"bug\"}"}],"stop_reason":"end_turn"}"#;
 
+/// The reply for `--answer <text>`: the text as the typed answer's raw JSON value.
+fn answer_reply(text: &str) -> String {
+    let typed = format!(r#"{{"answer":{text}}}"#);
+    serde_json::json!({
+        "id": "msg_standin",
+        "type": "message",
+        "role": "assistant",
+        "model": "standin",
+        "content": [{"type": "text", "text": typed}],
+        "stop_reason": "end_turn",
+    })
+    .to_string()
+}
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// How this stand-in behaves, from its command line.
@@ -46,6 +65,9 @@ struct Controls {
     statuses: Option<Arc<(Vec<u16>, AtomicUsize)>>,
     quiet: bool,
     drop: bool,
+    /// The raw JSON of a version 5 reply's `answer`.
+    answer: Option<String>,
+    delay: Option<std::time::Duration>,
 }
 
 fn controls(mut args: impl Iterator<Item = String>) -> Result<Controls, Failure> {
@@ -73,6 +95,11 @@ fn controls(mut args: impl Iterator<Item = String>) -> Result<Controls, Failure>
             }
             "--quiet" => controls.quiet = true,
             "--drop" => controls.drop = true,
+            "--answer" => controls.answer = Some(args.next().ok_or("--answer needs a value")?),
+            "--delay" => {
+                let ms: u64 = args.next().ok_or("--delay needs milliseconds")?.parse()?;
+                controls.delay = Some(std::time::Duration::from_millis(ms));
+            }
             _ => return Err("unknown control".into()),
         }
     }
@@ -142,6 +169,13 @@ async fn serve(
     if controls.drop {
         return Ok(());
     }
+    if let Some(delay) = controls.delay {
+        tokio::time::sleep(delay).await;
+    }
+    let reply_body = controls
+        .answer
+        .as_deref()
+        .map_or_else(|| REPLY.to_string(), answer_reply);
     let code = match &controls.statuses {
         Some(listed) => Some(
             listed
@@ -156,7 +190,7 @@ async fn serve(
         .filter(|code| *code != 200)
         .map_or("200 OK".to_string(), |code| format!("{code} Refused"));
     let reply = if controls.chunked {
-        let (first, rest) = REPLY.split_at(REPLY.len() / 2);
+        let (first, rest) = reply_body.split_at(reply_body.len() / 2);
         format!(
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
             first.len(),
@@ -164,8 +198,8 @@ async fn serve(
         )
     } else {
         format!(
-            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{REPLY}",
-            REPLY.len()
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply_body}",
+            reply_body.len()
         )
     };
     tls.write_all(reply.as_bytes()).await?;

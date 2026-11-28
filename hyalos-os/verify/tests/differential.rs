@@ -103,7 +103,7 @@ fn s_04_2_e1_e2_both_checks_agree_on_every_stored_presentation() {
             .or_else(|| named_notary(&bytes))
             .unwrap_or_else(|| format!("02{}", "11".repeat(32)));
         let program = judged_by_attest(&bytes, &key, &dir);
-        let inside = check(&bytes, &key, &trust).ok();
+        let inside = check(&bytes, &key, &trust, 4).ok();
         assert_same(file, &program, &inside);
         if committed.is_none() {
             // Compares only the check: the key is the one the presentation names.
@@ -134,7 +134,7 @@ fn s_04_2_e1_e2_both_checks_agree_on_every_stored_presentation() {
             file.display()
         );
         assert!(
-            check(&altered, &key, &trust).is_err(),
+            check(&altered, &key, &trust, 4).is_err(),
             "{}: altered",
             file.display()
         );
