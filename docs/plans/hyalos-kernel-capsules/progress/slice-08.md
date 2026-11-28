@@ -45,7 +45,7 @@ were run on bot1, the developer's KVM host, in the pinned toolchain container, a
 | S-09.4 | Triage side: `capsules_s_09_4_e1_the_triage_contract_with_its_fields_reordered_is_refused_triage`: `may_touch` moved after `questions`, the same JSON value, is refused by `Contract::parse` and by the generator with exit 1 and no file written |
 | S-09.5 | `capsules_s_09_5_e1_check_passes_the_committed_triage_sdk` (exit 0) and `capsules_s_09_5_e2_check_refuses_the_triage_sdk_with_one_choice_name_remapped` (`security` remapped to `bug` in a copy, exit 1) |
 | 8.1 | `capsules_8_1_the_triage_record_replays_on_both_backends`: `seed-0.record`, run again on each backend, is the committed bytes and replays on each |
-| 8.2 | To be recorded from this pull request's first CI run, in a later commit |
+| 8.2 | contract-evidence harness: 470 s (run 46200573578), the `hyalos-os` job's `Test the workspace` step on `df62f3f`, 23:15:40 to 23:23:30, which runs the harness with the rest of the workspace |
 | 8.3 | `contract_tests::capsules_8_3_the_triage_contract_matches_adr_0139`, `include_str!` of the contract and ADR 0139 |
 
 The committed version 5 records, from `cargo test --release --locked --manifest-path
@@ -109,7 +109,14 @@ this host; CI runs each line with them (below), and the harness's KVM legs also 
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+Run 46200573578 on `df62f3f`, conclusion `success`. Both `hyalos-os` jobs, 141151638949 (`Test the
+workspace`) and 141151638858 (`Test the workspace with the spike contract`), ran with
+`HYALOS_REQUIRE_KVM: 1`, and each log shows this slice's 13 tests `ok`, the 8 harness tests, 8.3 and
+the 4 triage generator tests, and no `skipped:` line. With `HYALOS_REQUIRE_KVM` set, a harness test
+that could not reach KVM panics, so every committed record under `hyalos-os/evidence/contract/` ran
+again and replayed on both backends.
+
+contract-evidence harness: 470 s (run 46200573578)
 
 ## Deviations
 
