@@ -274,7 +274,16 @@ fn local_2_1_task_prints_the_version_4_identity() {
         .unwrap();
     let _ = std::fs::remove_file(&framed);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), want);
+    // Line 1 is the identity, as before; line 2 the guest's hash (ADR-0138).
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let guest = format!(
+        "guest {}",
+        hyalos_audit::sha(&std::fs::read(&guest_file).unwrap())
+    );
+    assert_eq!(
+        printed.lines().collect::<Vec<_>>(),
+        [want.as_str(), guest.as_str()]
+    );
 }
 
 /// The monitor's `audit` still gives each golden report, through the library.

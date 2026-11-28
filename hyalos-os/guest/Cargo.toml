@@ -9,6 +9,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 
+# The version 5 digest guest, `digest-v5.wasm` (ADR-0138): record 0 is the task's contract, and
+# data starts at record 1. Without it the build is `digest.wasm`, byte for byte.
+[features]
+digest-v5 = []
+
 [workspace]
 
 [profile.release]

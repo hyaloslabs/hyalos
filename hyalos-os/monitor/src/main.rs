@@ -25,7 +25,7 @@ pub(crate) use hyalos_audit::{
     HIDDEN_BYTES_LIMIT, LABELS, LogSource, MAX_RESULT, PlainFiles, ProviderProof, Reason,
     ReplaySource, Source, Transcript, Verifier, attested_report, audit_record, audit_report,
     check_answer, claim_of, current_task, hex, read_transcript, sha, task_for, task_of, task_v2,
-    task_v4, unhex, utc, witnessed,
+    task_v4, task_v5, unhex, utc, witnessed,
 };
 pub(crate) use inputs::read_v4_inputs;
 use sha2::{Digest, Sha256};
@@ -919,12 +919,25 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "task" => {
-            // Reads a guest and its inputs only: no key, no network.
-            let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
-            let inputs = read_v4_inputs(arg(3)?)?;
+            // Reads a guest and its inputs only: no key, no network. `--version 5` gives the
+            // version 5 identity, in a test-trust build only until `hyalos.abi/2` is pinned, and
+            // is refused before anything is read in any other build (ADR-0138).
+            let v5 = args.get(2).is_some_and(|a| a == "--version");
+            if v5 && !(hyalos_audit::STAND_IN_BUILD && args.get(3).is_some_and(|v| v == "5")) {
+                return Err("usage: task [--version 5] <guest> <inputs>; --version 5 needs a test-trust build".into());
+            }
+            let at = if v5 { 4 } else { 2 };
+            let guest = fs::read(arg(at)?).map_err(|_| "cannot read guest")?;
+            let guest_sha256 = sha(&guest);
+            let task = if v5 {
+                let inputs = inputs::read_inputs(arg(at + 1)?)?;
+                task_v5(hyalos_profile::CURRENT.name, &guest_sha256, &inputs)
+            } else {
+                current_task(&guest_sha256, &read_v4_inputs(arg(at + 1)?)?)
+            };
             println!(
-                "{}",
-                current_task(&sha(&guest), &inputs).ok_or("the guest's hash is unreadable")?
+                "{}\nguest {guest_sha256}",
+                task.ok_or("the guest's hash is unreadable")?
             );
             Ok(true)
         }
@@ -998,6 +1011,9 @@ mod abi_tests;
 
 #[cfg(test)]
 mod inputs_tests;
+
+#[cfg(test)]
+mod contract_tests;
 
 #[cfg(test)]
 mod live_tests;

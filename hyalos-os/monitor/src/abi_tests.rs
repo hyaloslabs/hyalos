@@ -158,22 +158,40 @@ fn inputs() -> Vec<Vec<u8>> {
 }
 
 /// A run's transcript as written, or its refusal.
-type Outcome = Result<Vec<u8>, Reason>;
+pub(crate) type Outcome = Result<Vec<u8>, Reason>;
 
 /// Runs one guest on both backends, demands the same outcome from each, and returns it.
-fn on_both(kvm: &Option<Backend>, wat: &str) -> Outcome {
-    let wasm = wat::parse_str(wat).unwrap();
+pub(crate) fn on_both(kvm: &Option<Backend>, wat: &str) -> Outcome {
+    on_both_with(
+        kvm,
+        CURRENT_VERSION,
+        &wat::parse_str(wat).unwrap(),
+        inputs(),
+    )
+}
+
+/// Runs a guest's bytes at `version` over these inputs on both backends, demands the same outcome
+/// from each, and returns it.
+pub(crate) fn on_both_with(
+    kvm: &Option<Backend>,
+    version: u32,
+    wasm: &[u8],
+    inputs: Vec<Vec<u8>>,
+) -> Outcome {
     let written =
         |run: Result<Transcript, Reason>| run.map(|t| serde_json::to_vec_pretty(&t).unwrap());
-    let process = written(execute(
-        &Backend::Process,
-        &wasm,
-        inputs(),
-        Mode::Record { seed: 0 },
-    ));
+    let run = |backend: &Backend| {
+        written(execute_as(
+            version,
+            backend,
+            wasm,
+            inputs.clone(),
+            Mode::Record { seed: 0 },
+        ))
+    };
+    let process = run(&Backend::Process);
     if let Some(kvm) = kvm {
-        let kernel = written(execute(kvm, &wasm, inputs(), Mode::Record { seed: 0 }));
-        assert_eq!(process, kernel, "the backends differ on {wat}");
+        assert_eq!(process, run(kvm), "the backends differ");
     }
     process
 }

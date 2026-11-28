@@ -282,7 +282,7 @@
     {
       "cases": [
         {
-          "check": "record version 5 is not known",
+          "check": "record version 6 is not known",
           "id": "record_s_01_1_e1_an_unknown_version_is_refused_and_named/00"
         }
       ],

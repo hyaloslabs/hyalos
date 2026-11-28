@@ -208,6 +208,7 @@ fn chain_record(version: u32) -> crate::Transcript {
     };
     crate::Transcript {
         version,
+        abi: None,
         profile: None,
         task,
         guest_sha256,

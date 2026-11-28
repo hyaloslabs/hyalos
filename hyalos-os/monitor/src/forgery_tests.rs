@@ -373,6 +373,7 @@ impl World {
         };
         Transcript {
             version: self.version,
+            abi: None,
             profile: self.profile().map(str::to_string),
             task,
             guest_sha256,
@@ -1031,14 +1032,14 @@ fn record_of_version(rig: &Rig, version: u32) -> String {
 #[test]
 fn record_s_01_1_e1_an_unknown_version_is_refused_and_named() {
     let rig = Rig::new("r-01-1-e1");
-    let record = record_of_version(&rig, 5);
+    let record = record_of_version(&rig, 6);
     assert_eq!(
         audit_file(&record, false).unwrap_err(),
-        "record version 5 is not known"
+        "record version 6 is not known"
     );
     assert_eq!(
         crate::read_transcript(&fs::read(&record).unwrap()).unwrap_err(),
-        "record version 5 is not known"
+        "record version 6 is not known"
     );
 }
 

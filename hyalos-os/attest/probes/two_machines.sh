@@ -46,7 +46,9 @@ echo "notary signing public key: $signer"
 # directory from an earlier probe already holds a round for it, so that case takes a new round.
 # Every command reads its inputs framed, so the fixture is framed first (ADR-0138).
 "$monitor" frame "$out/issues.inputs" --lines evidence/fixtures/issues.tsv > /dev/null
-task=$("$monitor" task guest/digest.wasm "$out/issues.inputs")
+# `task` prints the identity on line 1 and the guest's hash on line 2: the identity is line 1.
+task_out=$("$monitor" task guest/digest.wasm "$out/issues.inputs")
+task=${task_out%%$'\n'*}
 authorize="$remote/notary authorize --dir $remote/state --task $task --attempts 2"
 authorisation=$(ssh "$host" "$authorize 2>/dev/null || $authorize --again")
 

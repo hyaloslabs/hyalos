@@ -1,125 +1,276 @@
-//! The Python guest spike's draft contract (ADR-0136, `docs/plans/hyalos-kernel-python`): the
-//! question schemas a task may ask and the effect kinds it may request. Under a spike profile it is
-//! input record 0, read here from the run's own inputs, so a replay enforces exactly the record's
-//! contract. Compiled only with the `spike-contract` feature. Capsules replaces it.
+//! A task's contract (ADR-0138): input record 0 of a version 5 run, which states the questions it
+//! may ask and their closed answer types, the effects it may request, its question limit, how many
+//! code records follow it, the data it accepts and the most bytes it may return.
+//!
+//! A contract has canonical bytes only: JSON with exactly these keys in this order, no whitespace,
+//! integers in strict decimal and strings drawn from a set that never needs escaping. Any other
+//! byte form, even of the same grants, is no contract (`docs/plans/hyalos-kernel-capsules`,
+//! design.md §2.2).
 
-use crate::record::NOTIFY;
+use crate::record::{MAX_RESULT, NOTIFY};
 
 /// The most bytes a contract may have.
 pub const MAX_CONTRACT: usize = 4096;
+/// The most questions a contract may grant one run. Provisional until it is measured.
+pub const QUESTION_CEILING: u32 = 200;
+/// The most bytes in one code record.
+pub const SOURCE_CAP: usize = 16_384;
+/// The instruction a request carries for a schema with no `prompt`. A `prompt` may not equal it.
+pub const DEFAULT_INSTRUCTION: &str = "Answer the question with one value of the given type.";
 
-/// What a contract grants. Each list is distinct, ascending and names only what the host supports.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Contract {
-    pub asks: Vec<i32>,
-    pub may_touch: Vec<i32>,
-}
-
-/// The schemas the host answers and the effect kinds it performs: a contract grants a subset.
-const SCHEMAS: [i32; 1] = [0];
+const MAX_SCHEMAS: usize = 16;
+const MAX_ID: i64 = 255;
+const MAX_CHOICES: usize = 16;
+const MAX_CODE: u32 = 2;
+/// Data records: the framing's 4,096 records, less the contract, two code records and one over.
+const MAX_ACCEPTED_RECORDS: u32 = 4_092;
+const MAX_DATA_BYTES: u32 = 16_777_216;
+const MAX_PROMPT: usize = 512;
+/// The effect kinds the host performs: a contract grants a subset.
 const KINDS: [i32; 1] = [NOTIFY];
 
+/// A schema's closed answer type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnswerType {
+    Bool,
+    Int { lo: i32, hi: i32 },
+    Choice(Vec<String>),
+}
+
+/// One question schema a contract grants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schema {
+    pub id: i32,
+    pub name: String,
+    pub prompt: Option<String>,
+    pub answer: AnswerType,
+    /// Where the schema's type starts and ends in the contract's bytes, for `canonical_type`.
+    typed: (usize, usize),
+}
+
+/// What a contract grants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    pub asks: Vec<Schema>,
+    pub may_touch: Vec<i32>,
+    pub questions: u32,
+    pub code: u32,
+    pub records: u32,
+    pub record_bytes: u32,
+    pub bytes: u32,
+    pub returns: u32,
+    canonical: Vec<u8>,
+}
+
 impl Contract {
-    /// Reads a contract from its canonical bytes: `{"asks":[…],"may_touch":[…]}` with exactly these
-    /// keys in this order, no whitespace, each list of distinct ascending decimal integers the host
-    /// supports. Anything else, another byte form of the same grants included, is no contract.
+    /// Reads a contract from its canonical bytes, or `None` for anything not canonical, out of
+    /// bounds, unknown or missing. It reads these bytes only.
     pub fn parse(bytes: &[u8]) -> Option<Contract> {
         if bytes.len() > MAX_CONTRACT {
             return None;
         }
-        let rest = bytes.strip_prefix(b"{\"asks\":")?;
-        let (asks, rest) = list(rest, &SCHEMAS)?;
-        let rest = rest.strip_prefix(b",\"may_touch\":")?;
-        let (may_touch, rest) = list(rest, &KINDS)?;
-        (rest == b"}").then_some(Contract { asks, may_touch })
+        let mut at = Cursor { bytes, at: 0 };
+        at.expect(b"{\"asks\":[")?;
+        let mut asks: Vec<Schema> = Vec::new();
+        if !at.eat(b"]") {
+            loop {
+                let schema = at.schema()?;
+                if asks.last().is_some_and(|last| last.id >= schema.id)
+                    || asks.iter().any(|s| s.name == schema.name)
+                {
+                    return None;
+                }
+                asks.push(schema);
+                if at.eat(b"]") {
+                    break;
+                }
+                at.expect(b",")?;
+            }
+        }
+        if asks.len() > MAX_SCHEMAS {
+            return None;
+        }
+        at.expect(b",\"may_touch\":[")?;
+        let mut may_touch: Vec<i32> = Vec::new();
+        if !at.eat(b"]") {
+            loop {
+                let kind = i32::try_from(at.unsigned(u32::MAX)?).ok()?;
+                if !KINDS.contains(&kind) || may_touch.last().is_some_and(|last| *last >= kind) {
+                    return None;
+                }
+                may_touch.push(kind);
+                if at.eat(b"]") {
+                    break;
+                }
+                at.expect(b",")?;
+            }
+        }
+        at.expect(b",\"questions\":")?;
+        let questions = at.unsigned(QUESTION_CEILING)?;
+        at.expect(b",\"code\":")?;
+        let code = at.unsigned(MAX_CODE)?;
+        at.expect(b",\"accepts\":{\"records\":")?;
+        let records = at.unsigned(MAX_ACCEPTED_RECORDS)?;
+        at.expect(b",\"record_bytes\":")?;
+        let record_bytes = at.unsigned(MAX_DATA_BYTES)?;
+        at.expect(b",\"bytes\":")?;
+        let data_bytes = at.unsigned(MAX_DATA_BYTES)?;
+        at.expect(b"},\"returns\":{\"bytes\":")?;
+        let returns = at.unsigned(MAX_RESULT as u32)?;
+        at.expect(b"}}")?;
+        (at.at == bytes.len()).then(|| Contract {
+            asks,
+            may_touch,
+            questions,
+            code,
+            records,
+            record_bytes,
+            bytes: data_bytes,
+            returns,
+            canonical: bytes.to_vec(),
+        })
+    }
+
+    /// The schema this contract grants under `id`, if any.
+    pub fn schema(&self, id: i32) -> Option<&Schema> {
+        self.asks.iter().find(|s| s.id == id)
+    }
+
+    /// A granted schema's type in canonical bytes: `{` then the schema's bytes after its name, its
+    /// `prompt` included when present, up to and including its closing `}`.
+    pub fn canonical_type(&self, id: i32) -> Option<Vec<u8>> {
+        let (start, end) = self.schema(id)?.typed;
+        Some([b"{", &self.canonical[start..end]].concat())
+    }
+
+    /// The contract's own bytes.
+    pub fn canonical(&self) -> &[u8] {
+        &self.canonical
     }
 }
 
-/// One `[…]` list at the start of `bytes`, and what follows it.
-fn list<'a>(bytes: &'a [u8], supported: &[i32]) -> Option<(Vec<i32>, &'a [u8])> {
-    let mut rest = bytes.strip_prefix(b"[")?;
-    let mut values: Vec<i32> = Vec::new();
-    if let Some(after) = rest.strip_prefix(b"]") {
-        return Some((values, after));
-    }
-    loop {
-        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        let (number, after) = rest.split_at(digits);
-        // Strict decimal: no sign, no leading zero, and small enough for an `i32`.
-        if number.is_empty() || (number.len() > 1 && number[0] == b'0') || number.len() > 9 {
-            return None;
-        }
-        let value: i32 = std::str::from_utf8(number).ok()?.parse().ok()?;
-        if !supported.contains(&value) || values.last().is_some_and(|last| *last >= value) {
-            return None;
-        }
-        values.push(value);
-        match after.split_first()? {
-            (b',', next) => rest = next,
-            (b']', next) => return Some((values, next)),
-            _ => return None,
-        }
-    }
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Cursor<'_> {
+    fn eat(&mut self, literal: &[u8]) -> bool {
+        let found = self.bytes[self.at..].starts_with(literal);
+        if found {
+            self.at += literal.len();
+        }
+        found
+    }
 
-    #[test]
-    fn python_the_canonical_contracts_parse() {
-        let grants = |asks: &[i32], may_touch: &[i32]| {
-            Some(Contract {
-                asks: asks.to_vec(),
-                may_touch: may_touch.to_vec(),
-            })
+    fn expect(&mut self, literal: &[u8]) -> Option<()> {
+        self.eat(literal).then_some(())
+    }
+
+    /// A strict decimal integer, a `-` only before a negative one: no `-0`, no leading zero.
+    fn integer(&mut self) -> Option<i64> {
+        let negative = self.eat(b"-");
+        let digits = self.bytes[self.at..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let number = &self.bytes[self.at..self.at + digits];
+        if digits == 0 || digits > 10 || (digits > 1 && number[0] == b'0') {
+            return None;
+        }
+        if negative && number == b"0" {
+            return None;
+        }
+        self.at += digits;
+        let value: i64 = std::str::from_utf8(number).ok()?.parse().ok()?;
+        Some(if negative { -value } else { value })
+    }
+
+    fn unsigned(&mut self, max: u32) -> Option<u32> {
+        u32::try_from(self.integer()?)
+            .ok()
+            .filter(|value| *value <= max)
+    }
+
+    /// A string of `min` to `max` bytes, each one `allowed`. Nothing in it needs escaping.
+    fn string(&mut self, min: usize, max: usize, allowed: fn(u8) -> bool) -> Option<String> {
+        self.expect(b"\"")?;
+        let len = self.bytes[self.at..]
+            .iter()
+            .take_while(|b| **b != b'"')
+            .count();
+        let text = &self.bytes[self.at..self.at + len];
+        if len < min || len > max || !text.iter().all(|b| allowed(*b)) {
+            return None;
+        }
+        self.at += len;
+        self.expect(b"\"")?;
+        String::from_utf8(text.to_vec()).ok()
+    }
+
+    fn schema(&mut self) -> Option<Schema> {
+        self.expect(b"{\"id\":")?;
+        let id = self.integer().filter(|id| (0..=MAX_ID).contains(id))? as i32;
+        self.expect(b",\"name\":")?;
+        let name = self.string(1, 32, |b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+        })?;
+        if !name.as_bytes()[0].is_ascii_lowercase() {
+            return None;
+        }
+        self.expect(b",")?;
+        let start = self.at;
+        let mut prompt = None;
+        if self.eat(b"\"prompt\":") {
+            let text = self.string(1, MAX_PROMPT, |b| {
+                b.is_ascii_alphanumeric() || b" ,.?'()_-".contains(&b)
+            })?;
+            if text == DEFAULT_INSTRUCTION {
+                return None;
+            }
+            prompt = Some(text);
+            self.expect(b",")?;
+        }
+        self.expect(b"\"type\":")?;
+        let answer = if self.eat(b"\"bool\"") {
+            AnswerType::Bool
+        } else if self.eat(b"\"int\",\"min\":") {
+            let lo = i32::try_from(self.integer()?).ok()?;
+            self.expect(b",\"max\":")?;
+            let hi = i32::try_from(self.integer()?).ok()?;
+            if lo > hi {
+                return None;
+            }
+            AnswerType::Int { lo, hi }
+        } else if self.eat(b"\"choice\",\"choices\":[") {
+            let mut choices: Vec<String> = Vec::new();
+            loop {
+                let choice = self.string(1, 32, |b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                })?;
+                if choices.contains(&choice) {
+                    return None;
+                }
+                choices.push(choice);
+                if self.eat(b"]") {
+                    break;
+                }
+                self.expect(b",")?;
+            }
+            if choices.len() > MAX_CHOICES {
+                return None;
+            }
+            AnswerType::Choice(choices)
+        } else {
+            return None;
         };
-        assert_eq!(
-            Contract::parse(br#"{"asks":[0],"may_touch":[0]}"#),
-            grants(&[0], &[0])
-        );
-        assert_eq!(
-            Contract::parse(br#"{"asks":[0],"may_touch":[]}"#),
-            grants(&[0], &[])
-        );
-        assert_eq!(
-            Contract::parse(br#"{"asks":[],"may_touch":[0]}"#),
-            grants(&[], &[0])
-        );
-        assert_eq!(
-            Contract::parse(br#"{"asks":[],"may_touch":[]}"#),
-            grants(&[], &[])
-        );
-    }
-
-    #[test]
-    fn python_anything_else_is_no_contract() {
-        let long = [br#"{"asks":[0],"may_touch":[0]}"#.as_slice(), &[b' '; 4096]].concat();
-        for bad in [
-            &b""[..],
-            b"457\tfix a crash in read",
-            br#"{"may_touch":[0],"asks":[0]}"#,
-            br#"{"asks": [0],"may_touch":[0]}"#,
-            br#"{"asks":[0],"may_touch":[0]} "#,
-            b"{\"asks\":[0],\"may_touch\":[0]}\n",
-            br#"{"asks":[0],"may_touch":[0],"tools":[]}"#,
-            br#"{"asks":[0,0],"may_touch":[0]}"#,
-            br#"{"asks":[1],"may_touch":[0]}"#,
-            br#"{"asks":[-0],"may_touch":[0]}"#,
-            br#"{"asks":[00],"may_touch":[0]}"#,
-            br#"{"asks":[0,],"may_touch":[0]}"#,
-            br#"{"asks":[0],"may_touch":[7]}"#,
-            br#"{"asks":[99999999999],"may_touch":[0]}"#,
-            br#"{"asks":[0]}"#,
-            b"{\"asks\":[0],\"may_touch\":[0]\xff}",
-            &long,
-        ] {
-            assert_eq!(
-                Contract::parse(bad),
-                None,
-                "{}",
-                String::from_utf8_lossy(bad)
-            );
-        }
+        self.expect(b"}")?;
+        Some(Schema {
+            id,
+            name,
+            prompt,
+            answer,
+            typed: (start, self.at),
+        })
     }
 }
