@@ -74,7 +74,17 @@ this host; CI runs each line with them (below).
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+CI run 46188061734 on `cf4e463978a4a46a541e3622d95e54a9120dfecb`, the commit that holds this slice's
+code: `gh run view 46188061734 --json conclusion,headSha --jq '.conclusion + " " + .headSha'` gives
+`success cf4e463978a4a46a541e3622d95e54a9120dfecb`. Both jobs ran with `HYALOS_REQUIRE_KVM: 1`, so a KVM
+leg could not skip, and with the runner's `python3`, so no generator test panicked:
+
+- `hyalos-os` (job 141112388402): all 12 `capsules_s_09_` and `capsules_7_` tests ok and the three
+  `_sdk` rows, among them `generate_tests::capsules_7_3_a_keyword_schema_runs_as_class_under_micropython`
+  and `generate_tests::capsules_s_09_3_e2_…` on both backends; no `FAILED` line and no
+  `python3 is required` line.
+- `hyalos-os (spike contract)` (job 141112388385): the same 15 ok, and every committed spike record
+  still replays.
 
 ## Deviations
 
