@@ -1,6 +1,7 @@
 //! Running a guest in this process under a profile, with its host calls answered by a `Source`.
 //! The audit's source is the record. The monitor plugs its live source in from outside this crate.
 
+use crate::contract::AnswerType;
 use crate::record::*;
 use hyalos_profile::Profile;
 use wasmi::{
@@ -25,6 +26,7 @@ pub trait Source {
         schema: i32,
         question: &[u8],
         digest: &str,
+        answer: &AnswerType,
     ) -> Result<Asked, Reason>;
     fn effect(
         &mut self,
@@ -47,12 +49,11 @@ impl ReplaySource {
         at: usize,
         schema: i32,
         digest: &str,
+        answer: &AnswerType,
     ) -> Result<Asked, Reason> {
         match answers.get(at) {
             Some(a)
-                if a.schema == schema
-                    && a.question_sha256 == digest
-                    && (0..LABELS).contains(&a.label) =>
+                if a.schema == schema && a.question_sha256 == digest && answer.holds(a.label) =>
             {
                 Ok(Asked {
                     label: a.label,
@@ -81,8 +82,15 @@ impl ReplaySource {
 }
 
 impl Source for ReplaySource {
-    fn infer(&mut self, at: usize, schema: i32, _: &[u8], digest: &str) -> Result<Asked, Reason> {
-        Self::answer(&self.answers, at, schema, digest)
+    fn infer(
+        &mut self,
+        at: usize,
+        schema: i32,
+        _: &[u8],
+        digest: &str,
+        answer: &AnswerType,
+    ) -> Result<Asked, Reason> {
+        Self::answer(&self.answers, at, schema, digest, answer)
     }
 
     fn effect(&mut self, at: usize, kind: i32, _: &[u8], body_hex: &str) -> Result<String, Reason> {
@@ -96,6 +104,10 @@ impl Source for ReplaySource {
 pub struct Grants {
     /// The schemas a question may name.
     pub asks: Vec<i32>,
+    /// Each schema's answer type, in `asks`' order.
+    pub types: Vec<AnswerType>,
+    /// The most questions a run may ask, or `None` for no limit.
+    pub questions: Option<usize>,
     /// The effect kinds the run may request.
     pub may_touch: Vec<i32>,
     /// The most bytes a result may have.
@@ -103,19 +115,28 @@ pub struct Grants {
 }
 
 impl Grants {
-    /// Versions 1 to 4: schema 0, the notification, and a result of up to `MAX_RESULT` bytes.
+    /// Versions 1 to 4: schema 0 as the four-way choice, no question limit, the notification, and
+    /// a result of up to `MAX_RESULT` bytes.
     pub fn legacy() -> Self {
         Self {
             asks: vec![0],
+            types: vec![AnswerType::four_way()],
+            questions: None,
             may_touch: vec![NOTIFY],
             returns: MAX_RESULT,
         }
     }
 
-    /// A version 5 run's: what its contract's `asks`, `may_touch` and `returns` name.
+    /// A version 5 run's: what its contract's `asks`, `questions`, `may_touch` and `returns` name.
     pub fn of(contract: &crate::contract::Contract) -> Self {
         Self {
             asks: contract.asks.iter().map(|schema| schema.id).collect(),
+            types: contract
+                .asks
+                .iter()
+                .map(|schema| schema.answer.clone())
+                .collect(),
+            questions: Some(contract.questions as usize),
             may_touch: contract.may_touch.clone(),
             returns: contract.returns as usize,
         }
@@ -187,19 +208,41 @@ impl<S: Source> Host<S> {
                 return Err(Reason::UnknownSchema);
             }
         }
-        if self.grants.asks.contains(&schema) {
-            Ok(MAX_QUESTION)
-        } else {
-            Err(Reason::UnknownSchema)
+        if !self.grants.asks.contains(&schema) {
+            return Err(Reason::UnknownSchema);
         }
+        // Counted on the answers already recorded, before any byte of the question is read.
+        if self
+            .grants
+            .questions
+            .is_some_and(|limit| self.answers.len() >= limit)
+        {
+            return Err(Reason::QuestionLimit);
+        }
+        Ok(MAX_QUESTION)
     }
 
+    /// The answer type the grants give `schema`.
+    fn answer_type(&self, schema: i32) -> Option<&AnswerType> {
+        let at = self.grants.asks.iter().position(|id| *id == schema)?;
+        self.grants.types.get(at)
+    }
+
+    /// Asks the source, and gives the guest its answer only when it is a value of the schema's
+    /// type: anything else is `ModelRefused`, and nothing is recorded.
     pub fn infer(&mut self, schema: i32, question: &[u8]) -> Result<i32, Reason> {
+        let answer = self
+            .answer_type(schema)
+            .cloned()
+            .ok_or(Reason::UnknownSchema)?;
         let digest = sha(question);
         let asked = self
             .source
-            .infer(self.answers.len(), schema, question, &digest)?;
+            .infer(self.answers.len(), schema, question, &digest, &answer)?;
         let label = asked.label;
+        if !answer.holds(label) {
+            return Err(Reason::ModelRefused);
+        }
         self.answers.push(Answer {
             schema,
             question_sha256: digest,

@@ -13,7 +13,7 @@ use std::path::Path;
 /// SHA-256 of `task-kernel run`'s transcript file for the committed digest guest on
 /// `evidence/fixtures/issues.tsv`, by seed, from the ring 0 kernel at this slice's base commit
 /// (`9c6706b`). Both backends gave these bytes there, under `hyalos.profile/1` on `wasmi` 2.0.2.
-const BASE: &[(u64, &str)] = &[
+pub(crate) const BASE: &[(u64, &str)] = &[
     (
         0,
         "24d971b2d51171575deeb4f4fa808111a68412c64889eb83a12daca6712e46a5",
@@ -29,7 +29,7 @@ fn root() -> &'static Path {
 }
 
 /// The bytes `task-kernel run` writes for a transcript.
-fn written(t: &Transcript) -> Vec<u8> {
+pub(crate) fn written(t: &Transcript) -> Vec<u8> {
     serde_json::to_vec_pretty(t).unwrap()
 }
 
@@ -97,7 +97,12 @@ fn core_s_02_1_e1_the_digest_guest_gives_the_base_commits_transcript_in_ring_3()
 }
 
 /// A version 4 run that names `hyalos.profile/1`, as new runs did before `hyalos.profile/2`.
-fn under_profile_1(backend: &Backend, guest: &[u8], inputs: Vec<Vec<u8>>, seed: u64) -> Transcript {
+pub(crate) fn under_profile_1(
+    backend: &Backend,
+    guest: &[u8],
+    inputs: Vec<Vec<u8>>,
+    seed: u64,
+) -> Transcript {
     hyalos_audit::execute_with(
         CURRENT_VERSION,
         Some(hyalos_profile::PROFILE_1.name),

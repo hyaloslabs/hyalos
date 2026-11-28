@@ -62,7 +62,7 @@ pub(crate) const FAILED: u8 = 9;
 pub(crate) const RESULT: u8 = 10;
 
 /// How many reasons the channel carries, in every build (ADR-0138).
-const REASON_COUNT: usize = 33;
+const REASON_COUNT: usize = 34;
 
 /// Every reason, by the byte that carries it on the channel. The order is this table's own, not
 /// the `Reason` enum's, so reordering the enum changes nothing here. A new reason goes at the end.
@@ -97,11 +97,12 @@ pub(crate) const REASONS: [Reason; REASON_COUNT] = [
     Reason::EffectFailed,
     Reason::LedgerFailed,
     // The holder decides these, so none is in `RUNNER_REASONS`: the first three before any
-    // machine boots, `ResultLimit` at the result call.
+    // machine boots, `ResultLimit` at the result call, `QuestionLimit` at a question's type check.
     Reason::BadContract,
     Reason::BadInputs,
     Reason::InputLimit,
     Reason::ResultLimit,
+    Reason::QuestionLimit,
 ];
 
 /// The reasons a runner can end a run with: what the machine and the kernel's requests give. Any

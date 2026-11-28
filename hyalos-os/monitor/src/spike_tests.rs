@@ -11,7 +11,7 @@ use std::path::Path;
 /// SHA-256 and fuel of `task-kernel run`'s transcript file for the committed digest guest on
 /// `evidence/fixtures/issues.tsv` under `hyalos.profile/2`, by seed, at this slice's base commit
 /// (`6112dd0`). Both backends gave these bytes there (Slice 1, 1.6).
-const PROFILE_2_BASE: &[(u64, &str, u64)] = &[
+pub(crate) const PROFILE_2_BASE: &[(u64, &str, u64)] = &[
     (
         0,
         "0cb6dd274062e33925d46708d7648d6f9cd5f337440aeb333eb8ca10e189ca2a",
@@ -71,8 +71,8 @@ fn capsules_s_01_3_e1_profile_2_pins_hold_on_the_rebuilt_image() {
 }
 
 /// S-01.4.e1: a default build refuses a record naming `hyalos.spike/1` as an unknown profile, and
-/// its reason table is the 33 entries every build has since `BadContract`, `BadInputs`,
-/// `InputLimit` and `ResultLimit` joined it (ADR-0138).
+/// its reason table is the 34 entries every build has since `BadContract`, `BadInputs`,
+/// `InputLimit`, `ResultLimit` and `QuestionLimit` joined it (ADR-0138).
 #[cfg(not(feature = "spike-contract"))]
 #[test]
 fn python_s_01_4_e1_a_default_build_refuses_a_spike_record() {
@@ -95,7 +95,7 @@ fn python_s_01_4_e1_a_default_build_refuses_a_spike_record() {
         "unknown profile hyalos.spike/1"
     );
     assert_eq!(hyalos_profile::lookup("hyalos.spike/1"), None);
-    assert_eq!(runner::REASONS.len(), 33);
+    assert_eq!(runner::REASONS.len(), 34);
 }
 
 #[cfg(feature = "spike-contract")]
@@ -147,9 +147,16 @@ mod with_the_feature {
     }
 
     impl Source for Seen {
-        fn infer(&mut self, at: usize, schema: i32, q: &[u8], d: &str) -> Result<Asked, Reason> {
+        fn infer(
+            &mut self,
+            at: usize,
+            schema: i32,
+            q: &[u8],
+            d: &str,
+            answer: &AnswerType,
+        ) -> Result<Asked, Reason> {
             self.asked.fetch_add(1, Ordering::SeqCst);
-            Mode::Record { seed: 0 }.infer(at, schema, q, d)
+            Mode::Record { seed: 0 }.infer(at, schema, q, d, answer)
         }
         fn effect(&mut self, _: usize, _: i32, _: &[u8], _: &str) -> Result<String, Reason> {
             self.sent.fetch_add(1, Ordering::SeqCst);
