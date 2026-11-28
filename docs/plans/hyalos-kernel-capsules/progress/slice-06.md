@@ -94,7 +94,16 @@ this host; CI runs each line with them (below).
 
 ### KVM, by CI
 
-To be recorded from the pull request's CI run.
+CI run 46183999899 on `9480600c195102b7fba4b8ccf1ba2f7e502e6857`, the commit that holds this slice's
+code: `gh run view 46183999899 --json conclusion,headSha --jq '.conclusion + " " + .headSha'` gives
+`success 9480600c195102b7fba4b8ccf1ba2f7e502e6857`. Both jobs ran with `HYALOS_REQUIRE_KVM: 1`, so a KVM
+leg could not skip:
+
+- `hyalos-os` (job 141099754547): all 34 `capsules_s_06_`, `capsules_6_` and `capsules_s_02_5` tests
+  ok, the three `_host` and three `_attested` S-06.1 rows among them, with no `FAILED` line and no
+  `skipped:` line.
+- `hyalos-os (spike contract)` (job 141099754539): the same 34 ok, and every committed spike record
+  still replays.
 
 ## Deviations
 
