@@ -71,8 +71,8 @@ fn capsules_s_01_3_e1_profile_2_pins_hold_on_the_rebuilt_image() {
 }
 
 /// S-01.4.e1: a default build refuses a record naming `hyalos.spike/1` as an unknown profile, and
-/// its reason table is the 31 entries every build has since `BadContract` and `BadInputs` joined it
-/// (ADR-0138).
+/// its reason table is the 33 entries every build has since `BadContract`, `BadInputs`,
+/// `InputLimit` and `ResultLimit` joined it (ADR-0138).
 #[cfg(not(feature = "spike-contract"))]
 #[test]
 fn python_s_01_4_e1_a_default_build_refuses_a_spike_record() {
@@ -95,7 +95,7 @@ fn python_s_01_4_e1_a_default_build_refuses_a_spike_record() {
         "unknown profile hyalos.spike/1"
     );
     assert_eq!(hyalos_profile::lookup("hyalos.spike/1"), None);
-    assert_eq!(runner::REASONS.len(), 31);
+    assert_eq!(runner::REASONS.len(), 33);
 }
 
 #[cfg(feature = "spike-contract")]

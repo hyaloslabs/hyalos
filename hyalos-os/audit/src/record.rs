@@ -61,6 +61,13 @@ pub enum Reason {
     /// An inputs file that is not a well-formed framed file, or a version 4 run's record that is
     /// not one line of UTF-8, refused before the guest loads (ADR-0138).
     BadInputs,
+    /// A version 5 run's records outside its contract: fewer than the contract and its code
+    /// records, a code record over `SOURCE_CAP`, or data outside `accepts`. Refused before the guest
+    /// loads (ADR-0138).
+    InputLimit,
+    /// A result longer than the contract's `returns.bytes`, refused before its bytes are read
+    /// (ADR-0138).
+    ResultLimit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

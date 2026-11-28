@@ -131,6 +131,22 @@ impl Contract {
         })
     }
 
+    /// Whether the records after record 0 are inside this contract: at least `code` code records,
+    /// each at most `SOURCE_CAP` bytes, then at most `accepts.records` data records, each at most
+    /// `accepts.record_bytes` and together at most `accepts.bytes`. `false` is `InputLimit`.
+    pub fn accepts(&self, after_contract: &[Vec<u8>]) -> bool {
+        let Some(data) = after_contract.get(self.code as usize..) else {
+            return false;
+        };
+        let code = &after_contract[..self.code as usize];
+        code.iter().all(|record| record.len() <= SOURCE_CAP)
+            && data.len() <= self.records as usize
+            && data
+                .iter()
+                .all(|record| record.len() <= self.record_bytes as usize)
+            && data.iter().map(Vec::len).sum::<usize>() <= self.bytes as usize
+    }
+
     /// The schema this contract grants under `id`, if any.
     pub fn schema(&self, id: i32) -> Option<&Schema> {
         self.asks.iter().find(|s| s.id == id)

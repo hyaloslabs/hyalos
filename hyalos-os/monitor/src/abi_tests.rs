@@ -134,6 +134,8 @@ fn every_reason() -> Vec<Reason> {
         LedgerFailed,
         BadContract,
         BadInputs,
+        InputLimit,
+        ResultLimit,
     ];
     for reason in &all {
         match reason {
@@ -143,7 +145,7 @@ fn every_reason() -> Vec<Reason> {
             | ModelUnavailable | ModelRefused | NotaryUnreachable | NotaryDeadline
             | WrongNotaryKey | ReleaseMismatch | ProviderRefused | NoAuthorisation
             | AttemptsSpent | CanaryHeld | EffectFailed | LedgerFailed | BadContract
-            | BadInputs => {}
+            | BadInputs | InputLimit | ResultLimit => {}
         }
     }
     all

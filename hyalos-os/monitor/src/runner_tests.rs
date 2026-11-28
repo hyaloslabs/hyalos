@@ -92,6 +92,15 @@ fn holder_against_with(
     frames: &[Vec<u8>],
     limit: Duration,
 ) -> (Result<(Vec<u8>, u64), Reason>, Counts) {
+    holder_serving(frames, limit, |host| host)
+}
+
+/// `holder_against_with`, its `Host` changed by `made` before the holder serves it.
+fn holder_serving(
+    frames: &[Vec<u8>],
+    limit: Duration,
+    made: impl FnOnce(hyalos_audit::Host<Counting>) -> hyalos_audit::Host<Counting>,
+) -> (Result<(Vec<u8>, u64), Reason>, Counts) {
     let (mut holder, mut peer) = UnixStream::pair().unwrap();
     let stream: Vec<u8> = frames.concat();
     // The peer reads the holder's replies too, so neither side's buffer fills.
@@ -102,7 +111,10 @@ fn holder_against_with(
         let _ = peer.read_to_end(&mut replies);
     });
     let counts = Counts::default();
-    let host = hyalos_audit::Host::new(Counting::new(&counts), vec![b"one input".to_vec()]);
+    let host = made(hyalos_audit::Host::new(
+        Counting::new(&counts),
+        vec![b"one input".to_vec()],
+    ));
     let outcome = runner::serve(
         &mut holder,
         b"boot",
@@ -114,6 +126,48 @@ fn holder_against_with(
     drop(holder);
     writer.join().unwrap();
     (outcome, counts)
+}
+
+/// 4.2: a version 5 `Host` whose contract declares `returns.bytes` 16 refuses a 17-byte result in
+/// `Finished` from a runner that never sent `Request::Result`, and keeps no result. A 16-byte one is
+/// kept; `Request::Result` is answered by the same grants, and is out of order inside a question.
+#[test]
+fn capsules_4_2_a_finished_result_over_returns_without_a_result_request_is_refused() {
+    let contract = hyalos_audit::Contract::parse(
+        br#"{"asks":[{"id":0,"name":"classify","type":"choice","choices":["bug","feature","security","other"]}],"may_touch":[0],"questions":200,"code":0,"accepts":{"records":200,"record_bytes":16384,"bytes":3276800},"returns":{"bytes":16}}"#,
+    )
+    .unwrap();
+    let serve = |frames: &[Vec<u8>]| {
+        holder_serving(frames, Duration::from_secs(10), |mut host| {
+            host.grants = hyalos_audit::Grants::of(&contract);
+            host.contract = Some(contract.clone());
+            host
+        })
+        .0
+    };
+    let finished = |len: usize| Request::Finished(vec![b'r'; len], 7).encode();
+    assert_eq!(serve(&[finished(17)]), Err(Reason::ResultLimit));
+    assert_eq!(serve(&[finished(16)]), Ok((vec![b'r'; 16], 7)));
+    assert_eq!(
+        serve(&[Request::Result(17).encode(), finished(17)]),
+        Err(Reason::ResultLimit)
+    );
+    assert_eq!(
+        serve(&[Request::Result(16).encode(), finished(16)]),
+        Ok((vec![b'r'; 16], 7))
+    );
+    assert_eq!(
+        serve(&[Request::PreInfer(0).encode(), Request::Result(1).encode()]),
+        Err(Reason::KernelFault)
+    );
+    // Past `MAX_RESULT` the runner should have refused `TooLarge` itself, so it is a broken runner.
+    assert_eq!(
+        serve(&[Request::Result(hyalos_audit::MAX_RESULT as u32 + 1).encode()]),
+        Err(Reason::KernelFault)
+    );
+    // Under the legacy grants a result of `MAX_RESULT` bytes is kept, as before.
+    let (legacy, _) = holder_against(&[finished(hyalos_audit::MAX_RESULT)]);
+    assert_eq!(legacy.map(|(r, _)| r.len()), Ok(hyalos_audit::MAX_RESULT));
 }
 
 /// A frame with a length field of `len` and `body` after it, whatever the two say.
@@ -460,7 +514,7 @@ fn core_s_04_4_the_reason_table_is_closed_and_every_message_round_trips() {
     // The same table in every build (ADR-0138).
     assert_eq!(
         names.join(" "),
-        "InvalidModule BadImport BadExport OutOfFuel GuestTrap BadPointer TooLarge UnknownSchema UnknownEffect EffectLimit NoResult ReplayDiverged GuestMismatch KernelFault BadHypercall Timeout NoKvm ModelUnavailable ModelRefused NotaryUnreachable NotaryDeadline WrongNotaryKey ReleaseMismatch ProviderRefused NoAuthorisation AttemptsSpent CanaryHeld EffectFailed LedgerFailed BadContract BadInputs"
+        "InvalidModule BadImport BadExport OutOfFuel GuestTrap BadPointer TooLarge UnknownSchema UnknownEffect EffectLimit NoResult ReplayDiverged GuestMismatch KernelFault BadHypercall Timeout NoKvm ModelUnavailable ModelRefused NotaryUnreachable NotaryDeadline WrongNotaryKey ReleaseMismatch ProviderRefused NoAuthorisation AttemptsSpent CanaryHeld EffectFailed LedgerFailed BadContract BadInputs InputLimit ResultLimit"
     );
     // A new reason fails to compile here until it has a byte.
     for reason in runner::REASONS {
@@ -495,7 +549,9 @@ fn core_s_04_4_the_reason_table_is_closed_and_every_message_round_trips() {
             | Reason::EffectFailed
             | Reason::LedgerFailed
             | Reason::BadContract
-            | Reason::BadInputs => {}
+            | Reason::BadInputs
+            | Reason::InputLimit
+            | Reason::ResultLimit => {}
         }
     }
     let decode = |bytes: &[u8]| (bytes[5], bytes[6..].to_vec());
@@ -507,6 +563,7 @@ fn core_s_04_4_the_reason_table_is_closed_and_every_message_round_trips() {
         Request::Effect(0, vec![]),
         Request::Finished(b"r".to_vec(), u64::MAX),
         Request::Failed(Reason::LedgerFailed),
+        Request::Result(17),
     ];
     for (at, request) in requests.iter().enumerate() {
         let bytes = request.encode();
@@ -748,7 +805,7 @@ fn core_s_05_5_frame_fuzzer() {
     ];
     // How often each request type, reply tag and the boot frame decoded, and how often a frame was
     // refused, so a generator that stops reaching a decoder fails the test.
-    let (mut requests, mut replies, mut boots, mut refused) = ([0u32; 7], [0u32; 6], 0u32, 0u32);
+    let (mut requests, mut replies, mut boots, mut refused) = ([0u32; 8], [0u32; 6], 0u32, 0u32);
     for at in 0..FRAME_FUZZ_FRAMES {
         let bytes = hostile_frame(&mut next);
         let limit = limits[(next() % 3) as usize];

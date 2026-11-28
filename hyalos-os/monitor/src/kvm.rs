@@ -322,7 +322,7 @@ enum Step {
 /// The heap's size: the most bytes a record written into the kernel's memory can have.
 pub(crate) const RECORD_MAX: u64 = HEAP.end - HEAP.start;
 
-/// The host side of the five requests, as `answer` asks it. In the machine runner every call is a
+/// The host side of the six requests, as `answer` asks it. In the machine runner every call is a
 /// message to the holder (`runner.rs`), which keeps `Host` and its rules; the fuzzer calls a `Host`
 /// directly.
 pub(crate) trait Calls {
@@ -333,6 +333,8 @@ pub(crate) trait Calls {
     fn infer(&mut self, schema: i32, question: &[u8]) -> Result<i32, Reason>;
     fn pre_effect(&mut self, kind: i32) -> Result<usize, Reason>;
     fn effect(&mut self, kind: i32, body: &[u8]) -> Result<(), Reason>;
+    /// Whether a result of `len` bytes is granted, asked before any of its bytes are read.
+    fn result(&mut self, len: usize) -> Result<(), Reason>;
 }
 
 impl<S: hyalos_audit::Source> Calls for hyalos_audit::Host<S> {
@@ -351,6 +353,9 @@ impl<S: hyalos_audit::Source> Calls for hyalos_audit::Host<S> {
     }
     fn effect(&mut self, kind: i32, body: &[u8]) -> Result<(), Reason> {
         hyalos_audit::Host::effect(self, kind, body)
+    }
+    fn result(&mut self, len: usize) -> Result<(), Reason> {
+        hyalos_audit::Host::result(self, len)
     }
 }
 
@@ -397,7 +402,14 @@ fn answer(ram: &Ram, host: &mut impl Calls, at: u64) -> Result<Step, Reason> {
             host.effect(kind, &body)?;
             Ok(Step::Reply(0))
         }
-        4 => Ok(Step::Done(bytes(a, b, MAX_RESULT, c)?, d)),
+        // `TooLarge`, then the grants' `ResultLimit`, then the bytes, as the process backend.
+        4 => {
+            if b > MAX_RESULT as u64 {
+                return Err(Reason::TooLarge);
+            }
+            host.result(b as usize)?;
+            Ok(Step::Done(bytes(a, b, MAX_RESULT, c)?, d))
+        }
         5 => Err(match a {
             1 => Reason::InvalidModule,
             2 => Reason::BadImport,

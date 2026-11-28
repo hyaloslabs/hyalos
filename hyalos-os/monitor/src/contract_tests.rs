@@ -774,3 +774,23 @@ fn program() -> PathBuf {
     assert!(path.exists(), "the monitor is not built");
     path
 }
+
+/// 4.3: every data record and the count are inside `accepts` (4 of at most 4, 7 bytes of at most 8),
+/// but together they are 28 bytes against `bytes` 24, so the run is refused `InputLimit` before the
+/// guest loads. At 6 bytes each, 24 in all, the same inputs reach the guest.
+#[test]
+fn capsules_4_3_data_over_accepts_bytes_is_refused_input_limit() {
+    let accepts = digest_contract_with(
+        r#""accepts":{"records":200,"record_bytes":16384,"bytes":3276800}"#,
+        r#""accepts":{"records":4,"record_bytes":8,"bytes":24}"#,
+    );
+    let with = |len: usize| [vec![accepts.clone()], vec![vec![b'x'; len]; 4]].concat();
+    assert_eq!(
+        run_v5("capsules_4_3", NOT_A_MODULE, with(7)),
+        Err(Reason::InputLimit)
+    );
+    assert_eq!(
+        run_v5("capsules_4_3", NOT_A_MODULE, with(6)),
+        Err(Reason::InvalidModule)
+    );
+}
