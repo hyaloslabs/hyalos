@@ -1,6 +1,6 @@
 # ADR-0143: A guest is a binary module on every backend, and no text parser runs on its bytes
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
