@@ -155,7 +155,7 @@ fn run_case(case: &Case, backend: &Backend) -> Result<Transcript, Reason> {
         );
     }
     hyalos_audit::execute_with(
-        CURRENT_VERSION,
+        4,
         Some(profile.as_str()),
         &guest,
         inputs,
@@ -427,7 +427,7 @@ fn python_3_3_micropython_triage_matches_the_digest_guest() {
         )
         .unwrap();
         let python = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(SPIKE),
             &guest,
             inputs,
@@ -436,7 +436,7 @@ fn python_3_3_micropython_triage_matches_the_digest_guest() {
         )
         .unwrap();
         let lines = fixture_lines(std::path::Path::new(&path(FIXTURE)));
-        let rust = execute(&Backend::Process, &digest, lines, Mode::Record { seed }).unwrap();
+        let rust = execute_v4(&Backend::Process, &digest, lines, Mode::Record { seed }).unwrap();
         assert_eq!(rust.profile.as_deref(), Some("hyalos.profile/2"));
         let bodies = |t: &Transcript| -> Vec<String> {
             t.effects.iter().map(|e| e.body_hex.clone()).collect()
@@ -559,7 +559,7 @@ fn python_s_04_4_e2_a_micropython_guest_with_one_more_import_is_refused() {
         )
         .unwrap();
         let ran = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(SPIKE),
             &guest,
             inputs,

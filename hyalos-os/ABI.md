@@ -2,7 +2,8 @@
 
 The guest interface is versioned. This file states every version a backend implements, and the
 current one is the name the monitor holds as `hyalos_audit::ABI` and the kernel image as `ABI`.
-A record does not carry this name (ADR-004 of the `hyalos-kernel-core` plan pack); the interpreter
+A version 1 to 4 record does not carry this name (ADR-004 of the `hyalos-kernel-core` plan pack),
+and a version 5 record names `hyalos.abi/2` in its `abi` field (ADR-0138); the interpreter
 settings a record names are its execution profile (`hyalos.profile/1` or `hyalos.profile/2`,
 `RECORD.md`), which this file does not restate.
 
@@ -71,13 +72,6 @@ Each input record is one line of UTF-8, with no newline: `<issue number>\t<issue
 titles as untrusted.
 
 ## `hyalos.abi/2`
-
-(draft: not implemented)
-
-This section is the next interface, written whole before any backend implements it. Until the
-line above is removed, no run uses it: runs write record version 4 under `hyalos.abi/1`. The
-commit that removes the line pins this section's digest, and the section is never edited after
-(ADR-0138).
 
 A guest is a `wasm32-unknown-unknown` module. It must export a function `run` with no parameters
 and no result, and its linear memory as `memory`. It has no start function.

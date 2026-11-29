@@ -2,9 +2,10 @@
 //! guest side, S-02.3, S-02.5, S-03.2, S-03.3, S-04.3, S-06.2, S-07.4, 3.1 and 3.2; ADR-0138).
 //!
 //! Runs go through `abi_tests::on_both_with`, on the process backend and, where KVM is usable, with
-//! the kernel image: `HYALOS_REQUIRE_KVM` turns a host without KVM into a failure. Reading a
-//! version 5 record needs a `test-trust` build until `hyalos.abi/2` is pinned, so the tests that
-//! read one are built only there.
+//! the kernel image: `HYALOS_REQUIRE_KVM` turns a host without KVM into a failure. Before
+//! `hyalos.abi/2` was pinned reading a version 5 record needed a `test-trust` build, so the tests
+//! that read one were built only there, and still are. Slice 11's pin tests (S-08.2.e1, 11.1, 11.2,
+//! 11.5 and 11.6) are at the end.
 
 use super::*;
 use crate::abi_tests::{Outcome, on_both_with};
@@ -94,7 +95,7 @@ fn script_inputs() -> Vec<Vec<u8>> {
 }
 
 /// The inputs of the committed `digest.record`: the digest contract, then the 40 issue lines.
-fn digest_inputs() -> Vec<Vec<u8>> {
+pub(crate) fn digest_inputs() -> Vec<Vec<u8>> {
     [vec![digest_contract()], issues()].concat()
 }
 
@@ -385,7 +386,7 @@ fn capsules_s_03_2_e2_task_prints_the_guest_hash_beside_the_v5_identity() {
     let framed = dir.join("digest.inputs");
     fs::write(&framed, crate::inputs::frame(&digest_inputs())).unwrap();
     let output = Command::new(program())
-        .args(["task", "--version", "5"])
+        .arg("task")
         .arg(root().join("guest/digest-v5.wasm"))
         .arg(&framed)
         .env_clear()
@@ -898,4 +899,149 @@ fn capsules_9_1_the_type_parsers_agree_on_the_corpus() {
             "{name}: attest::body builds every type"
         );
     }
+}
+
+// Slice 11 of `docs/plans/hyalos-kernel-capsules`: the pin, at the ceiling ADR 0140 fixed.
+
+/// ADR 0140, read whole: its `QUESTION_CEILING = <N>` and `CALL_SECONDS = <N>` lines.
+const ADR_0140: &str = include_str!("../../../docs/adr/0140-the-question-limit-ceiling.md");
+
+/// The number that starts the text after `<name> = ` on the one line of ADR 0140 that begins so.
+fn adr_0140_value(name: &str) -> String {
+    let lead = format!("{name} = ");
+    let lines: Vec<&str> = ADR_0140
+        .lines()
+        .filter_map(|line| line.strip_prefix(&lead))
+        .collect();
+    assert_eq!(lines.len(), 1, "ADR 0140 has no single {name} line");
+    lines[0]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect()
+}
+
+/// S-08.2.e1, constants side: `QUESTION_CEILING` and `CALL_SECONDS` equal ADR 0140's lines, and
+/// the ADR is Accepted, so the constants come only from an Accepted ADR (S-08.2.e2).
+#[test]
+fn capsules_s_08_2_e1_the_constants_equal_adr_0140() {
+    assert!(
+        ADR_0140.lines().any(|line| line == "**Status:** Accepted"),
+        "ADR 0140 is not Accepted"
+    );
+    assert_eq!(
+        adr_0140_value("QUESTION_CEILING").parse::<u32>().unwrap(),
+        hyalos_audit::QUESTION_CEILING
+    );
+    assert_eq!(
+        adr_0140_value("CALL_SECONDS"),
+        crate::live::CALL_SECONDS.to_string()
+    );
+}
+
+/// 11.1: at the ceiling ADR 0140 fixed, a contract whose limit is the ceiling parses and one whose
+/// limit is one more is `BadContract` (S-07.4 at the fixed ceiling).
+#[test]
+fn capsules_11_1_the_fixed_ceiling_is_accepted_and_one_more_is_bad_contract() {
+    let c = hyalos_audit::QUESTION_CEILING;
+    let at = contract(CLASSIFY, &format!(r#""questions":{c},"#));
+    let over = contract(CLASSIFY, &format!(r#""questions":{},"#, c + 1));
+    assert_eq!(Contract::parse(&at).map(|k| k.questions), Some(c));
+    assert!(Contract::parse(&over).is_none());
+    let guest = wat::parse_str(with_run(SCRIPT_GUEST)).unwrap();
+    assert_eq!(
+        transcript(&run_v5("capsules_11_1", &guest, vec![at])).result_hex,
+        ""
+    );
+    assert_eq!(
+        run_v5("capsules_11_1", &guest, vec![over]),
+        Err(Reason::BadContract)
+    );
+}
+
+/// 11.2: every committed version 5 record still replays on both backends after the pin, and each
+/// golden version 5 record still audits to its committed `.report`. The ceiling is 200, so none
+/// was re-pinned.
+#[cfg(feature = "test-trust")]
+#[test]
+fn capsules_11_2_every_committed_v5_record_and_report_still_passes() {
+    use crate::live_tests::golden_v5::{golden, verify_golden};
+    let kvm = kvm_backend("capsules_11_2");
+    let micropython = root().join("../spikes/438/guests/micropython.wasm");
+    let script = wat::parse_str(with_run(SCRIPT_GUEST)).unwrap();
+    let mut records: Vec<(String, Vec<u8>)> = vec![
+        ("audit/tests/v5/digest.record".into(), digest_v5()),
+        ("audit/tests/v5/script.record".into(), script),
+        ("audit/tests/golden/v5/digest.record".into(), digest_v5()),
+        (
+            "audit/tests/golden/v5/triage.record".into(),
+            fs::read(&micropython).unwrap(),
+        ),
+    ];
+    let mut evidence: Vec<_> = fs::read_dir(root().join("evidence/contract"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "record"))
+        .collect();
+    evidence.sort();
+    assert_eq!(evidence.len(), 8, "the Slice 8 records");
+    for path in evidence {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        records.push((
+            format!("evidence/contract/{name}"),
+            fs::read(&micropython).unwrap(),
+        ));
+    }
+    for (path, guest) in &records {
+        let t = read_transcript(&committed(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(t.version, 5, "{path}");
+        for backend in [Some(&Backend::Process), kvm.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            replay(backend, guest, &t).unwrap_or_else(|r| panic!("{path}: {r:?}"));
+        }
+    }
+    for (name, guest) in [
+        ("digest", root().join("guest/digest-v5.wasm")),
+        ("triage", micropython),
+    ] {
+        let record = golden(&format!("{name}.record"));
+        let output = verify_golden(&record, &golden("replies"), &guest);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            fs::read(golden(&format!("{name}.record.report"))).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+/// 11.5: `digest-v5.wasm` embeds the committed digest contract's canonical bytes exactly once.
+#[test]
+fn capsules_11_5_the_digest_guest_holds_the_committed_digest_contract() {
+    let (guest, contract) = (digest_v5(), digest_contract());
+    let at = guest
+        .windows(contract.len())
+        .filter(|w| *w == contract.as_slice())
+        .count();
+    assert_eq!(at, 1);
+}
+
+/// 11.6: with C the audit's `QUESTION_CEILING`, the triage contract's limits are ADR 0139's rows
+/// and the digest contract's design.md §2.2's, each with `records` and `questions` shrunk to C and
+/// `bytes` to C times `record_bytes` when C is below 200.
+#[test]
+fn capsules_11_6_the_contracts_match_adr_0139() {
+    let c = hyalos_audit::QUESTION_CEILING.min(200);
+    let limits = |path: &str| {
+        let k = Contract::parse(&committed(path)).unwrap();
+        (k.records, k.record_bytes, k.bytes, k.questions)
+    };
+    assert_eq!(limits("tasks/triage/contract"), (c, 720, c * 720, c));
+    assert_eq!(limits("tasks/digest/contract"), (c, 16_384, c * 16_384, c));
 }

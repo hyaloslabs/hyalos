@@ -29,6 +29,10 @@ use wasmi::{
 /// `hyalos_audit::ABI`, and a test keeps the two and the document equal.
 #[allow(dead_code)]
 const ABI: &str = "hyalos.abi/1";
+/// The second guest interface, which version 5 records name (`ABI.md`, ADR-0138). The same test
+/// keeps it equal to `hyalos_audit::ABI_2` and the document.
+#[allow(dead_code)]
+const ABI_2: &str = "hyalos.abi/2";
 
 // The one definition both backends build from, so the two produce the same transcript.
 #[cfg(not(feature = "spike-profile-2"))]

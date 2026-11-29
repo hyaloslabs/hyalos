@@ -47,7 +47,7 @@ type Leaf = [u32; 4];
 /// What CPUID shows the kernel inside the machine, by leaf.
 fn seen(test: &str) -> Option<Vec<(u32, Leaf)>> {
     let kernel = selftest_kvm_backend(test)?;
-    let report = execute(&kernel, &[CPUID_REPORT], vec![], Mode::Record { seed: 0 })
+    let report = execute_v4(&kernel, &[CPUID_REPORT], vec![], Mode::Record { seed: 0 })
         .expect("the CPUID report ends with a result");
     let bytes = unhex(&report.result_hex).unwrap();
     assert_eq!(bytes.len(), REPORTED_LEAVES.len() * 16);
@@ -79,7 +79,7 @@ fn probe(test: &str, name: &str) -> Option<Result<(), Reason>> {
         .position(|(n, _)| *n == name)
         .unwrap_or_else(|| panic!("no probe {name}"));
     assert_eq!(PROBES[index].1, Reason::KernelFault, "{name}");
-    Some(execute(&kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ()))
+    Some(execute_v4(&kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ()))
 }
 
 /// Every leaf the kernel reads holds only the allowed list: the two highest leaf numbers and the

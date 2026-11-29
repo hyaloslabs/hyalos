@@ -39,11 +39,10 @@ impl From<String> for Failure {
     }
 }
 
-/// A record that could not be read: inconclusive only for a version 5 record before the pin.
+/// A record that could not be read is refused.
 impl From<crate::record::TranscriptError> for Failure {
     fn from(error: crate::record::TranscriptError) -> Self {
         match error {
-            crate::record::TranscriptError::Inconclusive(message) => Self::inconclusive(message),
             crate::record::TranscriptError::Refused(message) => Self::refused(message),
         }
     }

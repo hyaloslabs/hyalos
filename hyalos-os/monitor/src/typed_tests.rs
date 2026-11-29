@@ -321,7 +321,7 @@ fn capsules_5_1_the_version_4_pins_hold_with_the_typed_stand_in() {
             assert_eq!(sha(&crate::ring_tests::written(&t)), base, "seed {seed}");
         }
         for &(seed, base, fuel) in crate::spike_tests::PROFILE_2_BASE {
-            let t = execute(backend, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
+            let t = execute_v4(backend, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
             assert_eq!(t.profile.as_deref(), Some("hyalos.profile/2"));
             assert_eq!(
                 (sha(&written(&t)).as_str(), t.fuel_used),

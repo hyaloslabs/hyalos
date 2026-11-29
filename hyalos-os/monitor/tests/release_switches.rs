@@ -22,8 +22,7 @@ use std::{
 /// Whether this test binary, and so the `task-kernel` binary beside it, has the feature.
 const SWITCHES: bool = cfg!(feature = "test-switches");
 
-/// Whether this build can read the stand-in trust settings and, until `hyalos.abi/2` is pinned,
-/// version 5 records (ADR-0138).
+/// Whether this build can read the stand-in trust settings (ADR-0138).
 const TRUST: bool = cfg!(feature = "test-trust");
 
 /// The refusal a release build gives the `attacks` command.
@@ -40,8 +39,10 @@ fn program() -> Command {
     command
 }
 
-/// The issue fixture framed by the binary's own `frame --lines`, once per test binary, in the
-/// `hyalos.inputs/2` form every run reads (ADR-0138).
+/// The digest contract and then the issue fixture's lines, framed by the binary's own `frame`, once
+/// per test binary, in the `hyalos.inputs/2` form every run reads (ADR-0138). Since `hyalos.abi/2`
+/// is pinned `run` writes version 5, so record 0 is the contract the version 5 digest guest runs
+/// under (Slice 11).
 fn issues() -> PathBuf {
     static FRAMED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     FRAMED
@@ -53,6 +54,7 @@ fn issues() -> PathBuf {
             let framed = program()
                 .arg("frame")
                 .arg(&out)
+                .arg(root().join("tasks/digest/contract"))
                 .arg("--lines")
                 .arg(root().join("evidence/fixtures/issues.tsv"))
                 .output()
@@ -139,11 +141,12 @@ fn built_kernel_with(test: &str, features: &[&str], target: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// `task-kernel run` of the committed guest on the fixtures, on the kernel image at `kernel`.
+/// `task-kernel run` of the committed version 5 guest on the fixtures, on the kernel image at
+/// `kernel`.
 fn run(kernel: &Path, out: &Path, switches: &[(&str, &str)]) -> Output {
     program()
         .arg("run")
-        .arg(root().join("guest/digest.wasm"))
+        .arg(root().join("guest/digest-v5.wasm"))
         .arg(issues())
         .arg(out)
         .env("HYALOS_KERNEL", kernel)
@@ -438,7 +441,7 @@ fn python_s_01_4_a_default_build_has_no_spike_command_and_ignores_its_variable()
         let mut command = program();
         command
             .arg("run")
-            .arg(root().join("guest/digest.wasm"))
+            .arg(root().join("guest/digest-v5.wasm"))
             .arg(issues())
             .arg(scratch.0.join(out));
         if let Some(name) = variable {
@@ -559,7 +562,7 @@ fn python_4_2_a_spike_profile_runs_only_on_its_own_image() {
                 .env("HYALOS_SPIKE_PROFILE", name),
             None => command
                 .arg("run")
-                .arg(root().join("guest/digest.wasm"))
+                .arg(root().join("guest/digest-v5.wasm"))
                 .arg(issues())
                 .arg(&record),
         };
@@ -589,89 +592,15 @@ fn python_4_2_a_spike_profile_runs_only_on_its_own_image() {
     }
 }
 
-/// S-02.7.e1 (`docs/plans/hyalos-kernel-capsules`): before `hyalos.abi/2` is pinned, a build
-/// without `test-trust` finds a version 5 record inconclusive, the verdict `hyalos-verify` exits 2
-/// for, never refused, since a later build reads it. Built with the feature, the record is read.
-/// It calls `hyalos-audit` directly, since `task-kernel` exits 1 for every failure.
+/// S-02.7.e2 (`docs/plans/hyalos-kernel-capsules`, Slice 11): after `hyalos.abi/2` is pinned, a
+/// build without `test-trust` reads a version 5 record as a test-trust build does: the same two
+/// columns, now the same in both. It calls `hyalos-audit` directly, since `task-kernel` exits 1 for
+/// every failure.
 #[test]
-fn capsules_s_02_7_e1_a_default_build_finds_a_version_5_record_inconclusive() {
+fn capsules_s_02_7_e2_a_default_build_reads_a_version_5_record() {
     let record = fs::read(root().join("audit/tests/v5/digest.record")).unwrap();
     let read = hyalos_audit::read_transcript(&record);
-    assert_eq!(read.is_ok(), TRUST, "{:?}", read.as_ref().err());
-    match read {
-        Ok(t) => assert_eq!(t.version, 5),
-        Err(error) => {
-            let failure = hyalos_audit::Failure::from(error);
-            assert_eq!(failure.kind, hyalos_audit::FailureKind::Inconclusive);
-            assert_eq!(
-                failure.message,
-                "a version 5 record is read only by a test-trust build until hyalos.abi/2 is pinned"
-            );
-        }
-    }
-}
-
-/// 10.3 (Slice 10 of `docs/plans/hyalos-kernel-capsules`): `live … --version 5`. A default build
-/// refuses it with its usage before it reads anything, so a guest and inputs that do not exist are
-/// never opened, and no ledger or ledger key is made. A test-trust build accepts it and goes on to
-/// the next check, here the process backend's refusal of a real repository, before any notary is
-/// reached. Each column runs with `HOME` and the working directory fresh scratch directories, and
-/// checks only that the ledger paths are absent, reading nothing.
-#[test]
-fn capsules_10_3_live_version_5_is_refused_by_a_default_build_before_anything_runs() {
-    let home = Scratch::new("10-3-home");
-    let work = Scratch::new("10-3-work");
-    let output = program()
-        .current_dir(&work.0)
-        .env("HOME", &home.0)
-        .env("PATH", env::var("PATH").unwrap_or_default())
-        .args([
-            "live",
-            "no-such-guest.wasm",
-            "no-such-inputs",
-            "live.record",
-        ])
-        .args(["test.invalid/none", "1", "--version", "5"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(output.stdout.is_empty(), "nothing was printed: {said}");
-    let usage = "--version 5 needs a test-trust build";
-    if TRUST {
-        assert!(
-            !said.contains(usage),
-            "a test-trust build accepts it: {said}"
-        );
-        assert!(said.contains("needs the KVM kernel"), "{said}");
-    } else {
-        assert_eq!(
-            said.trim_end(),
-            "refused: usage: live <guest> <inputs> <record> <owner/repo> <issue> [--version 5]; --version 5 needs a test-trust build"
-        );
-    }
-    assert!(!work.0.join("ledger").exists(), "no ledger was opened");
-    assert!(
-        !work.0.join("live.record").exists(),
-        "no record was written"
-    );
-    assert!(
-        !home.0.join(".config/hyalos-spike/ledger-key.pem").exists(),
-        "no ledger key was made"
-    );
-    // Any other version is refused in every build.
-    let other = program()
-        .current_dir(&work.0)
-        .env("HOME", &home.0)
-        .args([
-            "live",
-            "no-such-guest.wasm",
-            "no-such-inputs",
-            "live.record",
-        ])
-        .args(["test.invalid/none", "1", "--version", "4"])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&other.stderr).contains(usage));
-    assert!(!work.0.join("ledger").exists());
+    let t = read.unwrap_or_else(|e| panic!("trust {TRUST}: {e}"));
+    assert_eq!(t.version, 5);
+    assert_eq!(t.abi.as_deref(), Some(hyalos_audit::ABI_2));
 }

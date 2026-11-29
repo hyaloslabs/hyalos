@@ -96,7 +96,7 @@ fn core_s_03_3_the_probe_reports_each_instruction_as_the_kernel_meets_it() {
     for &(instruction, blocked) in &found {
         let name = kernel_probe(instruction);
         let index = PROBES.iter().position(|(n, _)| *n == name).unwrap();
-        let got = execute(&kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
+        let got = execute_v4(&kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
         let want = if blocked {
             Reason::KernelFault
         } else {
@@ -238,7 +238,7 @@ fn rdseed_record(test: &str, kernel: &Backend, mode: u8) -> Option<Transcript> {
         .find(|(name, _)| *name == "RDSEED")
         .unwrap()
         .1;
-    let made = execute(kernel, &[mode], vec![], Mode::Record { seed: 0 });
+    let made = execute_v4(kernel, &[mode], vec![], Mode::Record { seed: 0 });
     if blocked {
         assert_eq!(
             made.map(|_| ()),

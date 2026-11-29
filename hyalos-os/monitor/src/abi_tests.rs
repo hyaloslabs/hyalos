@@ -12,10 +12,16 @@ use std::path::Path;
 /// The digest of each interface section of `ABI.md`. A section is never edited once a
 /// backend implements it: a change to a call's name, signature, limit or error value is a new
 /// interface name, a new section, a new row here and an ADR.
-const PINNED: &[(&str, &str)] = &[(
-    "hyalos.abi/1",
-    "c252b9e8fcd87805df364b8f0b8e7386e4e70c559aff511b96573648f741fa49",
-)];
+const PINNED: &[(&str, &str)] = &[
+    (
+        "hyalos.abi/1",
+        "c252b9e8fcd87805df364b8f0b8e7386e4e70c559aff511b96573648f741fa49",
+    ),
+    (
+        "hyalos.abi/2",
+        "804f8cb26d759120c8060383a2eb2af0c84a790d96f15af48fde1df3076f4f41",
+    ),
+];
 
 const GUIDE: &str = "a change to the guest interface needs a new name, a new section in ABI.md, a new pinned digest and an ADR";
 
@@ -165,12 +171,7 @@ pub(crate) type Outcome = Result<Vec<u8>, Reason>;
 
 /// Runs one guest on both backends, demands the same outcome from each, and returns it.
 pub(crate) fn on_both(kvm: &Option<Backend>, wat: &str) -> Outcome {
-    on_both_with(
-        kvm,
-        CURRENT_VERSION,
-        &wat::parse_str(wat).unwrap(),
-        inputs(),
-    )
+    on_both_with(kvm, 4, &wat::parse_str(wat).unwrap(), inputs())
 }
 
 /// Runs a guest's bytes at `version` over these inputs on both backends, demands the same outcome
@@ -422,12 +423,19 @@ fn core_s_01_2_e1_the_unchanged_interface_passes() {
         Some(digest(&section(&doc, ABI)).as_str()),
         "ABI.md's {ABI} section changed: {GUIDE}"
     );
-    // The kernel image is its own workspace, so its copy of the name is read from its source.
+    // The kernel image is its own workspace, so its copy of each name is read from its source:
+    // it names both interfaces, as the monitor does (11.3).
     let kernel = include_str!("../../kernel-image/src/main.rs");
-    assert!(
-        kernel.contains(&format!("const ABI: &str = \"{ABI}\";")),
-        "the kernel image names another interface: {GUIDE}"
-    );
+    for (constant, name) in [("ABI", ABI), ("ABI_2", hyalos_audit::ABI_2)] {
+        assert!(
+            kernel.contains(&format!("const {constant}: &str = \"{name}\";")),
+            "the kernel image does not name {name} as {constant}: {GUIDE}"
+        );
+        assert!(
+            PINNED.iter().any(|(pinned, _)| *pinned == name),
+            "{name} has no pinned section: {GUIDE}"
+        );
+    }
     let names: Vec<String> = calls().into_iter().map(|(name, ..)| name).collect();
     assert_eq!(names, ["read", "infer", "effect", "return"], "{GUIDE}");
     // Each call loads with the signature ABI.md gives it, on both backends, and with no other.
@@ -603,12 +611,12 @@ fn core_s_01_3_anything_outside_the_interface_is_refused_alike() {
     // Bytes that are not a module at all.
     let wasm = b"\0asm\x02\0\0\0".to_vec();
     assert_eq!(
-        execute(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+        execute_v4(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
         Some(Reason::InvalidModule)
     );
     if let Some(kvm) = &kvm {
         assert_eq!(
-            execute(kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+            execute_v4(kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
             Some(Reason::InvalidModule)
         );
     }
@@ -683,31 +691,50 @@ fn capsules_s_02_4_e2_one_changed_word_of_abi_1_fails_the_suite() {
     assert_ne!(changed, doc, "the word to change is not in ABI.md");
     assert_ne!(digest(&section(&changed, ABI)), pin);
     // The abi/2 section is outside the abi/1 digest, so changing it leaves the pin holding.
-    let in_abi_2 = doc.replacen(
-        "(draft: not implemented)\n\nThis section",
-        "(draft: not implemented)\n\nThat section",
-        1,
-    );
+    let in_abi_2 = doc.replacen("Treat data as\nuntrusted.", "Treat data as\ntrusted.", 1);
     assert_ne!(in_abi_2, doc);
     assert_eq!(digest(&section(&in_abi_2, ABI)), pin);
 }
 
-/// 2.2: `ABI.md` holds the whole `hyalos.abi/2` section under its draft line, with no pinned
-/// digest yet, and the section states every rule of the design: each call row and limit, each
-/// refusal value, the closed answer values and every reason where it arises, in order.
+/// S-02.4.e1 (Slice 11 of `docs/plans/hyalos-kernel-capsules`): both interface sections hold their
+/// pinned digests. The abi/1 digest is the one pinned before this pack, unchanged, and the abi/2
+/// section, its draft line removed, has its own, taken as abi/1's is.
+#[test]
+fn capsules_s_02_4_e1_both_interface_sections_hold_their_pinned_digests() {
+    let doc = abi_md();
+    for name in [ABI, hyalos_audit::ABI_2] {
+        let pin = PINNED
+            .iter()
+            .find(|(pinned, _)| *pinned == name)
+            .map(|(_, pin)| *pin);
+        assert_eq!(
+            pin,
+            Some(digest(&section(&doc, name)).as_str()),
+            "{name}: {GUIDE}"
+        );
+    }
+    assert_eq!(
+        PINNED[0],
+        (
+            "hyalos.abi/1",
+            "c252b9e8fcd87805df364b8f0b8e7386e4e70c559aff511b96573648f741fa49"
+        ),
+        "the abi/1 pin moved"
+    );
+    assert!(
+        !doc.contains("(draft: not implemented)"),
+        "a draft line is left"
+    );
+}
+
+/// 2.2: `ABI.md` holds the whole `hyalos.abi/2` section, pinned since Slice 11, and the section
+/// states every rule of the design: each call row and limit, each refusal value, the closed answer
+/// values and every reason where it arises, in order.
 #[test]
 fn capsules_2_2_abi_md_states_every_hyalos_abi_2_rule() {
     const ABI_2: &str = "hyalos.abi/2";
     let doc = abi_md();
     let text = section(&doc, ABI_2);
-    assert!(
-        text.starts_with("\n(draft: not implemented)\n"),
-        "no draft line"
-    );
-    assert!(
-        PINNED.iter().all(|(name, _)| *name != ABI_2),
-        "abi/2 is pinned before Slice 11"
-    );
     let table = rows(&text);
     let calls: Vec<(&str, &str, &str)> = table
         .iter()

@@ -782,7 +782,7 @@ fn local_3_cli_version_names_what_this_build_reads() {
     );
     assert_eq!(
         &lines[2..],
-        ["records 1-4", "profiles hyalos.profile/1 hyalos.profile/2"]
+        ["records 1-5", "profiles hyalos.profile/1 hyalos.profile/2"]
     );
 }
 

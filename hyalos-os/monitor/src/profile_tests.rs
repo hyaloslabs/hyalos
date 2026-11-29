@@ -24,7 +24,7 @@ fn guest() -> Vec<u8> {
 }
 
 fn v4_run() -> Transcript {
-    execute(
+    execute_v4(
         &Backend::Process,
         &guest(),
         fixture_inputs(),
@@ -174,12 +174,12 @@ fn s_02_1_e1_both_backends_map_one_profile_the_same_way() {
 fn s_02_1_e2_a_float_guest_is_refused_on_either_backend() {
     let wasm = wat::parse_str(with_run("(drop (f64.div (f64.const 0) (f64.const 0)))")).unwrap();
     assert_eq!(
-        execute(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+        execute_v4(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
         Some(Reason::InvalidModule)
     );
     if let Some(kvm) = kvm_backend("s_02_1_e2") {
         assert_eq!(
-            execute(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+            execute_v4(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
             Some(Reason::InvalidModule)
         );
     }
@@ -320,14 +320,14 @@ fn s_02_5_e1_both_backends_write_byte_identical_records() {
         return;
     };
     let (guest, inputs) = (guest(), fixture_inputs());
-    let process = execute(
+    let process = execute_v4(
         &Backend::Process,
         &guest,
         inputs.clone(),
         Mode::Record { seed: 0 },
     )
     .unwrap();
-    let kernel = execute(&kvm, &guest, inputs, Mode::Record { seed: 0 }).unwrap();
+    let kernel = execute_v4(&kvm, &guest, inputs, Mode::Record { seed: 0 }).unwrap();
     assert_eq!(
         serde_json::to_vec_pretty(&process).unwrap(),
         serde_json::to_vec_pretty(&kernel).unwrap()

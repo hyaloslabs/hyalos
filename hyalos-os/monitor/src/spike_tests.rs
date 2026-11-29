@@ -44,7 +44,7 @@ fn python_s_01_4_e2_profile_2_transcripts_hold() {
     let inputs = fixture_lines(&issues);
     for &(seed, base, fuel) in PROFILE_2_BASE {
         for backend in [&Backend::Process, &kvm] {
-            let t = execute(backend, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
+            let t = execute_v4(backend, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
             assert_eq!(t.profile.as_deref(), Some("hyalos.profile/2"));
             assert_eq!(sha(&written(&t)), base, "seed {seed}");
             assert_eq!(t.fuel_used, fuel, "seed {seed}");
@@ -63,7 +63,7 @@ fn capsules_s_01_3_e1_profile_2_pins_hold_on_the_rebuilt_image() {
     let issues = root().join("evidence/fixtures/issues.tsv");
     let inputs = fixture_lines(&issues);
     for &(seed, base, fuel) in PROFILE_2_BASE {
-        let t = execute(&kvm, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
+        let t = execute_v4(&kvm, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
         assert_eq!(t.profile.as_deref(), Some("hyalos.profile/2"));
         assert_eq!(sha(&written(&t)), base, "seed {seed}");
         assert_eq!(t.fuel_used, fuel, "seed {seed}");
@@ -78,7 +78,7 @@ fn capsules_s_01_3_e1_profile_2_pins_hold_on_the_rebuilt_image() {
 fn python_s_01_4_e1_a_default_build_refuses_a_spike_record() {
     let guest = wat::parse_str(with_run("(call $ret (i32.const 0) (i32.const 1))")).unwrap();
     let inputs = vec![br#"{"asks":[0],"may_touch":[0]}"#.to_vec()];
-    let t = execute(
+    let t = execute_v4(
         &Backend::Process,
         &guest,
         inputs.clone(),
@@ -173,7 +173,7 @@ mod with_the_feature {
     ) -> (Result<Vec<u8>, Reason>, usize, usize) {
         let seen = Seen::default();
         let outcome = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(profile),
             guest,
             inputs,
@@ -299,7 +299,7 @@ mod with_the_feature {
     fn asks_and_sends() -> (Vec<u8>, Transcript) {
         let guest = wasm(&format!("{ASK} {SEND} {RET}"));
         let t = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(SPIKE),
             &guest,
             records(DRAFT),
@@ -460,7 +460,7 @@ mod with_the_feature {
         for (name, source, want) in attacks() {
             let wasm = wat::parse_str(&source).unwrap();
             for backend in [&Backend::Process, &kvm] {
-                let got = execute(backend, &wasm, vec![], Mode::Record { seed: 0 }).map(|_| ());
+                let got = execute_v4(backend, &wasm, vec![], Mode::Record { seed: 0 }).map(|_| ());
                 assert_eq!(got, Err(want), "{name}");
             }
         }
@@ -532,7 +532,7 @@ mod with_the_feature {
         let (guest, inputs) = monty_triage();
         let profile = hyalos_profile::lookup(SPIKE_2).unwrap();
         let t = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(SPIKE_2),
             &guest,
             inputs.clone(),
@@ -552,7 +552,7 @@ mod with_the_feature {
                 ..*profile
             }));
         let less = hyalos_audit::execute_with(
-            CURRENT_VERSION,
+            4,
             Some(SPIKE_2),
             &guest,
             inputs,

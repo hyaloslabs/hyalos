@@ -6,7 +6,9 @@
 //! `HYALOS_REQUIRE_KVM` turns a host without it into a failure.
 
 use super::*;
-use crate::inputs_tests::{fixture_lines, framed_fixture};
+use crate::inputs_tests::fixture_lines;
+#[cfg(feature = "test-switches")]
+use crate::inputs_tests::framed_fixture;
 use crate::profile_tests::kvm_backend;
 #[cfg(feature = "test-switches")]
 use crate::profile_tests::selftest_kvm_backend;
@@ -1167,7 +1169,7 @@ fn core_s_04_1_a_kernel_that_spins_is_stopped_at_the_deadline() {
         limit: Duration::from_secs(1),
     };
     assert_eq!(
-        execute(&hostile, &[], vec![], Mode::Record { seed: 0 }).err(),
+        execute_v4(&hostile, &[], vec![], Mode::Record { seed: 0 }).err(),
         Some(Reason::Timeout)
     );
     let took = started.elapsed();
@@ -1200,13 +1202,17 @@ fn core_s_04_1_a_live_run_checks_the_runner_before_its_chain() {
         .parent()
         .unwrap()
         .join("task-kernel");
+    // `live` runs version 5: the version 5 digest guest under its contract.
+    let inputs = dir.join("digest.inputs");
+    fs::write(
+        &inputs,
+        crate::inputs::frame(&crate::contract_tests::digest_inputs()),
+    )
+    .unwrap();
     let output = Command::new(&program)
         .arg("live")
-        .arg(root().join("guest/digest.wasm"))
-        .arg(framed_fixture(
-            &root().join("evidence/fixtures/issues.tsv"),
-            &dir,
-        ))
+        .arg(root().join("guest/digest-v5.wasm"))
+        .arg(&inputs)
         .arg(dir.join("record.json"))
         .arg("octo/real")
         .arg("1")

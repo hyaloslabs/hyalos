@@ -169,6 +169,17 @@ fn execute(
     execute_as(CURRENT_VERSION, backend, guest, inputs, mode)
 }
 
+/// A run at version 4, under `hyalos.abi/1`: the hostile kernels, the attack guests, the probes and
+/// `bench` run a version 4 guest on line inputs, and write no record.
+fn execute_v4(
+    backend: &Backend,
+    guest: &[u8],
+    inputs: Vec<Vec<u8>>,
+    mode: Mode,
+) -> Result<Transcript, Reason> {
+    execute_as(4, backend, guest, inputs, mode)
+}
+
 /// A run written at `version`, so a replay rebuilds the bytes of the version it was given.
 fn execute_as(
     version: u32,
@@ -526,7 +537,7 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
         let wasm = wat::parse_str(&source).map_err(|e| format!("{name}: {e}"))?;
         check(
             &format!("guest: {name}"),
-            execute(backend, &wasm, vec![], Mode::Record { seed: 0 }).map(|_| ()),
+            execute_v4(backend, &wasm, vec![], Mode::Record { seed: 0 }).map(|_| ()),
             want,
         );
     }
@@ -538,7 +549,7 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
             };
             check(
                 &format!("kernel: {name}"),
-                execute(&hostile, &[], inputs.to_vec(), Mode::Record { seed: 0 }).map(|_| ()),
+                execute_v4(&hostile, &[], inputs.to_vec(), Mode::Record { seed: 0 }).map(|_| ()),
                 want,
             );
         }
@@ -552,7 +563,7 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
         let measured = probe_host::on_host(probe_host::KVM_DEVICE).ok();
         for (index, &(name, want)) in PROBES.iter().enumerate() {
             let got =
-                execute(&probing, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
+                execute_v4(&probing, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
             if judge(name, got, want, blocked_here(name, measured.as_deref())) == Verdict::Reachable
             {
                 let why = if measured.is_some() {
@@ -566,7 +577,7 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
             }
         }
     }
-    let base = execute(backend, guest, inputs.to_vec(), Mode::Record { seed: 7 })
+    let base = execute_v4(backend, guest, inputs.to_vec(), Mode::Record { seed: 7 })
         .map_err(|r| format!("{r:?}"))?;
     let mut tampers: Vec<(&str, Transcript)> = vec![];
     let mut t = base.clone();
@@ -612,8 +623,7 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
 
 /// One declared run at `version`: its intent link, its execution, and a result link that says how
 /// it ended, each of that version, as `execute_as` sits beside `execute`. A record is written only
-/// for a run that was not refused. Before `hyalos.abi/2` is pinned only a `test-trust` build runs
-/// version 5 (ADR-0138).
+/// for a run that was not refused.
 // Each argument is one part of the declaration its callers already hold apart; gathering them in
 // a type would only move the list.
 #[allow(clippy::too_many_arguments)]
@@ -724,9 +734,8 @@ fn notary_key(file: &str) -> Result<String, String> {
     )
 }
 
-/// The `live` command's usage, its refusal of any other form, `--version 5` in a default build
-/// included.
-const LIVE_USAGE: &str = "usage: live <guest> <inputs> <record> <owner/repo> <issue> [--version 5]; --version 5 needs a test-trust build";
+/// The `live` command's usage, its refusal of any other form.
+const LIVE_USAGE: &str = "usage: live <guest> <inputs> <record> <owner/repo> <issue>";
 
 /// Why a release build refuses the `attacks` command.
 #[cfg(not(feature = "test-switches"))]
@@ -762,7 +771,7 @@ fn main_inner() -> Result<bool, String> {
         "run" => {
             let backend = load_backend()?;
             let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
-            let inputs = read_v4_inputs(arg(3)?)?;
+            let inputs = inputs::read_inputs(arg(3)?)?;
             let seed = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
             let t = execute(&backend, &guest, inputs, Mode::Record { seed })
                 .map_err(|r| format!("{r:?}"))?;
@@ -787,18 +796,11 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "live" => {
-            // `--version 5`, after the issue, runs the version 5 path, in a test-trust build only
-            // until `hyalos.abi/2` is pinned; any other build, or any other version, is refused
-            // here, before an input is read, a notary reached or a link written (ADR-0138).
-            let version = match &args[2..] {
-                [_, _, _, _, _] => CURRENT_VERSION,
-                [_, _, _, _, _, option, five]
-                    if option == "--version" && five == "5" && hyalos_audit::STAND_IN_BUILD =>
-                {
-                    5
-                }
-                _ => return Err(LIVE_USAGE.into()),
-            };
+            // Any other form is refused here, before an input is read, a notary reached or a link
+            // written.
+            if args.len() != 7 {
+                return Err(LIVE_USAGE.into());
+            }
             let backend = load_backend()?;
             // A real repository is reached only from a guest inside the machine. On the process
             // backend the guest would run beside the chain and the tools, so nothing is written.
@@ -809,22 +811,14 @@ fn main_inner() -> Result<bool, String> {
                 );
             }
             let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
-            let inputs = if version == 5 {
-                inputs::read_inputs(arg(3)?)?
-            } else {
-                read_v4_inputs(arg(3)?)?
-            };
-            // A version 5 run's questions name its contract's types, input record 0.
-            let contract = if version == 5 {
-                Some(
-                    inputs
-                        .first()
-                        .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
-                        .ok_or("the contract does not parse")?,
-                )
-            } else {
-                None
-            };
+            let inputs = inputs::read_inputs(arg(3)?)?;
+            // A run's questions name its contract's types, input record 0.
+            let contract = Some(
+                inputs
+                    .first()
+                    .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
+                    .ok_or("the contract does not parse")?,
+            );
             let issue = arg(6)?.parse().map_err(|_| "bad issue number")?;
             // A second run on one path would overwrite the first run's evidence.
             if !live::record_is_fresh(arg(4)?) {
@@ -842,14 +836,13 @@ fn main_inner() -> Result<bool, String> {
                 // Every model call goes through the customer's notary, and its presentation is
                 // kept beside the record. With no notary configured, the run is refused.
                 Mode::Live(
-                    // Version 4's questions name no type, so the tool sends today's template;
-                    // version 5's name their contract's.
                     live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?), contract)
                         .ok_or("bad repository name")?,
                 )
             };
-            // Room for every call to take its whole 35-second limit.
-            let limit = Duration::from_secs(600u64.max(inputs.len() as u64 * 35 + 60));
+            // Room for the contract's every question at the measured call time, and for every
+            // data record's call to take its whole 35-second limit (S-08.3).
+            let limit = live::live_limit(&inputs);
             let backend = match backend {
                 Backend::Kvm { kernel, .. } => Backend::Kvm { kernel, limit },
                 other => other,
@@ -867,7 +860,7 @@ fn main_inner() -> Result<bool, String> {
                 .fingerprint()
                 .ok_or("cannot read the operator's public key")?;
             let (outcome, seq) = declared_run_as(
-                version,
+                CURRENT_VERSION,
                 &mut |link| ledger.append(link),
                 &backend,
                 &guest,
@@ -995,22 +988,10 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "task" => {
-            // Reads a guest and its inputs only: no key, no network. `--version 5` gives the
-            // version 5 identity, in a test-trust build only until `hyalos.abi/2` is pinned, and
-            // is refused before anything is read in any other build (ADR-0138).
-            let v5 = args.get(2).is_some_and(|a| a == "--version");
-            if v5 && !(hyalos_audit::STAND_IN_BUILD && args.get(3).is_some_and(|v| v == "5")) {
-                return Err("usage: task [--version 5] <guest> <inputs>; --version 5 needs a test-trust build".into());
-            }
-            let at = if v5 { 4 } else { 2 };
-            let guest = fs::read(arg(at)?).map_err(|_| "cannot read guest")?;
+            // Reads a guest and its framed inputs only: no key, no network.
+            let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
             let guest_sha256 = sha(&guest);
-            let task = if v5 {
-                let inputs = inputs::read_inputs(arg(at + 1)?)?;
-                task_v5(hyalos_profile::CURRENT.name, &guest_sha256, &inputs)
-            } else {
-                current_task(&guest_sha256, &read_v4_inputs(arg(at + 1)?)?)
-            };
+            let task = current_task(&guest_sha256, &inputs::read_inputs(arg(3)?)?);
             println!(
                 "{}\nguest {guest_sha256}",
                 task.ok_or("the guest's hash is unreadable")?
@@ -1039,7 +1020,7 @@ fn main_inner() -> Result<bool, String> {
             let start = Instant::now();
             let mut inferences = 0;
             for _ in 0..n {
-                inferences = execute(&backend, &guest, inputs.clone(), Mode::Record { seed: 0 })
+                inferences = execute_v4(&backend, &guest, inputs.clone(), Mode::Record { seed: 0 })
                     .map_err(|r| format!("{r:?}"))?
                     .answers
                     .len();

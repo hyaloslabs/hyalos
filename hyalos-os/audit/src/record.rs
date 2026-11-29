@@ -8,10 +8,6 @@ use sha2::{Digest, Sha256};
 pub const ABI: &str = "hyalos.abi/1";
 /// The interface a version 5 record names in its `abi` field (ADR-0138).
 pub const ABI_2: &str = "hyalos.abi/2";
-/// The refusal a build without `test-trust` gives every version 5 record until `hyalos.abi/2` is
-/// pinned: inconclusive, since a later build reads it (ADR-0138).
-pub const PRE_PIN: &str =
-    "a version 5 record is read only by a test-trust build until hyalos.abi/2 is pinned";
 pub const MAX_QUESTION: usize = 4 * 1024;
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 4 * 1024;
@@ -20,7 +16,7 @@ pub const MAX_EFFECTS: usize = 1;
 pub const LABELS: i32 = 4;
 pub const NOTIFY: i32 = 0;
 /// The record and link version new runs write.
-pub const CURRENT_VERSION: u32 = 4;
+pub const CURRENT_VERSION: u32 = 5;
 /// How old a signed pass may be at its session. Pinned to the notary's by a test.
 pub const CANARY_WINDOW_SECONDS: u64 = 86_400;
 
@@ -55,8 +51,8 @@ pub enum Reason {
     CanaryHeld,
     EffectFailed,
     LedgerFailed,
-    /// A run whose input record 0 is not a contract, refused before its guest loads. Only a spike
-    /// run raises it until `hyalos.abi/2` is implemented; that section names it (ADR-0138).
+    /// A run whose input record 0 is not a contract, refused before its guest loads: a version 5
+    /// run or a spike run. The `hyalos.abi/2` section names it (ADR-0138).
     BadContract,
     /// An inputs file that is not a well-formed framed file, or a version 4 run's record that is
     /// not one line of UTF-8, refused before the guest loads (ADR-0138).
@@ -174,20 +170,17 @@ pub fn sha(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// Why `read_transcript` gave no record. `Inconclusive` is only a version 5 record read before
-/// `hyalos.abi/2` is pinned by a build that cannot read one; every other case is a refusal.
+/// Why `read_transcript` gave no record: always a refusal, since `hyalos.abi/2` is pinned and every
+/// build reads every version it knows (ADR-0138).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TranscriptError {
-    Inconclusive(String),
     Refused(String),
 }
 
 impl std::fmt::Display for TranscriptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TranscriptError::Inconclusive(message) | TranscriptError::Refused(message) => {
-                f.write_str(message)
-            }
+            TranscriptError::Refused(message) => f.write_str(message),
         }
     }
 }
@@ -195,9 +188,7 @@ impl std::fmt::Display for TranscriptError {
 impl PartialEq<&str> for TranscriptError {
     fn eq(&self, other: &&str) -> bool {
         match self {
-            TranscriptError::Inconclusive(message) | TranscriptError::Refused(message) => {
-                message == other
-            }
+            TranscriptError::Refused(message) => message == other,
         }
     }
 }
@@ -224,9 +215,6 @@ impl From<&str> for TranscriptError {
 /// its own guest and inputs give. Every command that takes a record reads it here.
 pub fn read_transcript(bytes: &[u8]) -> Result<Transcript, TranscriptError> {
     let t: Transcript = serde_json::from_slice(bytes).map_err(|_| "cannot parse")?;
-    if t.version == 5 && !cfg!(feature = "test-trust") {
-        return Err(TranscriptError::Inconclusive(PRE_PIN.into()));
-    }
     match (t.version, t.abi.as_deref()) {
         (1..=4, Some(_)) => {
             return Err(format!("unknown field `abi` in a version {} record", t.version).into());
@@ -298,9 +286,10 @@ pub fn task_v5(profile: &str, guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<
     framed_task(b"hyalos.task/5", Some(profile), guest_sha256, inputs)
 }
 
-/// The identity a new run has, which is what a customer authorises.
+/// The identity a new run has, which is what a customer authorises: version 5's, since
+/// `hyalos.abi/2` is pinned (ADR-0138).
 pub fn current_task(guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<String> {
-    task_v4(hyalos_profile::CURRENT.name, guest_sha256, inputs)
+    task_v5(hyalos_profile::CURRENT.name, guest_sha256, inputs)
 }
 
 /// The framed identity of a version 2 or later record. `None` for any other version, or a version 4

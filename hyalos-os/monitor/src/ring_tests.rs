@@ -39,7 +39,7 @@ fn probe(kernel: &Backend, name: &str) -> (Result<(), Reason>, Reason) {
         .iter()
         .position(|(n, _)| *n == name)
         .unwrap_or_else(|| panic!("no probe {name}"));
-    let got = execute(kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
+    let got = execute_v4(kernel, &[index as u8], vec![], Mode::Record { seed: 0 }).map(|_| ());
     (got, PROBES[index].1)
 }
 
@@ -69,7 +69,7 @@ fn core_s_02_1_e1_the_digest_guest_gives_the_base_commits_transcript_in_ring_3()
         assert_eq!(sha(&written(&ring_3)), base, "seed {seed}");
         assert_eq!(written(&ring_3), written(&process), "seed {seed}");
         // A new run differs only in the profile it names and the task that name is part of.
-        let new = execute(&kvm, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
+        let new = execute_v4(&kvm, &guest, inputs.clone(), Mode::Record { seed }).unwrap();
         assert_eq!(new.profile.as_deref(), Some("hyalos.profile/2"));
         assert_eq!(
             written(&Transcript {
@@ -83,7 +83,7 @@ fn core_s_02_1_e1_the_digest_guest_gives_the_base_commits_transcript_in_ring_3()
         assert_eq!(
             written(&new),
             written(
-                &execute(
+                &execute_v4(
                     &Backend::Process,
                     &guest,
                     inputs.clone(),
@@ -104,7 +104,7 @@ pub(crate) fn under_profile_1(
     seed: u64,
 ) -> Transcript {
     hyalos_audit::execute_with(
-        CURRENT_VERSION,
+        4,
         Some(hyalos_profile::PROFILE_1.name),
         guest,
         inputs,
@@ -137,11 +137,11 @@ fn core_s_02_1_e2_a_guest_out_of_fuel_ends_as_on_the_base_commit() {
     };
     let wasm = wat::parse_str(with_run("(loop $l (br $l))")).unwrap();
     assert_eq!(
-        execute(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+        execute_v4(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).err(),
         Some(Reason::OutOfFuel)
     );
     assert_eq!(
-        execute(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
+        execute_v4(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 }).err(),
         Some(Reason::OutOfFuel)
     );
 }
@@ -155,11 +155,11 @@ fn core_s_02_1_every_hostile_guest_ends_as_before_in_ring_3() {
     };
     for (name, source, want) in attacks() {
         let wasm = wat::parse_str(&source).unwrap();
-        let ring_3 = execute(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).map(|t| written(&t));
+        let ring_3 = execute_v4(&kvm, &wasm, vec![], Mode::Record { seed: 0 }).map(|t| written(&t));
         assert_eq!(ring_3, Err(want), "{name}");
         assert_eq!(
             ring_3,
-            execute(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 })
+            execute_v4(&Backend::Process, &wasm, vec![], Mode::Record { seed: 0 })
                 .map(|t| written(&t)),
             "{name}"
         );
@@ -302,7 +302,7 @@ fn core_s_02_every_hostile_kernel_ends_as_before_in_ring_3() {
             limit: Duration::from_secs(1),
         };
         assert_eq!(
-            execute(&hostile, &[], inputs.clone(), Mode::Record { seed: 0 }).map(|_| ()),
+            execute_v4(&hostile, &[], inputs.clone(), Mode::Record { seed: 0 }).map(|_| ()),
             Err(want),
             "{name}"
         );
