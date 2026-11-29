@@ -24,6 +24,8 @@ const END: &[u8] = b"\r\n\r\n";
 /// measured first and the one the provider issues now (ADR-0141). The same set as the attest tool's
 /// `CREDENTIAL_LENGTHS`, which a test holds equal.
 const CREDENTIAL_LENGTHS: [usize; 2] = [106, 108];
+/// The most values an `int` type may hold, the attest tool's `MAX_INT_VALUES` (ADR-0142).
+const MAX_INT_VALUES: i64 = 100;
 const RUN_SEQUENCE: &[u8] = b"hyalos.run-sequence/1";
 const TICKET: &[u8] = b"hyalos.ticket/1";
 const CANARY: &[u8] = b"hyalos.canary/1";
@@ -276,15 +278,35 @@ impl Closed {
             .and_then(|system| system.strip_suffix(' '))
             .context("the request's instruction is not the template's")?;
         let schema = &sent["output_config"]["format"]["schema"]["properties"]["answer"];
-        let bound = |key: &str| -> Result<i32> {
-            i32::try_from(schema[key].as_i64().context("bad bound")?).context("bad bound")
+        // An int's range is the enum of every integer in it, in order (ADR-0142): the provider
+        // refuses `minimum` and `maximum`. A run with a gap, out of order or empty is no int type.
+        let range = || -> Result<(i32, i32)> {
+            let values = schema["enum"]
+                .as_array()
+                .context("bad range")?
+                .iter()
+                .map(|n| {
+                    n.as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .context("bad range")
+                })
+                .collect::<Result<Vec<i32>>>()?;
+            let (&lo, &hi) = (
+                values.first().context("bad range")?,
+                values.last().context("bad range")?,
+            );
+            ensure!(
+                values.iter().copied().eq(lo..=hi),
+                "the range is not every integer from its first to its last"
+            );
+            Ok((lo, hi))
         };
         let kind = match schema["type"].as_str() {
             Some("boolean") => Kind::Bool,
-            Some("integer") => Kind::Int {
-                lo: bound("minimum")?,
-                hi: bound("maximum")?,
-            },
+            Some("integer") => {
+                let (lo, hi) = range()?;
+                Kind::Int { lo, hi }
+            }
             Some("string") => Kind::Choice(
                 schema["enum"]
                     .as_array()
@@ -315,7 +337,9 @@ impl Closed {
         prompt_ok
             && match &self.kind {
                 Kind::Bool => true,
-                Kind::Int { lo, hi } => lo <= hi,
+                Kind::Int { lo, hi } => {
+                    lo <= hi && i64::from(*hi) - i64::from(*lo) < MAX_INT_VALUES
+                }
                 Kind::Choice(choices) => {
                     (1..=16).contains(&choices.len())
                         && choices.iter().all(word)
@@ -347,7 +371,9 @@ impl Closed {
     fn schema(&self) -> Value {
         match &self.kind {
             Kind::Bool => json!({"type": "boolean"}),
-            Kind::Int { lo, hi } => json!({"type": "integer", "minimum": lo, "maximum": hi}),
+            Kind::Int { lo, hi } => {
+                json!({"type": "integer", "enum": (*lo..=*hi).collect::<Vec<i32>>()})
+            }
             Kind::Choice(choices) => json!({"type": "string", "enum": choices}),
         }
     }
@@ -652,6 +678,60 @@ mod tests {
             )),
             "attest-check's lengths are not the attest tool's"
         );
+    }
+
+    #[test]
+    fn adr_0142_the_int_cap_is_the_attest_tools() {
+        let attest = include_str!("../../attest/src/lib.rs");
+        assert!(
+            attest.contains(&format!(
+                "pub const MAX_INT_VALUES: i64 = {MAX_INT_VALUES};"
+            )),
+            "attest-check's int cap is not the attest tool's"
+        );
+    }
+
+    fn int(lo: i32, hi: i32) -> Closed {
+        Closed {
+            prompt: None,
+            kind: Kind::Int { lo, hi },
+        }
+    }
+
+    #[test]
+    fn adr_0142_attest_check_reads_an_int_range_from_its_enum() {
+        let sent = body("A title", BINDING, &int(0, 9));
+        let request: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(
+            request["output_config"]["format"]["schema"]["properties"]["answer"],
+            json!({"type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]})
+        );
+        let (_, _, _, closed) = approved(sent.as_bytes(), 5).unwrap();
+        assert_eq!(
+            closed.unwrap().canonical(),
+            r#"{"type":"int","min":0,"max":9}"#
+        );
+        // The largest type, 100 values, verifies; one of 101 is out of its bounds.
+        assert!(approved(body("A title", BINDING, &int(1, 100)).as_bytes(), 5).is_ok());
+        assert!(approved(body("A title", BINDING, &int(1, 101)).as_bytes(), 5).is_err());
+    }
+
+    #[test]
+    fn adr_0142_attest_check_refuses_an_int_enum_that_is_not_its_whole_range() {
+        let sent = body("A title", BINDING, &int(1, 5));
+        for answer in [
+            json!({"type": "integer", "enum": [1, 2, 4, 5]}),
+            json!({"type": "integer", "enum": [5, 4, 3, 2, 1]}),
+            json!({"type": "integer", "enum": []}),
+            json!({"type": "integer", "minimum": 1, "maximum": 5}),
+        ] {
+            let mut request: Value = serde_json::from_str(&sent).unwrap();
+            request["output_config"]["format"]["schema"]["properties"]["answer"] = answer.clone();
+            assert!(
+                approved(request.to_string().as_bytes(), 5).is_err(),
+                "{answer}"
+            );
+        }
     }
 
     fn digest_schema_0() -> Closed {

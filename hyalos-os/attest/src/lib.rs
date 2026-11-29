@@ -29,6 +29,8 @@ pub const SAMPLE_TYPES: [&str; 3] = [
     r#"{"type":"int","min":1,"max":5}"#,
     r#"{"type":"choice","choices":["bug","feature","security","other"]}"#,
 ];
+/// The most values an `int` type may hold, since its request lists every one (ADR-0142).
+pub const MAX_INT_VALUES: i64 = 100;
 /// The instruction of a schema with no `prompt` (ADR-027).
 pub const DEFAULT_INSTRUCTION: &str = "Answer the question with one value of the given type.";
 /// Ends every version 5 request's instruction. It is the template's, never a contract's (ADR-029).
@@ -253,7 +255,9 @@ impl Closed {
         prompt_ok
             && match &self.kind {
                 Kind::Bool => true,
-                Kind::Int { lo, hi } => lo <= hi,
+                Kind::Int { lo, hi } => {
+                    lo <= hi && i64::from(*hi) - i64::from(*lo) < MAX_INT_VALUES
+                }
                 Kind::Choice(choices) => {
                     (1..=16).contains(&choices.len())
                         && choices.iter().all(word)
@@ -286,7 +290,9 @@ impl Closed {
     fn schema(&self) -> Value {
         match &self.kind {
             Kind::Bool => json!({"type": "boolean"}),
-            Kind::Int { lo, hi } => json!({"type": "integer", "minimum": lo, "maximum": hi}),
+            Kind::Int { lo, hi } => {
+                json!({"type": "integer", "enum": (*lo..=*hi).collect::<Vec<i32>>()})
+            }
             Kind::Choice(choices) => json!({"type": "string", "enum": choices}),
         }
     }
@@ -315,15 +321,35 @@ impl Closed {
             .and_then(|system| system.strip_suffix(' '))
             .context("the request's instruction is not the template's")?;
         let schema = &sent["output_config"]["format"]["schema"]["properties"]["answer"];
-        let bound = |key: &str| -> Result<i32> {
-            i32::try_from(schema[key].as_i64().context("bad bound")?).context("bad bound")
+        // An int's range is the enum of every integer in it, in order (ADR-0142): the provider
+        // refuses `minimum` and `maximum`. A run with a gap, out of order or empty is no int type.
+        let range = || -> Result<(i32, i32)> {
+            let values = schema["enum"]
+                .as_array()
+                .context("bad range")?
+                .iter()
+                .map(|n| {
+                    n.as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .context("bad range")
+                })
+                .collect::<Result<Vec<i32>>>()?;
+            let (&lo, &hi) = (
+                values.first().context("bad range")?,
+                values.last().context("bad range")?,
+            );
+            ensure!(
+                values.iter().copied().eq(lo..=hi),
+                "the range is not every integer from its first to its last"
+            );
+            Ok((lo, hi))
         };
         let kind = match schema["type"].as_str() {
             Some("boolean") => Kind::Bool,
-            Some("integer") => Kind::Int {
-                lo: bound("minimum")?,
-                hi: bound("maximum")?,
-            },
+            Some("integer") => {
+                let (lo, hi) = range()?;
+                Kind::Int { lo, hi }
+            }
             Some("string") => Kind::Choice(
                 schema["enum"]
                     .as_array()
@@ -335,7 +361,9 @@ impl Closed {
             _ => bail!("the request's answer is not a closed type"),
         };
         let prompt = (instruction != DEFAULT_INSTRUCTION).then(|| instruction.to_string());
-        Ok(Self { prompt, kind })
+        let closed = Self { prompt, kind };
+        ensure!(closed.in_bounds(), "the type is out of its bounds");
+        Ok(closed)
     }
 }
 
@@ -1423,7 +1451,7 @@ mod tests {
     const DIGEST_TYPE: &str = r#"{"type":"choice","choices":["bug","feature","security","other"]}"#;
 
     /// The template digest, computed once by `release_digest` when this test was written (S-06.7).
-    const TEMPLATES: &str = "a2e823a2e72342913945623fda0c97a8d742898c26c257a1078b41ff5528f05e";
+    const TEMPLATES: &str = "6010ac5265e25fa51d805bd6a6557fef525ebb99b4622e1bdd867f1ead2399b8";
 
     fn samples() -> Vec<String> {
         SAMPLE_TYPES
@@ -1496,6 +1524,65 @@ mod tests {
                 ("A title", INTENT, 3)
             );
             assert_eq!(derived.as_deref(), Some(answer_type));
+        }
+    }
+
+    #[test]
+    fn adr_0142_an_int_range_is_sent_as_the_enum_of_its_values() {
+        let carried = binding(INTENT, 3).unwrap();
+        let request = body("A title", &carried, r#"{"type":"int","min":0,"max":9}"#).unwrap();
+        let sent: Value = serde_json::from_str(&request).unwrap();
+        let answer = &sent["output_config"]["format"]["schema"]["properties"]["answer"];
+        assert_eq!(
+            answer,
+            &json!({"type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]})
+        );
+        assert!(answer.get("minimum").is_none() && answer.get("maximum").is_none());
+        for (lo, hi) in [
+            (1, 100),
+            (-94, 5),
+            (i32::MAX - 99, i32::MAX),
+            (i32::MIN, i32::MIN + 99),
+        ] {
+            let typed = format!(r#"{{"type":"int","min":{lo},"max":{hi}}}"#);
+            let request = body("A title", &carried, &typed).unwrap();
+            assert_eq!(
+                approved(request.as_bytes(), 5).unwrap().3.as_deref(),
+                Some(typed.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn adr_0142_an_int_type_holds_at_most_100_values() {
+        for (lo, hi) in [(1, 101), (-95, 5), (i32::MIN, i32::MAX)] {
+            let typed = format!(r#"{{"type":"int","min":{lo},"max":{hi}}}"#);
+            assert!(Closed::parse(&typed).is_err(), "{typed}");
+            assert!(
+                body("q", RELEASE_SAMPLE_BINDING, &typed).is_err(),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr_0142_verify_refuses_an_int_enum_that_is_not_its_whole_range() {
+        let carried = binding(INTENT, 3).unwrap();
+        let typed = body("A title", &carried, r#"{"type":"int","min":1,"max":5}"#).unwrap();
+        for answer in [
+            json!({"type": "integer", "enum": [1, 2, 4, 5]}),
+            json!({"type": "integer", "enum": [1, 3, 2, 4, 5]}),
+            json!({"type": "integer", "enum": []}),
+            json!({"type": "integer", "enum": [1, 1, 2]}),
+            json!({"type": "integer", "minimum": 1, "maximum": 5}),
+            json!({"type": "integer", "enum": (1..=101).collect::<Vec<i32>>()}),
+        ] {
+            let mut sent: Value = serde_json::from_str(&typed).unwrap();
+            sent["output_config"]["format"]["schema"]["properties"]["answer"] = answer.clone();
+            assert!(
+                approved(sent.to_string().as_bytes(), 5).is_err(),
+                "{answer}"
+            );
         }
     }
 
