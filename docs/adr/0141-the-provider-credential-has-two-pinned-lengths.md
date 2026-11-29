@@ -46,7 +46,17 @@ must hold a credential, then a line break, then at least a header name and its c
 bytes more than the credential. The set's largest length, 108, is less than its smallest plus
 four, 110. So no hidden run of an allowed length can hold a credential of an allowed length and a
 header. The test `adr_0141_no_hidden_run_holds_a_credential_and_a_header` pins that inequality, so
-a later length that breaks it fails the build rather than weakening verify. The audit report's
+a later length that breaks it fails the build rather than weakening verify.
+
+The set also allows one shape the single length did not: a 106-byte credential followed by a line
+break, 108 bytes. The shown blank line then follows it, so the provider ends the head early. It
+reads, as a body of the approved body's content-length, a line break and the approved body less its
+last two bytes. That is not valid JSON, since it loses the approved body's closing `"}`, so the
+provider answers with an error, which verify refuses, never with an answer. Both cases assume, as
+the single length did, that no credential the provider accepts is shorter than the set's smallest
+length.
+
+The audit report's
 `not proven` line already says that the hidden bytes may hold another credential. That is
 unchanged: verify could never tell which credential was used, only that the run had a credential's
 length.
