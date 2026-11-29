@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #517 |
 | **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
@@ -33,8 +33,8 @@ holds. Where a line moved, the code at the new line is the code the plan describ
 ## Acceptance
 
 The executor built and tested the tools and the scripts. The measured run, which proves S-08.1,
-S-08.3, 10.1, 10.4 and 10.5, is the developer's (ADR-031 of the pack) and has not run: see
-**Blocked on**.
+S-08.3, 10.1, 10.4 and 10.5, ran on 2026-11-29 on the one-process path, on `bot1`, at the
+developer's request (Deviations), after one failed run: see **Measured run**.
 
 | ID | How it was shown |
 |---|---|
@@ -42,8 +42,12 @@ S-08.3, 10.1, 10.4 and 10.5, is the developer's (ADR-031 of the pack) and has no
 | 10.4 (structural) | Both probe scripts refuse `refused: a HYALOS_TEST_ or HYALOS_TRUST_ variable is set`, exit 2, before anything else, from `names=$(compgen -e)` and a `[[ … ]]` match with no pipe. The key file, not the notary's output, is `HYALOS_NOTARY_SIGNER_PUBLIC` and every `attest check`'s `--notary-public`. Each script builds its own `task-kernel` (`--features test-trust`) and `attest` (no feature) into `<out>/target` and prints both commands. A presentation `attest check` refuses stops the probe, exit 1, before `live` runs: `capsules_10_4_a_refused_attest_check_stops_the_probe_before_live` in `attest/tests/canary.rs`, on the stub repository (it skips without a usable `/dev/kvm`, as the other four probe tests do; the executor ran it once against a copy of the script without that check, where it passes, and against the script before the review's fix, where it fails). The Trust line is the developer's. |
 | 10.6 | `attest/tests/check.rs`: a version 5 stand-in presentation with its own notary's key and every `HYALOS_TRUST_*` variable set is `refused: root`, exit 1; with `audit/tests/golden/v5/notary.pub` `refused: notary`; with no `--version` and with `--version 9` `refused: version`; a version 4 request checked as version 5 at the library level, with a stand-in `Trust`, is `Refusal::Template` and passes as version 4. `tests::capsules_10_6_template_refusal_prints_refused_template` in `attest/src/main.rs` maps `Refusal::Template` to `refused: template`, exit 1. |
 | 10.7 | `attest/tests/notary.rs`, six tests: `notary public` prints the started notary's `signing` hex; on an empty directory it prints `no signing key in this directory`, exit 2, and the directory stays empty; a `signing.key` of mode 0644, a link to a good key, a directory, 33 bytes and 31 bytes are each refused exit 2 with the reader's message (31 bytes: `cannot use the signing key file`), nothing on standard output, the file unchanged and no key made. |
-| S-08.1, S-08.3, 10.1, 10.5 | The measured run (developer). |
-| S-08.2 (ADR side) | ADR 0140's `QUESTION_CEILING` line (developer). |
+| S-08.1 | ADR 0140's per-path row for the one-process path: a call time of 2.96 s, the larger of the timing call (2.96 s, operator side) and the mean live call (2.750 s over 200 calls), from a run through the real notary against the real provider. |
+| S-08.2 (ADR side) | ADR 0140's `QUESTION_CEILING = 200`, chosen by the developer from the figures, in range (`ceiling-in-range`). |
+| S-08.3 | ADR 0140's Deadline line, `max(600, 7060, 888) = 7060 s` (`deadline-formula-ok`), and the measured run, 558.32 s, within it (`deadline-ok`). |
+| 10.1 | The three probes, each answered in its type and checked with `attest check --version 5`: `bool` `false`, `int` (0 to 9) `0`, `choice` `bug`. Every session reported `claude-haiku-5-5` (below). |
+| 10.4 (run) | The probe printed `HYALOS_TEST_ and HYALOS_TRUST_ variables: none set` and both build commands into `<out>/target`; all 204 presentations passed `attest check`; ADR 0140's Trust line names the operator key hash from the intent link. |
+| 10.5 | ADR 0140's one-process row: `link 1 in /home/chad/.local/state/hyalos-measure/20261129T154609Z-one-process/ledger` and the comment https://github.com/hyaloslabs/hyalos/issues/541#issuecomment-7258513967; the failed run's row lists `none` for both. |
 | 10.2 | The two diff scans, run on the PR's commits (Verify, below). |
 
 ### Verify, as run by the executor
@@ -114,7 +118,7 @@ other probe tests.
 | Files lists no change to `hyalos-os/attest/tests/canary.rs` | Its four stub tests of `two_machines.sh` (`canary_s_04_2_e1`, `_e2`, `core_s_04_5_…_kernel_it_built`, `_without_a_kernel`) are ported to the extended script: four arguments, a stand-in repository with its kernel image, stub `ssh`, `cargo`, `git` and `gh`, `refused: no fresh canary pass`, `refused: no kernel image`, and the output directory under `XDG_STATE_HOME`. e1 also asserts that every `ssh` call pins the host key. They skip without a usable `/dev/kvm` (the script's step 2 refuses there), and fail under `HYALOS_REQUIRE_KVM` | They ran the script the Contracts replace (its kernel build, its old canary message, `evidence/out`), so all four failed against it. The properties they hold, the canary gate before the notary starts and no start or output without a kernel image, are the same. The executor ran them once against a scratch copy of the script without its `/dev/kvm` check: all four passed | n |
 | `declared_run` stays in `monitor/src/main.rs` | It moved to `monitor/src/live_tests.rs`, its only caller, and `declared_run_as` carries the doc comment | Once only tests called it, its `#[cfg(test)]` in the middle of `main.rs` stopped `cargo xtask lines` from counting the code after it | n |
 | The measured run is the developer's (ADR-031 of the pack) | The executor ran it on the developer's host `bot1`, at the developer's request, with the developer's credential and notary already in place; the developer approved each step that needed them | The developer asked the executor to run it ("permission to run it on bot1 for me") | n |
-| The measurement covers the one-process and the two-machine paths | Only the one-process path was measured; ADR 0140 records the two-machine path as not measured | The developer chose to measure one path | n |
+| The measurement covers the one-process and the two-machine paths | Only the one-process path was measured; ADR 0140 records the two-machine path as not measured, and `CALL_SECONDS` is the one-process figure. Three of the plan's ADR checks need the second path and do not hold: the bytes sum (`1 sum-ok`, `1 sum-unreadable`), the `Model` line's two-machine name, and the Trust line's copied-binary hashes | The developer chose to measure one path | n |
 | The provider credential is 108 bytes (ADR-0102's pin) | The developer's current Console key is 106 bytes, and the attest tool, the canary and `attest-check` refused it; the pin became 106 or 108 bytes in its own change | A contract change, so not worked around here: ADR-0141, issue #537, PR #538, merged before the run | y (ADR-0141) |
 | design.md §2.3 sends an `int` as `{"type":"integer","minimum":lo,"maximum":hi}` | The provider refuses that schema, and the first measured run's `int` probe was refused `provider` after its ticket was spent (ADR 0140's failed runs); an `int` is now sent as the enum of its range, at most 100 values | A contract change, so not worked around here: ADR-0142, issue #539, PR #540, merged before the re-run | y (ADR-0142) |
 
@@ -137,21 +141,27 @@ other probe tests.
 - `attest`'s binary and test cases build a v5 stand-in presentation with `ask <file> <intent>
   <position> <type>` and the stand-in's `--answer`, so `check.rs` needs no fixture.
 
-## Blocked on
+## Measured run
 
-**measurement.** The executor's part is done; the rest is the developer's, in this order, once per
-path (Slice 10's Verify and Contracts):
+On `bot1`, at `e5eb910`, the one-process path. The first run, on #536, spent 3 of round 0's five
+tickets and stopped before `live` when its `int` probe was refused `provider` (ADR 0140's failed
+runs; fixed by ADR-0142, PR #540). Before the re-run: the build at the new head, `canary check`
+with the new template (the provider refused the forged body, both controls 200), the task
+identity unchanged (`636e1d…`), `notary authorize … --attempts 5 --again` (round 1), and a new,
+empty `MEASURE_HOME`. The re-run, on #541, spent 5 of round 1's five tickets: the timing call, three
+probes and `live`.
 
-1. The build: `cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --bins`,
-   and the kernel image, `(cd hyalos-os/kernel-image && cargo build --release --locked)`.
-2. The customer's setup for the path: on the two-machine path steps A and B first, then step C (a
-   fresh `MEASURE_HOME`), then setup steps 1 to 5 (`notary` start, `canary check`, `notary public`,
-   `--print-task` and `notary authorize --attempts 5`).
-3. The probe: `one_process.sh <state> OWNER/REPO ISSUE NOTARY_PUB` or `two_machines.sh SSH_HOST
-   OWNER/REPO ISSUE NOTARY_PUB`, with `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `GH_CONFIG_DIR` and
-   `XDG_STATE_HOME` set as the Verify lines give them.
-4. ADR 0140's tables and lines filled from what the probes printed, every session's model name
-   listed here, and ADR 0140 set to Accepted, with its README row, in the pull request's last
-   commit.
+Every session's model, from the `model` field `attest check` printed: the timing call
+`claude-haiku-5-5`; the `bool`, `int` and `choice` probes `claude-haiku-5-5` each; the 200 live calls
+`claude-haiku-5-5` each (200 of 200). The two-machine path was not measured.
 
-Step D, the clean-up after merge, is recorded in Slice 11's progress file.
+The plan's ADR checks, run on the filled ADR: `deadline-ok`, `deadline-formula-ok`,
+`ceiling-in-range`; the probe rows `1`, `1`, `1`; the `Measured run`, `QUESTION_CEILING`,
+`CALL_SECONDS`, `Roles` and first Trust lines one each; the Trust line's transport-key check `1`.
+Three checks cannot hold with one path measured, as the Deviations give: the bytes sum (`1 sum-ok`,
+`1 sum-unreadable`, for the two-machine row's `not measured`), the `Model` line (no two-machine
+name), and the Trust line's copied-binary check (`0`: no binary was copied to a notary host).
+
+Step D, the clean-up after merge, is the developer's and is recorded in Slice 11's progress file.
+It includes the failed run's `MEASURE_HOME`, `/home/chad/.local/state/hyalos-measure/home-1-8qit`, and the re-run's,
+`/home/chad/.local/state/hyalos-measure/home-2-OTOT`.
