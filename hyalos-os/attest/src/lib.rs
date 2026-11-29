@@ -1566,6 +1566,23 @@ mod tests {
     }
 
     #[test]
+    fn adr_0142_the_widest_int_request_fits_the_size_limit() {
+        // The largest legal question under the widest int type, with the longest prompt and the
+        // longest pinned credential: the attest tool refuses a request over `MAX_SENT - 256`.
+        let prompt = "a".repeat(512);
+        let typed = format!(
+            r#"{{"prompt":"{prompt}","type":"int","min":{},"max":{}}}"#,
+            i32::MIN,
+            i32::MIN + 99
+        );
+        let question = "q".repeat(MAX_QUESTION);
+        let sent = body(&question, &binding(INTENT, 0).unwrap(), &typed).unwrap();
+        let credential = "x".repeat(*CREDENTIAL_LENGTHS.iter().max().unwrap());
+        let (bytes, _) = request(&sent, SERVER, &credential);
+        assert!(bytes.len() <= MAX_SENT - 256, "{} bytes", bytes.len());
+    }
+
+    #[test]
     fn adr_0142_verify_refuses_an_int_enum_that_is_not_its_whole_range() {
         let carried = binding(INTENT, 3).unwrap();
         let typed = body("A title", &carried, r#"{"type":"int","min":1,"max":5}"#).unwrap();
