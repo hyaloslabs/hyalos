@@ -154,4 +154,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0138](0138-hyalos-abi-2-and-record-version-5.md) | hyalOS frames its inputs, and `hyalos.abi/2` and record version 5 carry a task's contract | Accepted |
 | [0139](0139-the-triage-contract-accepts.md) | The triage contract accepts 200 records of at most 720 bytes | Accepted |
 | [0141](0141-the-provider-credential-has-two-pinned-lengths.md) | The provider's credential has two pinned lengths, 106 and 108 | Accepted |
-| [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Proposed |
+| [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Accepted |

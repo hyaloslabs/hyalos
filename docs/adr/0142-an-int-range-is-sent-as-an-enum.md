@@ -1,6 +1,6 @@
 # ADR-0142: An `int` question's range is sent to the provider as an enum, of at most 100 values
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
