@@ -622,6 +622,44 @@ fn core_s_01_3_anything_outside_the_interface_is_refused_alike() {
     }
 }
 
+/// #490 (ADR-0143): a guest written as WebAssembly text is not a module on either backend. The
+/// monitor and the audit build `wasmi` without its `wat` feature, as the kernel image does, so the
+/// in-process backend and the audit's replay refuse it `InvalidModule` exactly as KVM does, and no
+/// text parser runs on a guest's bytes.
+#[test]
+fn issue_490_a_text_guest_is_refused_alike_on_both_backends() {
+    let kvm = kvm_backend("issue_490");
+    let text = with_run("(call $ret (i32.const 0) (i32.const 1))");
+    // It is a guest the interface allows, once compiled to binary.
+    let binary = wat::parse_str(&text).unwrap();
+    assert!(execute_v4(&Backend::Process, &binary, vec![], Mode::Record { seed: 0 }).is_ok());
+    let text = text.into_bytes();
+    assert_eq!(
+        hyalos_audit::in_process(
+            &text,
+            hyalos_audit::Host::new(
+                ReplaySource {
+                    answers: vec![],
+                    effects: vec![]
+                },
+                vec![]
+            ),
+            hyalos_profile::CURRENT,
+        )
+        .err(),
+        Some(Reason::InvalidModule)
+    );
+    for backend in [Some(&Backend::Process), kvm.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        assert_eq!(
+            execute_v4(backend, &text, vec![], Mode::Record { seed: 0 }).err(),
+            Some(Reason::InvalidModule)
+        );
+    }
+}
+
 #[test]
 fn core_1_1_abi_md_names_the_interface_and_states_every_call_limit_and_reason() {
     let doc = abi_md();

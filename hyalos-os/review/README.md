@@ -256,14 +256,12 @@ only with a new verifier release, which is the operator's decision (ADR-0131).
 
 **Open issues.** Known, tracked, and not fixed by this package:
 
-- #490: the in-process backend and the audit's replay take `wasmi`'s default `wat` feature, so they
-  accept a WebAssembly text guest that the kernel image refuses.
-- #484: CI never runs the audit's no-stand-in test without `test-trust`.
 - #487: the trusted core's line counter, in `crates/xtask`, has no guard against code after
   `#[cfg(test)]`. hyalOS's own counter has one.
-- #412: the scope this package carries; it stays open until the review it asks for exists.
-- `ledger::fixture_tests::local_4_2_generate` sometimes fails on a timing-dependent message (`answer
-  6` or `answer 7`). It has no issue; a rerun passes.
+- #491: the independent review this package is for. Its scope, which #412 asked for, is
+  `scope.toml`.
+- #502: `ledger::fixture_tests::local_4_2_generate` sometimes fails on a timing-dependent message
+  (`answer 6` or `answer 7`); a rerun passes.
 
 ## Commit under review
 

@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 hyalos-audit = { path = "../audit" }
 hyalos-profile = { path = "../profile" }
-wasmi = "=2.0.3"
+# wasmi's default features without `wat`, as the kernel image builds it with no text parser: a
+# guest is a binary module or it is refused (ADR-0143, #490).
+wasmi = { version = "=2.0.3", default-features = false, features = ["stable", "std", "validate", "memory64", "auto-dispatch"] }
 wat = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
