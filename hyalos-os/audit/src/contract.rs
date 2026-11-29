@@ -21,6 +21,8 @@ pub const DEFAULT_INSTRUCTION: &str = "Answer the question with one value of the
 const MAX_SCHEMAS: usize = 16;
 const MAX_ID: i64 = 255;
 const MAX_CHOICES: usize = 16;
+/// The most values an `int` type may hold, as the attest tool's `MAX_INT_VALUES` (ADR-0142).
+const MAX_INT_VALUES: i64 = 100;
 const MAX_CODE: u32 = 2;
 /// Data records: the framing's 4,096 records, less the contract, two code records and one over.
 const MAX_ACCEPTED_RECORDS: u32 = 4_092;
@@ -277,7 +279,8 @@ impl Cursor<'_> {
             let lo = i32::try_from(self.integer()?).ok()?;
             self.expect(b",\"max\":")?;
             let hi = i32::try_from(self.integer()?).ok()?;
-            if lo > hi {
+            // Its request lists every value, so a type holds at most 100 (ADR-0142).
+            if lo > hi || i64::from(hi) - i64::from(lo) >= MAX_INT_VALUES {
                 return None;
             }
             AnswerType::Int { lo, hi }

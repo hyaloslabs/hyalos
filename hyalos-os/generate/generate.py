@@ -17,6 +17,8 @@ QUESTION_CEILING = 200
 MAX_SCHEMAS = 16
 MAX_ID = 255
 MAX_CHOICES = 16
+# The most values an int type may hold, since its request lists every one (ADR-0142).
+MAX_INT_VALUES = 100
 MAX_CODE = 2
 MAX_ACCEPTED_RECORDS = 4092
 MAX_DATA_BYTES = 16777216
@@ -112,6 +114,8 @@ class _Cursor:
             self.expect(b',"max":')
             hi = self.integer()
             if not INT32_MIN <= lo <= INT32_MAX or not INT32_MIN <= hi <= INT32_MAX or lo > hi:
+                raise Refused()
+            if hi - lo >= MAX_INT_VALUES:
                 raise Refused()
             answer = ("int", lo, hi)
         elif self.eat(b'"choice","choices":['):

@@ -2,6 +2,22 @@
 
 The changes a customer running a notary must act on, newest first.
 
+## Unreleased: an `int` question's range is sent as an enum (ADR-0142)
+
+The provider refuses an integer schema with `minimum` and `maximum`, so an `int` question's range
+is now sent as the enum of every value in it. A contract's `int` type may hold at most 100 values,
+and a contract with a wider one is refused. The request template changes, so the release string
+changes with it.
+
+What to do:
+
+1. Upgrade the notary on its host with the operator's tools, as for any template change: until you
+   do, the notary and the new attest tool refuse each other at the session's first line, before any
+   ticket is spent.
+2. Run `canary check` again after upgrading, so the canary sends the new template.
+3. A contract whose `int` type holds more than 100 values must be split into more questions, or use
+   a `choice`.
+
 ## Unreleased: closed-type questions (the task contract, Slice 6)
 
 A version 5 run asks each question as the closed-type request for its schema: a `bool`, an `int`

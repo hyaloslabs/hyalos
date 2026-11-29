@@ -837,12 +837,14 @@ fn capsules_8_3_the_triage_contract_matches_adr_0139() {
 }
 
 /// The `bad/` corpus files whose fault is in a schema's type: its shape, bounds or prompt.
-const TYPE_SHAPE_BAD: [&str; 9] = [
+const TYPE_SHAPE_BAD: [&str; 11] = [
     "choice-0",
     "choice-17",
     "choice-name-33",
     "int-lo-6",
+    "int-max-101",
     "int-max-2147483648",
+    "int-min-below",
     "int-min-past",
     "prompt-513",
     "prompt-char",
