@@ -52,6 +52,7 @@ same authorisation, is not (ADR-035 of the pack).
 
 | failed run | path | public log link | comment |
 | --- | --- | --- | --- |
+| 1, 2026-11-29 (#536): 3 of 5 tickets spent, on the timing call, the `bool` probe and the `int` probe, which was refused `provider` because the provider refuses an integer schema with `minimum` and `maximum` (fixed by ADR-0142, PR #540) | one process | none: it stopped before `live` | none |
 
 ### Probes
 
