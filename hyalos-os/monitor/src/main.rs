@@ -610,38 +610,12 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
     Ok(ok)
 }
 
-/// One declared run: its intent link, its execution, and a result link that says how it ended.
-/// A record is written only for a run that was not refused.
+/// One declared run at `version`: its intent link, its execution, and a result link that says how
+/// it ended, each of that version, as `execute_as` sits beside `execute`. A record is written only
+/// for a run that was not refused. Before `hyalos.abi/2` is pinned only a `test-trust` build runs
+/// version 5 (ADR-0138).
 // Each argument is one part of the declaration its callers already hold apart; gathering them in
 // a type would only move the list.
-#[allow(clippy::too_many_arguments)]
-fn declared_run(
-    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
-    backend: &Backend,
-    guest: &[u8],
-    inputs: Vec<Vec<u8>>,
-    mode: Mode,
-    salt: &str,
-    record: &str,
-    operator: &str,
-    signed_time: &dyn Fn(usize) -> Option<u64>,
-) -> Result<(Result<Transcript, Reason>, usize), String> {
-    declared_run_as(
-        CURRENT_VERSION,
-        append,
-        backend,
-        guest,
-        inputs,
-        mode,
-        salt,
-        record,
-        operator,
-        signed_time,
-    )
-}
-
-/// `declared_run` at `version`, its links and record of that version, as `execute_as` sits beside
-/// `execute`. Before `hyalos.abi/2` is pinned only test code runs version 5 (ADR-0138).
 #[allow(clippy::too_many_arguments)]
 fn declared_run_as(
     version: u32,
@@ -750,6 +724,10 @@ fn notary_key(file: &str) -> Result<String, String> {
     )
 }
 
+/// The `live` command's usage, its refusal of any other form, `--version 5` in a default build
+/// included.
+const LIVE_USAGE: &str = "usage: live <guest> <inputs> <record> <owner/repo> <issue> [--version 5]; --version 5 needs a test-trust build";
+
 /// Why a release build refuses the `attacks` command.
 #[cfg(not(feature = "test-switches"))]
 const ATTACKS_NEED_TEST_SWITCHES: &str =
@@ -809,6 +787,18 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "live" => {
+            // `--version 5`, after the issue, runs the version 5 path, in a test-trust build only
+            // until `hyalos.abi/2` is pinned; any other build, or any other version, is refused
+            // here, before an input is read, a notary reached or a link written (ADR-0138).
+            let version = match &args[2..] {
+                [_, _, _, _, _] => CURRENT_VERSION,
+                [_, _, _, _, _, option, five]
+                    if option == "--version" && five == "5" && hyalos_audit::STAND_IN_BUILD =>
+                {
+                    5
+                }
+                _ => return Err(LIVE_USAGE.into()),
+            };
             let backend = load_backend()?;
             // A real repository is reached only from a guest inside the machine. On the process
             // backend the guest would run beside the chain and the tools, so nothing is written.
@@ -819,7 +809,22 @@ fn main_inner() -> Result<bool, String> {
                 );
             }
             let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
-            let inputs = read_v4_inputs(arg(3)?)?;
+            let inputs = if version == 5 {
+                inputs::read_inputs(arg(3)?)?
+            } else {
+                read_v4_inputs(arg(3)?)?
+            };
+            // A version 5 run's questions name its contract's types, input record 0.
+            let contract = if version == 5 {
+                Some(
+                    inputs
+                        .first()
+                        .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
+                        .ok_or("the contract does not parse")?,
+                )
+            } else {
+                None
+            };
             let issue = arg(6)?.parse().map_err(|_| "bad issue number")?;
             // A second run on one path would overwrite the first run's evidence.
             if !live::record_is_fresh(arg(4)?) {
@@ -837,9 +842,9 @@ fn main_inner() -> Result<bool, String> {
                 // Every model call goes through the customer's notary, and its presentation is
                 // kept beside the record. With no notary configured, the run is refused.
                 Mode::Live(
-                    // The live command runs version 4 until Slice 11 gives it a version 5 path,
-                    // so its questions name no type and the tool sends today's template.
-                    live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?), None)
+                    // Version 4's questions name no type, so the tool sends today's template;
+                    // version 5's name their contract's.
+                    live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?), contract)
                         .ok_or("bad repository name")?,
                 )
             };
@@ -861,7 +866,8 @@ fn main_inner() -> Result<bool, String> {
             let operator = ledger
                 .fingerprint()
                 .ok_or("cannot read the operator's public key")?;
-            let (outcome, seq) = declared_run(
+            let (outcome, seq) = declared_run_as(
+                version,
                 &mut |link| ledger.append(link),
                 &backend,
                 &guest,

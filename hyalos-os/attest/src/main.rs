@@ -641,14 +641,97 @@ async fn run() -> Result<ExitCode> {
                 )?
             );
         }
+        Some("check") => return Ok(check(&args[2..])),
         Some("link-key") => {
             // The operator's own transport key: made once, owner-only. Prints only its public half.
             let file = args.get(2).context("usage: link-key <file>")?;
             println!("{}", Identity::make_or_load(Path::new(file))?.public);
         }
-        _ => bail!("usage: ask | verify | link-key"),
+        _ => bail!("usage: ask | verify | check | link-key"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The record versions `check` knows the template of.
+const CHECK_VERSIONS: std::ops::RangeInclusive<u32> = 1..=5;
+
+/// The one line `check` prints for each refusal, and its exit code. `check` prints a refusal only
+/// through this, so the line names no byte of the presentation.
+fn refusal_line(refusal: attest_check::Refusal) -> (&'static str, u8) {
+    match refusal {
+        attest_check::Refusal::Invalid => ("refused: root", 1),
+        attest_check::Refusal::UntrustedNotary => ("refused: notary", 1),
+        attest_check::Refusal::Template => ("refused: template", 1),
+    }
+}
+
+/// `check <presentation> --notary-public <key file> --version <n>`: one presentation, judged
+/// against the real provider roots only and against version `n`'s request template (ADR-024 and
+/// ADR-030 of `docs/plans/hyalos-kernel-capsules`). It reads no `HYALOS_TRUST_*` setting in any
+/// build, so a stand-in's trust never reaches it. A refusal is one fixed line on standard error.
+fn check(args: &[String]) -> ExitCode {
+    let refuse = |line: &str, code: u8| {
+        eprintln!("{line}");
+        ExitCode::from(code)
+    };
+    let (mut presentation, mut key, mut version) = (None, None, None);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--notary-public" => key = rest.next(),
+            "--version" => version = rest.next(),
+            _ if presentation.is_none() => presentation = Some(arg),
+            _ => {
+                return refuse(
+                    "refused: usage: check <presentation> --notary-public <key file> --version <n>",
+                    2,
+                );
+            }
+        }
+    }
+    let (Some(presentation), Some(key)) = (presentation, key) else {
+        return refuse(
+            "refused: usage: check <presentation> --notary-public <key file> --version <n>",
+            2,
+        );
+    };
+    let Ok(key) = fs::read_to_string(key) else {
+        return refuse("refused: cannot read", 2);
+    };
+    // The notary's signing public key: a compressed point, 33 bytes, as `notary public` prints it.
+    let key = match key.strip_suffix('\n').unwrap_or(&key) {
+        k if k.len() == 66
+            && (k.starts_with("02") || k.starts_with("03"))
+            && k.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            k.to_string()
+        }
+        _ => {
+            return refuse(
+                "refused: the notary key file is not one line of 66 hex characters",
+                2,
+            );
+        }
+    };
+    let Some(version) = version
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| CHECK_VERSIONS.contains(v))
+    else {
+        return refuse("refused: version", 1);
+    };
+    let Ok(bytes) = fs::read(presentation) else {
+        return refuse("refused: cannot read", 2);
+    };
+    match attest_check::check(&bytes, &key, &attest_check::Trust::real(), version) {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            let (line, code) = refusal_line(refusal);
+            refuse(line, code)
+        }
+    }
 }
 
 #[tokio::main]
@@ -666,6 +749,18 @@ pub(crate) async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use attest::CREDENTIAL_LENGTHS;
+
+    /// 10.6: `check` turns each refusal into its fixed line and exit 1, the template's included.
+    #[test]
+    fn capsules_10_6_template_refusal_prints_refused_template() {
+        use attest_check::Refusal;
+        assert_eq!(refusal_line(Refusal::Template), ("refused: template", 1));
+        assert_eq!(refusal_line(Refusal::Invalid), ("refused: root", 1));
+        assert_eq!(
+            refusal_line(Refusal::UntrustedNotary),
+            ("refused: notary", 1)
+        );
+    }
     use std::{
         io::BufRead,
         os::unix::fs::DirBuilderExt,

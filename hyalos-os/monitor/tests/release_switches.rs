@@ -610,3 +610,68 @@ fn capsules_s_02_7_e1_a_default_build_finds_a_version_5_record_inconclusive() {
         }
     }
 }
+
+/// 10.3 (Slice 10 of `docs/plans/hyalos-kernel-capsules`): `live … --version 5`. A default build
+/// refuses it with its usage before it reads anything, so a guest and inputs that do not exist are
+/// never opened, and no ledger or ledger key is made. A test-trust build accepts it and goes on to
+/// the next check, here the process backend's refusal of a real repository, before any notary is
+/// reached. Each column runs with `HOME` and the working directory fresh scratch directories, and
+/// checks only that the ledger paths are absent, reading nothing.
+#[test]
+fn capsules_10_3_live_version_5_is_refused_by_a_default_build_before_anything_runs() {
+    let home = Scratch::new("10-3-home");
+    let work = Scratch::new("10-3-work");
+    let output = program()
+        .current_dir(&work.0)
+        .env("HOME", &home.0)
+        .env("PATH", env::var("PATH").unwrap_or_default())
+        .args([
+            "live",
+            "no-such-guest.wasm",
+            "no-such-inputs",
+            "live.record",
+        ])
+        .args(["test.invalid/none", "1", "--version", "5"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(output.stdout.is_empty(), "nothing was printed: {said}");
+    let usage = "--version 5 needs a test-trust build";
+    if TRUST {
+        assert!(
+            !said.contains(usage),
+            "a test-trust build accepts it: {said}"
+        );
+        assert!(said.contains("needs the KVM kernel"), "{said}");
+    } else {
+        assert_eq!(
+            said.trim_end(),
+            "refused: usage: live <guest> <inputs> <record> <owner/repo> <issue> [--version 5]; --version 5 needs a test-trust build"
+        );
+    }
+    assert!(!work.0.join("ledger").exists(), "no ledger was opened");
+    assert!(
+        !work.0.join("live.record").exists(),
+        "no record was written"
+    );
+    assert!(
+        !home.0.join(".config/hyalos-spike/ledger-key.pem").exists(),
+        "no ledger key was made"
+    );
+    // Any other version is refused in every build.
+    let other = program()
+        .current_dir(&work.0)
+        .env("HOME", &home.0)
+        .args([
+            "live",
+            "no-such-guest.wasm",
+            "no-such-inputs",
+            "live.record",
+        ])
+        .args(["test.invalid/none", "1", "--version", "4"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&other.stderr).contains(usage));
+    assert!(!work.0.join("ledger").exists());
+}

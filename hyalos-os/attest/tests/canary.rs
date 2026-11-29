@@ -559,34 +559,59 @@ fn canary_s_04_1_e2_the_format_states_the_latch_and_the_limit() {
     }
 }
 
-/// The operator's script in a temporary directory, with every program it calls a stub on `PATH`
-/// or at its `$PWD` path. Nothing real is contacted. `None` when this host cannot run it. The
-/// third value is what the stub monitor's `live` saw as `HYALOS_KERNEL`, one line per run, and
-/// is empty when `live` never ran. `kernel_builds` chooses whether the stub `cargo` leaves a
-/// kernel image behind.
-fn probe(
-    label: &str,
-    canary_exit: u8,
-    kernel_builds: bool,
-) -> Option<(Output, String, String, bool)> {
-    if !std::path::Path::new("/usr/bin/time").exists() {
+/// What one stub run of the operator's script left: its output, every `ssh` call it made, what the
+/// stub monitor's `live` saw as `HYALOS_KERNEL` (one line per run, empty when `live` never ran),
+/// and whether it made its output directory.
+struct ProbeRun {
+    output: Output,
+    calls: String,
+    ran: String,
+    made: bool,
+}
+
+/// The operator's script, `two_machines.sh` as Slice 10 of `docs/plans/hyalos-kernel-capsules`
+/// left it, against a stand-in repository, with every program it calls a stub on `PATH` or in that
+/// repository. Nothing real is contacted and no credential is read: the measurement `HOME` holds a
+/// made-up file where the provider credential goes. `None` when this host cannot run it: the
+/// script refuses without a usable `/dev/kvm` before it reaches the run (CI's `HYALOS_REQUIRE_KVM`
+/// makes that a failure). `kernel_built` chooses whether the stand-in repository holds a kernel
+/// image.
+fn probe(label: &str, canary_exit: u8, kernel_built: bool) -> Option<ProbeRun> {
+    if !Path::new("/usr/bin/time").exists() {
         eprintln!("skipped: this host has no /usr/bin/time");
         return None;
     }
+    let kvm = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok();
+    if !kvm {
+        assert!(
+            std::env::var_os("HYALOS_REQUIRE_KVM").is_none(),
+            "HYALOS_REQUIRE_KVM is set and /dev/kvm cannot be opened"
+        );
+        eprintln!("skipped: /dev/kvm is not usable on this host");
+        return None;
+    }
     let scratch = Scratch::new(label);
-    let (work, stubs, home) = (
-        scratch.0.join("work"),
+    let (root, stubs, bins, home, state) = (
+        scratch.0.join("repo"),
         scratch.0.join("stubs"),
+        scratch.0.join("bins"),
         scratch.0.join("home"),
+        scratch.0.join("state"),
     );
-    for dir in [
-        work.join("target/release"),
-        work.join("kernel-image"),
-        stubs.clone(),
-        home.clone(),
-    ] {
+    let triage = root.join("hyalos-os/tasks/triage");
+    let config = home.join(".config/hyalos-spike");
+    for dir in [&triage, &stubs, &bins, &config, &state] {
         fs::create_dir_all(dir).unwrap();
     }
+    fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../tasks/triage/contract"),
+        triage.join("contract"),
+    )
+    .unwrap();
     let (log, live) = (scratch.0.join("ssh.log"), scratch.0.join("live.log"));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -594,97 +619,160 @@ fn probe(
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     };
+    write(stubs.join("git"), format!("echo '{}'", root.display()));
+    write(stubs.join("gh"), "exit 0".to_string());
+    write(stubs.join("openssl"), "exit 0".to_string());
     write(
         stubs.join("ssh"),
         format!(
-            "echo \"$*\" >> '{}'\ncase \"$*\" in\n-G*) printf 'hostname 127.0.0.1\\nport {port}\\n' ;;\n*'canary status'*) exit {canary_exit} ;;\n*'-L '*) printf 'signing aa\\ntransport bb\\nlistening 127.0.0.1:7047\\n'; exec 2>/dev/null; exec sleep 3 ;;\n*authorize*) echo an-authorisation ;;\nesac",
-            log.display()
+            "echo \"$*\" >> '{log}'\ncase \"$*\" in\n\
+             -G*) printf 'hostname 127.0.0.1\\nport {port}\\n' ;;\n\
+             *'-L '*) printf 'signing aa\\ntransport bb\\nlistening 127.0.0.1:7047\\n'; exec 2>/dev/null; exec sleep 3 ;;\n\
+             *tickets*) echo 'an-authorisation task a-task round 1 budget 5 prior 0 spent 0 of 5' ;;\n\
+             *report*) echo 'a report' ;;\n\
+             *live-wall*) cat > /dev/null ;;\n\
+             *'canary status'*) exit {canary_exit} ;;\n\
+             *sha256sum*) printf '%064d  .hyalos-notary/notary\\n%064d  .hyalos-notary/canary\\n' 0 0 ;;\n\
+             *commit*) printf '%040d\\n' 0 ;;\n\
+             *authorisation*) echo an-authorisation ;;\n\
+             esac",
+            log = log.display()
         ),
     );
-    write(stubs.join("scp"), "exit 0".to_string());
-    write(work.join("target/release/attest"), "case \"$1\" in\nlink-key) echo an-operator-key ;;\nask) cat > /dev/null; echo '{}' ;;\nesac".to_string());
-    write(work.join("target/release/notary"), "exit 0".to_string());
-    write(work.join("target/release/canary"), "exit 0".to_string());
+    // The script's own builds: the stub cargo puts the stub program `-p` names in `--target-dir`.
     write(
-        work.join("target/release/task-kernel"),
+        stubs.join("cargo"),
         format!(
-            "case \"$1\" in\ntask) echo a-task ;;\nlive) echo \"$HYALOS_KERNEL\" >> '{}' ;;\nesac",
+            "while [ $# -gt 0 ]; do case \"$1\" in -p) p=$2; shift ;; --target-dir) d=$2; shift ;; esac; shift; done\n\
+             mkdir -p \"$d/release\" && cp '{}'/\"$p\" \"$d/release/$p\"",
+            bins.display()
+        ),
+    );
+    write(
+        bins.join("attest"),
+        "case \"$1\" in\nlink-key) echo an-operator-key ;;\nask) cat > /dev/null; echo '{\"answer\":\"bug\"}' ;;\ncheck) echo checked ;;\nesac".to_string(),
+    );
+    write(
+        bins.join("task-kernel"),
+        format!(
+            "case \"$1\" in\ntask) echo a-task ;;\nlive) echo \"$HYALOS_KERNEL\" >> '{}'\n\
+             \"$HYALOS_ATTEST\" ask < /dev/null > /dev/null\n\
+             mkdir -p \"$4.attest\" && touch \"$4.attest/0.presentation\"\n\
+             echo 'committed: link 0 in the public log, Bitcoin timestamp requested: true'\n\
+             echo 'sent: https://github.com/owner/repo/issues/1#issuecomment-1' ;;\nesac",
             live.display()
         ),
     );
-    // The script builds the kernel image in `kernel-image`, where the real one lands.
-    let built = if kernel_builds {
-        "mkdir -p target/x86_64-unknown-none/release && echo a-kernel > target/x86_64-unknown-none/release/hyalos-kernel"
-    } else {
-        "exit 101"
-    };
-    write(stubs.join("cargo"), built.to_string());
+    write(
+        triage.join("measure-accepts.sh"),
+        "echo framed > \"$4\"".to_string(),
+    );
+    if kernel_built {
+        let image = root.join("hyalos-os/kernel-image/target/x86_64-unknown-none/release");
+        fs::create_dir_all(&image).unwrap();
+        fs::write(image.join("hyalos-kernel"), "a-kernel").unwrap();
+    }
+    fs::write(config.join("anthropic.key"), "made-up").unwrap();
+    fs::write(config.join("operator-transport.key"), "made-up").unwrap();
+    let key = scratch.0.join("notary.pub");
+    fs::write(&key, format!("02{}\n", "0".repeat(64))).unwrap();
     let path = format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap());
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/probes/two_machines.sh");
-    let output = Command::new("bash")
+    let mut command = Command::new("bash");
+    command
         .arg(script)
         .args(["a-host", "owner/repo", "1"])
-        .current_dir(&work)
+        .arg(&key)
+        .current_dir(root.join("hyalos-os"))
         .env("PATH", path)
         .env("HOME", &home)
-        .env_remove("HYALOS_KERNEL")
-        .output()
-        .unwrap();
+        .env("XDG_STATE_HOME", &state)
+        .env_remove("HYALOS_KERNEL");
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("HYALOS_TEST_") || text.starts_with("HYALOS_TRUST_") {
+            command.env_remove(&name);
+        }
+    }
+    let output = command.output().unwrap();
     drop(listener);
-    Some((
+    Some(ProbeRun {
         output,
-        fs::read_to_string(&log).unwrap_or_default(),
-        fs::read_to_string(&live).unwrap_or_default(),
-        work.join("evidence/out/two-machines").exists(),
-    ))
+        calls: fs::read_to_string(&log).unwrap_or_default(),
+        ran: fs::read_to_string(&live).unwrap_or_default(),
+        made: state.join("hyalos-measure").exists(),
+    })
 }
 
 #[test]
 fn canary_s_04_2_e1_with_a_fresh_pass_the_probe_reaches_the_run() {
-    let Some((output, calls, ran, _)) = probe("canary-4-2-e1", 0, true) else {
+    let Some(run) = probe("canary-4-2-e1", 0, true) else {
         return;
     };
-    assert!(output.status.success(), "{}", complained(&output));
-    assert!(!ran.is_empty(), "the run was not reached");
+    assert!(
+        run.output.status.success(),
+        "{}{}",
+        said(&run.output),
+        complained(&run.output)
+    );
+    assert!(!run.ran.is_empty(), "the run was not reached");
     let (gate, notary) = (
-        calls.find("canary status").unwrap(),
-        calls.find("--listen").unwrap(),
+        run.calls.find("canary status").unwrap(),
+        run.calls.find("--listen").unwrap(),
     );
     assert!(
         gate < notary,
-        "the gate comes before the notary starts: {calls}"
+        "the gate comes before the notary starts: {}",
+        run.calls
     );
+    for call in run.calls.lines().filter(|call| !call.starts_with("-G ")) {
+        assert!(
+            call.starts_with("-o StrictHostKeyChecking=yes "),
+            "an ssh call that does not pin the host key: {call}"
+        );
+    }
 }
 
 #[test]
 fn canary_s_04_2_e2_without_a_pass_the_probe_stops_before_anything_public() {
-    let Some((output, calls, ran, made)) = probe("canary-4-2-e2", 1, true) else {
+    let Some(run) = probe("canary-4-2-e2", 1, true) else {
         return;
     };
-    assert_eq!(output.status.code(), Some(2), "{}", complained(&output));
-    assert!(said(&output).contains("no fresh customer canary pass"));
-    assert!(ran.is_empty(), "the run went ahead");
-    assert!(
-        !calls.contains("--listen") && !calls.contains("authorize"),
-        "{calls}"
+    assert_eq!(
+        run.output.status.code(),
+        Some(2),
+        "{}",
+        complained(&run.output)
     );
+    assert!(said(&run.output).contains("refused: no fresh canary pass"));
+    assert!(run.ran.is_empty(), "the run went ahead");
     assert!(
-        !made,
-        "a stopped run left its output directory, which would block the retry"
+        !run.calls.contains("--listen") && !run.calls.contains("authorize"),
+        "{}",
+        run.calls
     );
+    assert!(!run.made, "a stopped run left its output directory");
 }
 
-/// S-04.5 of `docs/plans/hyalos-kernel-core`: the script's `live` run is on the KVM kernel it
-/// built, so the monitor's guard never refuses it after an authorised attempt is spent.
+/// S-04.5 of `docs/plans/hyalos-kernel-core`: the script's `live` run is on the KVM kernel image
+/// of the repository it runs from, by absolute path, so the monitor's guard never refuses it after
+/// an authorised attempt is spent. Since Slice 10 of `docs/plans/hyalos-kernel-capsules` the
+/// operator builds the image beforehand and the script checks it.
 #[test]
 fn core_s_04_5_the_probe_script_runs_live_on_the_kernel_it_built() {
-    let Some((output, _, ran, _)) = probe("core-4-5-kernel", 0, true) else {
+    let Some(run) = probe("core-4-5-kernel", 0, true) else {
         return;
     };
-    assert!(output.status.success(), "{}", complained(&output));
-    let kernel = ran.trim();
     assert!(
-        kernel.ends_with("/kernel-image/target/x86_64-unknown-none/release/hyalos-kernel"),
+        run.output.status.success(),
+        "{}{}",
+        said(&run.output),
+        complained(&run.output)
+    );
+    let kernel = run.ran.trim();
+    assert!(
+        kernel
+            .ends_with("/hyalos-os/kernel-image/target/x86_64-unknown-none/release/hyalos-kernel"),
         "live ran without the built kernel"
     );
     assert!(
@@ -697,12 +785,21 @@ fn core_s_04_5_the_probe_script_runs_live_on_the_kernel_it_built() {
 /// attempt is spent or anything is published.
 #[test]
 fn core_s_04_5_the_probe_script_stops_before_anything_without_a_kernel() {
-    let Some((output, calls, ran, made)) = probe("core-4-5-no-kernel", 0, false) else {
+    let Some(run) = probe("core-4-5-no-kernel", 0, false) else {
         return;
     };
-    assert_eq!(output.status.code(), Some(2), "{}", complained(&output));
-    assert!(said(&output).contains("the kernel image did not build"));
-    assert!(calls.is_empty(), "the other machine was contacted: {calls}");
-    assert!(ran.is_empty(), "the run went ahead");
-    assert!(!made, "a stopped run left its output directory");
+    assert_eq!(
+        run.output.status.code(),
+        Some(2),
+        "{}",
+        complained(&run.output)
+    );
+    assert!(said(&run.output).contains("refused: no kernel image"));
+    assert!(
+        !run.calls.contains("--listen"),
+        "the notary started: {}",
+        run.calls
+    );
+    assert!(run.ran.is_empty(), "the run went ahead");
+    assert!(!run.made, "a stopped run left its output directory");
 }

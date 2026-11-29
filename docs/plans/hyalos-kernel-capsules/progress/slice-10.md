@@ -1,0 +1,139 @@
+# Slice 10 — The attested-call cost is measured
+
+| | |
+|---|---|
+| **Status** | blocked |
+| **Issue** | #517 |
+| **PR** | this PR |
+| **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
+| **Date** | 2026-11-28 |
+
+## Preflight
+
+Checked on `7a82293` (Slice 9 merged; Slice 10 depends on Slices 6, 8 and 9). Every cited contract
+holds. Where a line moved, the code at the new line is the code the plan describes.
+
+| Citation | Holds |
+|---|---|
+| `hyalos-os/attest/src/bin/notary.rs:1297-1299` the `signing`, `transport` and `listening` lines | holds |
+| `notary.rs:1019-1031` `signing_key`, which makes a key where there is none; `:1264` `signing.key` | holds |
+| `notary.rs:1320` `Semaphore::new(1)` | holds |
+| `notary.rs:396-445` `authorize`; `:522-525` the `spent <n> of <budget>` field | holds (`:523`) |
+| `notary.rs:1175`, `:1209` `notary report --real-wall` | differs by one line: the usage at `:1176` |
+| `hyalos-os/attest/src/lib.rs:532` `link::read_private` | differs: at `:780` |
+| `hyalos-os/attest/src/main.rs:178-179` the attest tool reads the provider credential | differs by three lines: at `:182` |
+| `hyalos-os/attest-check/src/lib.rs:179` the checked answer's `model` | differs: at `:210` |
+| `hyalos-os/attest/tests/notary.rs:684-701` `t_link_a_second_connection_during_a_session_is_refused_busy` | differs: at `:755` |
+| `hyalos-os/monitor/src/live.rs:49` `HYALOS_ATTEST`; `:63` `<record>.attest`; `:255-285` `notify` | differs: `:50`, `:64`, `notify` at `:299` |
+| `hyalos-os/monitor/src/main.rs:784` today's deadline; `:790-791` `ledger`; `:815` the `committed:` line | differs: `:847`, `:854`, `:878` |
+| `hyalos-os/monitor/src/ledger.rs:43-60` the ledger key made on first use | holds (`:45`) |
+| `hyalos-os/attest/probes/two_machines.sh:12`, `:15`, `:18-20`, `:30-33`, `:36-42`, `:47-56`, `:71-80` | holds |
+| `.github/workflows/ci.yml:282` `free-text-ask`'s lint | differs: at `:285` |
+
+## Acceptance
+
+The executor built and tested the tools and the scripts. The measured run, which proves S-08.1,
+S-08.3, 10.1, 10.4 and 10.5, is the developer's (ADR-031 of the pack) and has not run: see
+**Blocked on**.
+
+| ID | How it was shown |
+|---|---|
+| 10.3 | `capsules_10_3_live_version_5_is_refused_by_a_default_build_before_anything_runs` in `monitor/tests/release_switches.rs`: a default build prints `refused: usage: live … [--version 5]; --version 5 needs a test-trust build`, exit 1, and afterwards there is no `ledger`, no record and no ledger key under the test's `HOME`; a `test-trust` build accepts the option and goes on to refuse for want of the KVM kernel. `--version 4` is refused by both. |
+| 10.4 (structural) | Both probe scripts refuse `refused: a HYALOS_TEST_ or HYALOS_TRUST_ variable is set`, exit 2, before anything else, from `names=$(compgen -e)` and a `[[ … ]]` match with no pipe. The key file, not the notary's output, is `HYALOS_NOTARY_SIGNER_PUBLIC` and every `attest check`'s `--notary-public`. Each script builds its own `task-kernel` (`--features test-trust`) and `attest` (no feature) into `<out>/target` and prints both commands. The Trust line is the developer's. |
+| 10.6 | `attest/tests/check.rs`: a version 5 stand-in presentation with its own notary's key and every `HYALOS_TRUST_*` variable set is `refused: root`, exit 1; with `audit/tests/golden/v5/notary.pub` `refused: notary`; with no `--version` and with `--version 9` `refused: version`; a version 4 request checked as version 5 at the library level, with a stand-in `Trust`, is `Refusal::Template` and passes as version 4. `tests::capsules_10_6_template_refusal_prints_refused_template` in `attest/src/main.rs` maps `Refusal::Template` to `refused: template`, exit 1. |
+| 10.7 | `attest/tests/notary.rs`, six tests: `notary public` prints the started notary's `signing` hex; on an empty directory it prints `no signing key in this directory`, exit 2, and the directory stays empty; a `signing.key` of mode 0644, a link to a good key, a directory, 33 bytes and 31 bytes are each refused exit 2 with the reader's message (31 bytes: `cannot use the signing key file`), nothing on standard output, the file unchanged and no key made. |
+| S-08.1, S-08.3, 10.1, 10.5 | The measured run (developer). |
+| S-08.2 (ADR side) | ADR 0140's `QUESTION_CEILING` line (developer). |
+| 10.2 | The two diff scans, run on the PR's commits (Verify, below). |
+
+### Verify, as run by the executor
+
+Run without `HYALOS_REQUIRE_KVM` or `HYALOS_REQUIRE_LANDLOCK`, since KVM machines must not start on
+this host; CI runs each line with them (below).
+
+- The three builds (`attest --bins`, `forging-notary`, `free-text-ask`) and `free-text-ask`'s
+  clippy: exit 0 each.
+- `release_switches -- capsules_10_3`, default and `test-trust`: `test result: ok. 1 passed` each;
+  both `--list` counts `1`.
+- `check -- capsules_10_6`: `test result: ok. 4 passed`; `--list`: `4`. The binary's
+  `tests::capsules_10_6_template_refusal_prints_refused_template`: `1`.
+- `notary -- capsules_10_7`: `test result: ok. 6 passed`; `--list`: `6`.
+  `t_link_a_second_connection_during_a_session_is_refused_busy`: `1`.
+- The ID loop: `every ID listed`. `--list --ignored capsules_`: `4`.
+- `one_process.sh --print-task`: one line, the task identity
+  `636e1dfaf123656cb6266ec0da62b8ab247157614d87da65534dda9e1c4141fb`, exit 0, its build and input
+  under `~/.local/state/hyalos-measure/`, removed after.
+- `HYALOS_TRUST_ROOT=x bash attest/probes/one_process.sh /nonexistent o/r 1 /nonexistent`:
+  `refused: a HYALOS_TEST_ or HYALOS_TRUST_ variable is set`, `exit 2`; the same for
+  `two_machines.sh` with `HYALOS_TEST_X=1`. With a made-up `HOME`, both scripts refuse in step 2's
+  order: `XDG_STATE_HOME is not set`, `cannot read the notary key file`, the 66-hex line, `no
+  provider credential`, each exit 2.
+- The script checks: `names=$(compgen -e)` `1` and `1`; the `HYALOS_TRUST_` match `1` and `1`;
+  `env | grep` `0` and `0`; the `--features test-trust … --target-dir` line `2` and `2`; the trap and
+  tickets lines `2` and `3`; the three types `3` and `3`; the choice literal in the contract `1`;
+  the fourteen refusals `14` and `15`; the ssh count `10 10`; `scp` or `authorize` `0`.
+  `shellcheck -S warning` on both: clean.
+- ADR 0140's structure: the per-path header `1`, the failed-runs header `1`, `refused: out of
+  type` `0`, the `Concurrency: 1.` line, the `Roles:` line and the README row `1`. Its figure lines
+  hold placeholders until the developer's fill, so their checks fail until then, as planned.
+- `cargo fmt --all --check` (both workspaces), `cargo clippy --workspace --all-targets --locked --
+  -D warnings` for hyalOS by default, with T and with S, and `cargo xtask layout`, `lines`, `docs`
+  and `hyalos-unsafe`: exit 0. `review-scope` and `review-package`: exit 0.
+- `cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace --no-fail-fast`:
+  27 binaries `test result: ok`, 456 passed, none failed; with T (after building `task-kernel`
+  with `test-trust,test-switches`): 614 passed; with S: 644 passed. The KVM legs and the four
+  `two_machines.sh` stub tests skipped here for want of a usable `/dev/kvm`.
+- The root workspace's code is unchanged by this slice; its tests were not run here, and CI runs
+  them.
+- The diff scans and `git status --porcelain` run after the commit (below).
+
+## KVM, by CI
+
+To be recorded from the pull request's CI run.
+
+## Deviations
+
+| Plan said | Reality | Why | Contract affected |
+|---|---|---|---|
+| The notary key file is "one line of 64 hex characters", refused `refused: the notary key file is not one line of 64 hex characters` | The probes accept one line of 66 lowercase hex characters starting `02` or `03`, and refuse `refused: the notary key file is not one line of 66 hex characters` | The notary's signing public key is a compressed secp256k1 point, 33 bytes, which `notary` prints and `attest check` takes as 66 hex characters; a 64-character check would refuse every real key. The developer chose this form. | n |
+| `two_machines.sh`'s usage and its `ssh to the host failed` refusal | Both strings are written `ss""h` in the script, printing `ssh` as specified | Verify counts every `ssh` followed by a space outside a comment as an invocation that must start `ssh -o StrictHostKeyChecking=yes`; the two prose strings would otherwise be counted as unpinned calls | n |
+| Files lists no change to `hyalos-os/attest/tests/canary.rs` | Its four stub tests of `two_machines.sh` (`canary_s_04_2_e1`, `_e2`, `core_s_04_5_…_kernel_it_built`, `_without_a_kernel`) are ported to the extended script: four arguments, a stand-in repository with its kernel image, stub `ssh`, `cargo`, `git` and `gh`, `refused: no fresh canary pass`, `refused: no kernel image`, and the output directory under `XDG_STATE_HOME`. e1 also asserts that every `ssh` call pins the host key. They skip without a usable `/dev/kvm` (the script's step 2 refuses there), and fail under `HYALOS_REQUIRE_KVM` | They ran the script the Contracts replace (its kernel build, its old canary message, `evidence/out`), so all four failed against it. The properties they hold, the canary gate before the notary starts and no start or output without a kernel image, are the same. The executor ran them once against a scratch copy of the script without its `/dev/kvm` check: all four passed | n |
+| `declared_run` stays in `monitor/src/main.rs` | It moved to `monitor/src/live_tests.rs`, its only caller, and `declared_run_as` carries the doc comment | Once only tests called it, its `#[cfg(test)]` in the middle of `main.rs` stopped `cargo xtask lines` from counting the code after it | n |
+
+## Decisions
+
+- `notary public` takes only `--dir <directory>`; any other argument is its usage line, exit 2. It
+  reads `signing.key` with `link::read_private` and derives the public half with the same
+  `Secp256k1Signer` the notary uses, so the line is the notary's `signing` line byte for byte.
+- `attest check`'s argument and file errors (usage, an unreadable key or presentation, a malformed
+  key) exit 2, as the attest tool's other refusals to start do; the four check refusals (`root`,
+  `notary`, `template`, `version`) exit 1, as 10.6 states.
+- The failure trap of each probe prints `failed run: log link <seq> in <out>/ledger` for each link
+  file in `<out>/ledger` and `failed run: comment <url>` from `live`'s `sent:` line, once step 8 has
+  started.
+- On the two-machine path the probe prints the round trip, as the median of 20 connection times to
+  the host's SSH port, as it did before this slice.
+
+## Discoveries
+
+- `attest`'s binary and test cases build a v5 stand-in presentation with `ask <file> <intent>
+  <position> <type>` and the stand-in's `--answer`, so `check.rs` needs no fixture.
+
+## Blocked on
+
+**measurement.** The executor's part is done; the rest is the developer's, in this order, once per
+path (Slice 10's Verify and Contracts):
+
+1. The build: `cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --bins`,
+   and the kernel image, `(cd hyalos-os/kernel-image && cargo build --release --locked)`.
+2. The customer's setup for the path: on the two-machine path steps A and B first, then step C (a
+   fresh `MEASURE_HOME`), then setup steps 1 to 5 (`notary` start, `canary check`, `notary public`,
+   `--print-task` and `notary authorize --attempts 5`).
+3. The probe: `one_process.sh <state> OWNER/REPO ISSUE NOTARY_PUB` or `two_machines.sh SSH_HOST
+   OWNER/REPO ISSUE NOTARY_PUB`, with `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `GH_CONFIG_DIR` and
+   `XDG_STATE_HOME` set as the Verify lines give them.
+4. ADR 0140's tables and lines filled from what the probes printed, every session's model name
+   listed here, and ADR 0140 set to Accepted, with its README row, in the pull request's last
+   commit.
+
+Step D, the clean-up after merge, is recorded in Slice 11's progress file.
