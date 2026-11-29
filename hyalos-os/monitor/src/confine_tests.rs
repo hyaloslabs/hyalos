@@ -127,6 +127,9 @@ fn core_s_04_3_both_confinements_hold_before_any_guest_instruction() {
     let runner_source = include_str!("runner.rs");
     let command = &runner_source[runner_source.find("pub(crate) fn command(").unwrap()..];
     let at = |text: &str| command.find(text).unwrap();
+    // #492 (ADR-0144): no core dump, refused when it cannot be given up, before anything else.
+    assert!(command.contains("if !no_core_dump() {\n        return BROKEN as u8;"));
+    assert!(at("no_core_dump()") < at("close_inherited()"));
     assert!(at("close_inherited()") < at("kvm_ioctls::Kvm::new()"));
     assert!(at("kvm_ioctls::Kvm::new()") < at("if !landlock("));
     assert!(at("if !landlock(") < at("read_frame(&mut channel.0, BOOT_LIMIT"));
@@ -177,6 +180,11 @@ fn core_s_04_3_the_ci_job_requires_landlock_and_runs_the_test_switches() {
         .unwrap();
     assert!(job.contains("HYALOS_REQUIRE_LANDLOCK: \"1\""));
     assert!(job.contains("task-kernel/test-switches"));
+    // #492: the core-dump test runs on a host whose `core_pattern` writes a file, with a core limit
+    // a runner would inherit, and cannot skip.
+    assert!(job.contains("sudo sysctl -w kernel.core_pattern=/tmp/hyalos-cores/core.%p"));
+    assert!(job.contains("ulimit -c unlimited && cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace"));
+    assert!(job.contains("HYALOS_REQUIRE_CORE_FILE: \"1\""));
 }
 
 #[cfg(feature = "test-switches")]
@@ -439,8 +447,8 @@ mod hostile {
         let guest = fs::read(root().join("guest/digest.wasm")).unwrap();
         let runner::Runner { child, mut stream } = runner::start(&[]).unwrap();
         let pid = child.id();
-        let seen: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
-        struct Peek(Arc<std::sync::Mutex<Option<String>>>, u32);
+        let seen: Arc<std::sync::Mutex<Option<(String, String)>>> = Arc::default();
+        struct Peek(Arc<std::sync::Mutex<Option<(String, String)>>>, u32);
         impl Source for Peek {
             fn infer(
                 &mut self,
@@ -452,7 +460,8 @@ mod hostile {
             ) -> Result<Asked, Reason> {
                 let mut seen = self.0.lock().unwrap();
                 if seen.is_none() {
-                    *seen = fs::read_to_string(format!("/proc/{}/status", self.1)).ok();
+                    let read = |file: &str| fs::read_to_string(format!("/proc/{}/{file}", self.1));
+                    *seen = read("status").ok().zip(read("limits").ok());
                 }
                 Ok(Asked {
                     label: stub_model(q, 0, answer),
@@ -476,7 +485,7 @@ mod hostile {
         );
         runner::Runner { child, stream }.end();
         assert!(outcome.is_ok());
-        let status = seen.lock().unwrap().take().unwrap();
+        let (status, limits) = seen.lock().unwrap().take().unwrap();
         let field = |name: &str| {
             status
                 .lines()
@@ -486,6 +495,61 @@ mod hostile {
         };
         assert_eq!(field("Seccomp:").as_deref(), Some("2"), "a seccomp filter");
         assert_eq!(field("NoNewPrivs:").as_deref(), Some("1"));
+        // #492 (ADR-0144): it can write no core, whatever limit it inherited (CI's is unlimited).
+        let core: Vec<&str> = limits
+            .lines()
+            .find_map(|l| l.strip_prefix("Max core file size"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(core, ["0", "0", "bytes"], "the runner's core limit");
+    }
+
+    /// #492 (ADR-0144): on a host whose `core_pattern` writes a file, where a crashing process with
+    /// this harness's core limit leaves one, a runner killed by its filter leaves none. `None` when
+    /// the host has no such pattern or this harness's limit is 0, which `HYALOS_REQUIRE_CORE_FILE`
+    /// turns into a failure.
+    fn core_file_gate(test: &str) -> Option<()> {
+        let pattern = fs::read_to_string("/proc/sys/kernel/core_pattern").unwrap_or_default();
+        let limits = fs::read_to_string("/proc/self/limits").unwrap_or_default();
+        let inherited = limits
+            .lines()
+            .find_map(|l| l.strip_prefix("Max core file size"))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap_or("0");
+        if pattern.trim().starts_with('/') && inherited != "0" {
+            return Some(());
+        }
+        assert!(
+            env::var_os("HYALOS_REQUIRE_CORE_FILE").is_none(),
+            "{test}: HYALOS_REQUIRE_CORE_FILE is set and this host writes no core file"
+        );
+        eprintln!("skipped: {test} needs a file core_pattern and a core limit above 0");
+        None
+    }
+
+    #[test]
+    fn issue_492_a_runner_killed_by_its_filter_leaves_no_core() {
+        let test = "issue_492";
+        if kvm_backend(test).is_none() || core_file_gate(test).is_none() {
+            return;
+        }
+        // The host writes a core for a process that may: a shell killed by `SIGSEGV`.
+        let control = Command::new("/bin/sh")
+            .args(["-c", "kill -s SEGV $$"])
+            .status()
+            .unwrap();
+        assert_eq!(control.signal(), Some(libc::SIGSEGV));
+        assert!(control.core_dumped(), "{test}: this host wrote no core");
+        let home = env::var_os("HOME").unwrap_or_else(|| "/".into());
+        let Some(ended) = run_on(test, &["--hostile", "open"], home.as_encoded_bytes()) else {
+            return;
+        };
+        assert_eq!(ended.status.signal(), Some(libc::SIGSYS));
+        assert!(
+            !ended.status.core_dumped(),
+            "{test}: the runner left a core"
+        );
     }
 
     /// The run of the committed digest guest, with the holder's runners failing `confinement`.

@@ -808,6 +808,21 @@ fn close_inherited() -> bool {
     unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) == 0 }
 }
 
+/// Sets the runner's core-file limit to 0, soft and hard, before anything of the run exists, so a
+/// runner its filter kills leaves no core holding the task's inputs (ADR-0144, #492). The kernel
+/// writes no core file for a file `core_pattern`, and a pipe helper that honours the limit it is
+/// handed (`%c`), as `systemd-coredump` does, stores none. The hard limit is 0 too, so nothing later
+/// in this process can raise it. `false` when the call fails, and the runner then refuses.
+fn no_core_dump() -> bool {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: a plain system call that reads a local `rlimit` and changes only this process's
+    // limit.
+    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) == 0 }
+}
+
 /// How `machine-runner` was asked to run.
 #[derive(Default)]
 pub(crate) struct Options {
@@ -1038,14 +1053,17 @@ fn seal(channel: RawFd, vcpu: RawFd, trace: bool, fail: bool) -> bool {
     seccompiler::apply_filter(&program).is_ok()
 }
 
-/// `task-kernel machine-runner [--check]`, the runner's whole life (ADR-0132). It closes
-/// what it inherited and opens KVM before any byte of the run arrives, gives up its file rights
+/// `task-kernel machine-runner [--check]`, the runner's whole life (ADR-0132). It gives up its
+/// core dump (ADR-0144), closes what it inherited and opens KVM before any byte of the run arrives, gives up its file rights
 /// with Landlock, then reads `Boot`, builds the machine, installs its seccomp filter, and only then
 /// runs it and sends how it ended. With `--check` it exits after both confinements hold: `0`, or
 /// `NO_KVM`, `NO_LANDLOCK` or `NO_SECCOMP`. `--trace`, in a build with the `test-switches` feature
 /// only, prints the machine's timings for the holder's trace switch. Any other failure exits `BROKEN`, and a run whose runner cannot confine itself
 /// ends in `KernelFault` before any guest instruction runs.
 pub(crate) fn command(options: &Options) -> u8 {
+    if !no_core_dump() {
+        return BROKEN as u8;
+    }
     if !close_inherited() {
         return BROKEN as u8;
     }

@@ -145,7 +145,7 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0129](0129-plan-packs-live-in-docs-plans.md) | Plan packs live in `docs/plans/`, and the tracker still holds status | Accepted |
 | [0130](0130-hyalos-os-is-its-own-workspace.md) | hyalOS is its own Cargo workspace | Accepted |
 | [0131](0131-a-verifier-release-is-confirmed-two-ways.md) | A verifier release is confirmed two ways, from a tag a human pushed | Accepted |
-| [0132](0132-the-hyalos-machine-runner-is-confined.md) | The hyalOS machine runner is confined | Accepted |
+| [0132](0132-the-hyalos-machine-runner-is-confined.md) | The hyalOS machine runner is confined | Accepted; its core-dump consequence superseded by [ADR-0144](0144-the-machine-runner-leaves-no-core-dump.md) |
 | [0133](0133-hyalos-has-a-line-budget-and-a-list-of-unsafe-files.md) | hyalOS has a line budget and a list of files that may use `unsafe` | Accepted |
 | [0134](0134-hyalos-profile-2-moves-to-wasmi-2-0-3.md) | `hyalos.profile/2` moves to `wasmi` 2.0.3, and profile 1's records still replay | Accepted |
 | [0135](0135-hyalos-review-scope-and-advisory-check.md) | hyalOS's review scope follows its lockfiles, and its upstreams' advisories fail a daily check | Accepted |
@@ -157,3 +157,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0141](0141-the-provider-credential-has-two-pinned-lengths.md) | The provider's credential has two pinned lengths, 106 and 108 | Accepted |
 | [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Accepted |
 | [0143](0143-a-guest-is-a-binary-module-on-every-backend.md) | A guest is a binary module on every backend, and no text parser runs on its bytes | Accepted |
+| [0144](0144-the-machine-runner-leaves-no-core-dump.md) | The machine runner gives up its core dump before any task byte arrives | Accepted |

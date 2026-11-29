@@ -1,6 +1,6 @@
 # ADR-0132: The hyalOS machine runner is confined
 
-**Status:** Accepted
+**Status:** Accepted. Its consequence that a runner killed by its filter may leave a core dump is superseded by [ADR-0144](0144-the-machine-runner-leaves-no-core-dump.md).
 
 ## Context
 

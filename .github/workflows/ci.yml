@@ -280,15 +280,22 @@ jobs:
           (cd hyalos-os/kernel-image && cargo clippy --release --locked -- -D warnings && cargo clippy --release --locked --features selftest -- -D warnings)
           (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown -- -D warnings)
           (cd hyalos-os/guest && cargo clippy --release --locked --target wasm32-unknown-unknown --features digest-v5 -- -D warnings)
+      # A runner killed by its filter must leave no core (ADR-0144, #492), so this host writes cores
+      # to a file and the tests run with a core limit a runner would inherit.
+      - name: Send core dumps to a file
+        run: |
+          sudo mkdir -p -m 1777 /tmp/hyalos-cores
+          sudo sysctl -w kernel.core_pattern=/tmp/hyalos-cores/core.%p
       # The test-only switches (the hostile machine runner and the injected confinement failures)
       # run here, and the runner's confinement must hold on this kernel (ADR-0132). The channel's
       # frame fuzzer, 100,000 frames from a fixed seed, is one of these tests
       # (`core_s_05_5_frame_fuzzer`, S-05.5).
       - name: Test the workspace
-        run: cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches
+        run: ulimit -c unlimited && cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches
         env:
           HYALOS_REQUIRE_KVM: "1"
           HYALOS_REQUIRE_LANDLOCK: "1"
+          HYALOS_REQUIRE_CORE_FILE: "1"
       # The default build, without the test switches: no test-only variable or raw kernel image
       # changes what it does (S-05.4 of docs/plans/hyalos-kernel-core).
       - name: Test the release build's switches
