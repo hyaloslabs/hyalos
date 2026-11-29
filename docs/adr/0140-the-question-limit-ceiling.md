@@ -1,6 +1,6 @@
 # ADR-0140: The question limit's ceiling and the call time it is measured from
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

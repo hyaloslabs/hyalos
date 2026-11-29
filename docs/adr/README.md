@@ -153,6 +153,6 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0137](0137-hyalos-spike-2-floats-and-a-kernel-image-that-names-its-profile.md) | `hyalos.spike/2` allows deterministic floats, and a spike kernel image names its own profile | Accepted |
 | [0138](0138-hyalos-abi-2-and-record-version-5.md) | hyalOS frames its inputs, and `hyalos.abi/2` and record version 5 carry a task's contract | Accepted |
 | [0139](0139-the-triage-contract-accepts.md) | The triage contract accepts 200 records of at most 720 bytes | Accepted |
-| [0140](0140-the-question-limit-ceiling.md) | The question limit's ceiling and the call time it is measured from | Proposed |
+| [0140](0140-the-question-limit-ceiling.md) | The question limit's ceiling and the call time it is measured from | Accepted |
 | [0141](0141-the-provider-credential-has-two-pinned-lengths.md) | The provider's credential has two pinned lengths, 106 and 108 | Accepted |
 | [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Accepted |
