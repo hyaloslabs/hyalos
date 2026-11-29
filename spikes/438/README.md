@@ -7,6 +7,15 @@ it is not in either Cargo workspace and not trusted core. The monitor's side of 
 contract check and the `spike-run` and `spike-task` commands, is in `hyalos-os/` behind the
 `spike-contract` feature (ADR-0136).
 
+**The rig is removed** (Slice 12 of
+[`docs/plans/hyalos-kernel-capsules`](../../docs/plans/hyalos-kernel-capsules/README.md),
+ADR-0138, which supersedes ADR-0136 and ADR-0137). The `spike-contract` and `spike-profile-2`
+features, the `spike-run` and `spike-task` commands and the `hyalos.spike/` profiles are gone from
+`hyalos-os/`, so the scripts here that build with them (`hostile.sh`, `measure.sh`, `kernel.sh`,
+`micropython/run.sh`, `monty/run.sh`) no longer build. What is here is history, read as committed files: the MicroPython guest and the
+triage task now run under their contract as a version 5 run (`hyalos-os/tasks/triage/`), and
+`capsules_s_01_4_e1_every_micropython_case_is_listed_both` still reads `evidence/expected.tsv`.
+
 ## What is here
 
 | Path | Role |

@@ -15,8 +15,6 @@ pub mod files;
 pub mod record;
 pub mod replay;
 pub mod report;
-#[cfg(feature = "spike-contract")]
-pub mod spike_contract;
 
 pub use answers::{Attempt, Verifier, Witnessed, check_answer, record_contract, witnessed};
 pub use audit::{AuditInputs, Verdict, audit_record, check, claim_of, notary_key_text};
@@ -29,8 +27,6 @@ pub use replay::{
     Asked, Grants, Host, ReplaySource, Source, execute_with, in_process, replay, replay_with,
 };
 pub use report::{HIDDEN_BYTES_LIMIT, RUNTIME_LIMIT, attested_report, audit_report, utc};
-#[cfg(feature = "spike-contract")]
-pub use spike_contract::SpikeContract;
 
 /// True in a build that can read the stand-in trust settings.
 pub const STAND_IN_BUILD: bool = cfg!(feature = "test-trust");

@@ -1,9 +1,9 @@
 //! In a default build, a version 4 or 5 run cannot name the spike profile (S-03.1.e2 of
 //! `docs/plans/hyalos-kernel-capsules`). The profile is looked up before any backend starts, so
-//! the refusal is the same on either backend. A `spike-contract` build knows the spike profile, and
-//! a `test-trust` build is not the default one, so this file is built in neither.
+//! the refusal is the same on either backend. A `test-trust` build is not the default one, so this
+//! file is not built in it.
 
-#![cfg(not(any(feature = "test-trust", feature = "spike-contract")))]
+#![cfg(not(feature = "test-trust"))]
 
 use hyalos_audit::{AnswerType, Asked, Reason, Source, execute_with, profile_for};
 use std::fs;

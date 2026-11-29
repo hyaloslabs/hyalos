@@ -51,8 +51,8 @@ pub enum Reason {
     CanaryHeld,
     EffectFailed,
     LedgerFailed,
-    /// A run whose input record 0 is not a contract, refused before its guest loads: a version 5
-    /// run or a spike run. The `hyalos.abi/2` section names it (ADR-0138).
+    /// A run whose input record 0 is not a contract, refused before its guest loads. The
+    /// `hyalos.abi/2` section names it (ADR-0138).
     BadContract,
     /// An inputs file that is not a well-formed framed file, or a version 4 run's record that is
     /// not one line of UTF-8, refused before the guest loads (ADR-0138).
@@ -322,9 +322,8 @@ pub fn profile_for(version: u32, named: Option<&str>) -> Result<&'static Profile
         (4, Some(name)) => hyalos_profile::lookup(name)
             .ok_or_else(|| format!("unknown profile {}", shown_profile(name))),
         (5, None) => Err("version 5 record names no profile".into()),
-        // No version 5 record runs under a spike profile, in any build.
+        // No build knows a `hyalos.spike/` profile (ADR-0138).
         (5, Some(name)) => hyalos_profile::lookup(name)
-            .filter(|_| !name.starts_with("hyalos.spike/"))
             .ok_or_else(|| format!("unknown profile {}", shown_profile(name))),
         _ => Err(format!("record version {version} is not known")),
     }

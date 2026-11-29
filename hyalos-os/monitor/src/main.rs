@@ -14,8 +14,6 @@ mod ledger;
 mod live;
 mod probe_host;
 mod runner;
-#[cfg(feature = "spike-contract")]
-mod spike;
 #[cfg(feature = "test-switches")]
 mod switches;
 
@@ -208,28 +206,13 @@ fn on_backend<S: Source + 'static>(
 ) -> Result<(hyalos_audit::Host<S>, Vec<u8>, u64), Reason> {
     match backend {
         Backend::Process => hyalos_audit::in_process(guest, host, profile),
-        // The kernel image is built with one profile, so it runs only a profile with the same
+        // The kernel image is built with `CURRENT`, so it runs only a profile with the same
         // settings. Its `wasmi` was checked when the profile was looked up (ADR-0134).
-        Backend::Kvm { kernel, .. }
-            if !image_profile(kernel).is_some_and(|p| profile.same_settings(p)) =>
-        {
+        Backend::Kvm { .. } if !profile.same_settings(hyalos_profile::CURRENT) => {
             Err(Reason::ReplayDiverged)
         }
         // The machine runs in its own process, the machine runner (`runner.rs`).
         Backend::Kvm { kernel, limit } => runner::run(kernel, guest, host, *limit),
-    }
-}
-
-/// The profile a kernel image was built for: `CURRENT` in a default build, which reads no marker;
-/// in a `spike-contract` build, the one the image names, or nothing when it names none this build
-/// knows (ADR-0137).
-fn image_profile(kernel: &[u8]) -> Option<&'static hyalos_profile::Profile> {
-    #[cfg(feature = "spike-contract")]
-    return spike::image_profile(kernel).ok();
-    #[cfg(not(feature = "spike-contract"))]
-    {
-        let _ = kernel;
-        Some(hyalos_profile::CURRENT)
     }
 }
 
@@ -748,9 +731,6 @@ fn load_backend() -> Result<Backend, String> {
     match env::var("HYALOS_KERNEL") {
         Ok(path) => {
             let kernel = fs::read(path).map_err(|_| "cannot read kernel")?;
-            // A spike build refuses, before boot, an image whose marker names no known profile.
-            #[cfg(feature = "spike-contract")]
-            spike::image_profile(&kernel)?;
             Ok(Backend::Kvm {
                 kernel,
                 limit: Duration::from_secs(30),
@@ -998,11 +978,6 @@ fn main_inner() -> Result<bool, String> {
             );
             Ok(true)
         }
-        // The Python guest spike's commands, in a build with the `spike-contract` feature only.
-        #[cfg(feature = "spike-contract")]
-        "spike-run" => spike::run(&args[2..]),
-        #[cfg(feature = "spike-contract")]
-        "spike-task" => spike::task(&args[2..]),
         #[cfg(feature = "test-switches")]
         "attacks" => {
             let backend = load_backend()?;
@@ -1103,10 +1078,6 @@ mod confine_tests;
 
 #[cfg(test)]
 mod spike_tests;
-
-#[cfg(test)]
-#[cfg(feature = "spike-contract")]
-mod spike_evidence_tests;
 
 #[cfg(test)]
 mod report_tests {

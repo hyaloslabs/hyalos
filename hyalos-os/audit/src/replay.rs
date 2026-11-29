@@ -154,13 +154,6 @@ pub struct Host<S> {
     pub grants: Grants,
     /// A version 5 run's contract, input record 0, read before the guest loads (ADR-0138).
     pub contract: Option<crate::contract::Contract>,
-    /// Under a spike profile, the draft contract from input record 0, which every call is checked
-    /// against before the existing checks (ADR-0136).
-    #[cfg(feature = "spike-contract")]
-    pub spike_contract: Option<crate::spike_contract::SpikeContract>,
-    /// When the guest first called the host, for the spike's timing. It is printed, never recorded.
-    #[cfg(feature = "spike-contract")]
-    pub first_call: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 impl<S: Source> Host<S> {
@@ -172,24 +165,10 @@ impl<S: Source> Host<S> {
             effects: Vec::new(),
             grants: Grants::legacy(),
             contract: None,
-            #[cfg(feature = "spike-contract")]
-            spike_contract: None,
-            #[cfg(feature = "spike-contract")]
-            first_call: std::cell::Cell::new(None),
-        }
-    }
-
-    /// Notes the guest's first host call, for the spike's timing.
-    #[cfg(feature = "spike-contract")]
-    fn called(&self) {
-        if self.first_call.get().is_none() {
-            self.first_call.set(Some(std::time::Instant::now()));
         }
     }
 
     pub fn input(&self, index: i32) -> Option<&[u8]> {
-        #[cfg(feature = "spike-contract")]
-        self.called();
         self.inputs
             .get(usize::try_from(index).ok()?)
             .map(Vec::as_slice)
@@ -197,17 +176,6 @@ impl<S: Source> Host<S> {
 
     /// Checks a question's type before its bytes are read, and gives the most bytes it may have.
     pub fn pre_infer(&self, schema: i32) -> Result<usize, Reason> {
-        #[cfg(feature = "spike-contract")]
-        {
-            self.called();
-            if self
-                .spike_contract
-                .as_ref()
-                .is_some_and(|c| !c.asks.contains(&schema))
-            {
-                return Err(Reason::UnknownSchema);
-            }
-        }
         if !self.grants.asks.contains(&schema) {
             return Err(Reason::UnknownSchema);
         }
@@ -256,17 +224,6 @@ impl<S: Source> Host<S> {
     }
 
     pub fn pre_effect(&self, kind: i32) -> Result<usize, Reason> {
-        #[cfg(feature = "spike-contract")]
-        {
-            self.called();
-            if self
-                .spike_contract
-                .as_ref()
-                .is_some_and(|c| !c.may_touch.contains(&kind))
-            {
-                return Err(Reason::UnknownEffect);
-            }
-        }
         if !self.grants.may_touch.contains(&kind) {
             return Err(Reason::UnknownEffect);
         }
@@ -549,17 +506,6 @@ pub fn execute_with<S: Source>(
         }
         host.grants = Grants::of(&contract);
         host.contract = Some(contract);
-    }
-    // Under a spike profile the draft contract is input record 0, read before the guest loads
-    // (ADR-0136).
-    #[cfg(feature = "spike-contract")]
-    if profile.enforces_contract() {
-        host.spike_contract = Some(
-            host.inputs
-                .first()
-                .and_then(|record| crate::spike_contract::SpikeContract::parse(record))
-                .ok_or(Reason::BadContract)?,
-        );
     }
     let (host, result, fuel_used) = run(guest, host, profile)?;
     Ok(Transcript {
