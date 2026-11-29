@@ -49,6 +49,8 @@ struct World {
     authorisation: String,
     /// The task's one input.
     input: Vec<u8>,
+    /// A version 5 world's contract, input record 0, before `input`.
+    contract: Option<Vec<u8>>,
     /// What the test-only `forging-notary` signs in place of the ticket.
     forge: Option<String>,
     /// What it signs in place of the pass. A version 1 or 2 record has none, so its world's notary
@@ -160,6 +162,10 @@ impl World {
         let root = rig.root.join("root.der");
         let mut standin = Command::new(built("standin"));
         standin.arg(&root).arg(NAME);
+        // A version 5 reply is the closed value, `{"answer":"bug"}` (design.md §2.11).
+        if version >= 5 {
+            standin.args(["--answer", r#""bug""#]);
+        }
         let provider = start(&mut children, standin, &["listening"]).remove(0);
         let settings = vec![
             ("HOME".to_string(), home.display().to_string()),
@@ -183,6 +189,7 @@ impl World {
             guest: asking(&QUESTIONS[..asks]),
             authorisation: String::new(),
             input: b"one input".to_vec(),
+            contract: None,
             forge: forge.map(str::to_string),
             forge_canary,
         };
@@ -230,13 +237,13 @@ impl World {
             &["signing", "transport", "listening"],
         );
         let task = if self.version == 1 {
-            crate::task_v2(&sha(&self.guest), std::slice::from_ref(&self.input)).unwrap()
+            crate::task_v2(&sha(&self.guest), &self.inputs()).unwrap()
         } else {
             crate::task_for(
                 self.version,
                 self.profile(),
                 &sha(&self.guest),
-                std::slice::from_ref(&self.input),
+                &self.inputs(),
             )
             .unwrap()
         };
@@ -285,6 +292,7 @@ impl World {
         let mut command = Command::new(built("attest"));
         command
             .args(["ask", file, intent, &position.to_string()])
+            .args(self.answer_type())
             .env_clear()
             .envs(self.settings.iter().map(|(n, v)| (n, v)));
         if let Some(run) = told {
@@ -344,6 +352,38 @@ impl World {
         self.rig.path("record")
     }
 
+    /// The task's inputs: a version 5 world's contract, then its one input.
+    fn inputs(&self) -> Vec<Vec<u8>> {
+        self.contract
+            .iter()
+            .cloned()
+            .chain([self.input.clone()])
+            .collect()
+    }
+
+    /// A version 5 world's schema 0 type, the canonical bytes `ask` takes after the position.
+    fn answer_type(&self) -> Option<String> {
+        let contract = hyalos_audit::Contract::parse(self.contract.as_ref()?).unwrap();
+        Some(String::from_utf8(contract.canonical_type(0).unwrap()).unwrap())
+    }
+
+    /// The record's label for what `ask` printed: the index today, or a version 5 world's
+    /// choice word's index in its contract.
+    fn label_of(&self, said: &Value) -> i32 {
+        match &said["label"] {
+            Value::String(word) => {
+                let contract =
+                    hyalos_audit::Contract::parse(self.contract.as_ref().unwrap()).unwrap();
+                let hyalos_audit::AnswerType::Choice(words) = &contract.schema(0).unwrap().answer
+                else {
+                    panic!("schema 0 is not a choice");
+                };
+                words.iter().position(|w| w == word).unwrap() as i32
+            }
+            label => label.as_i64().unwrap() as i32,
+        }
+    }
+
     fn presentation(&self, index: usize) -> String {
         format!("{}.attest/{index:03}.presentation", self.record())
     }
@@ -363,21 +403,15 @@ impl World {
         let task = if self.version == 1 {
             String::new()
         } else {
-            crate::task_for(
-                self.version,
-                self.profile(),
-                &guest_sha256,
-                std::slice::from_ref(&self.input),
-            )
-            .unwrap()
+            crate::task_for(self.version, self.profile(), &guest_sha256, &self.inputs()).unwrap()
         };
         Transcript {
             version: self.version,
-            abi: None,
+            abi: (self.version >= 5).then(|| hyalos_audit::ABI_2.to_string()),
             profile: self.profile().map(str::to_string),
             task,
             guest_sha256,
-            inputs_hex: vec![crate::hex(&self.input)],
+            inputs_hex: self.inputs().iter().map(|i| crate::hex(i)).collect(),
             answers: Vec::new(),
             effects: Vec::new(),
             result_hex: String::new(),
@@ -388,7 +422,7 @@ impl World {
     /// Logs an intent for the frame's task and gives its hash.
     fn declare(&self) -> String {
         let frame = self.frame();
-        let inputs = vec![self.input.clone()];
+        let inputs = self.inputs();
         let intent = if self.version == 1 {
             json!({"v": 1, "kind": "intent", "task": crate::task_of(&frame.guest_sha256, &inputs), "guest_sha256": frame.guest_sha256})
         } else {
@@ -413,7 +447,7 @@ impl World {
             self.version,
             &Backend::Process,
             &self.guest,
-            vec![self.input.clone()],
+            self.inputs(),
             mode,
         ) {
             (t.result_hex, t.fuel_used) = (run.result_hex, run.fuel_used);
@@ -518,7 +552,11 @@ impl World {
             .enumerate()
             .map(|(position, question)| {
                 let file = self.presentation(position);
-                answer_from(&self.ask(&file, intent, position, question, None), question)
+                let said = self.ask(&file, intent, position, question, None);
+                Answer {
+                    label: self.label_of(&said),
+                    ..answer_from(&said, question)
+                }
             })
             .collect()
     }
@@ -528,7 +566,7 @@ fn answer_from(said: &Value, question: &str) -> Answer {
     Answer {
         schema: 0,
         question_sha256: sha(question.as_bytes()),
-        label: said["label"].as_i64().unwrap() as i32,
+        label: said["label"].as_i64().unwrap_or(-1) as i32,
         model: said["model"].as_str().unwrap().to_string(),
         response_id: said["response_id"].as_str().unwrap().to_string(),
         attestation: said["presentation_sha256"].as_str().unwrap().to_string(),
@@ -2104,5 +2142,86 @@ pub(super) const CORPUS: &[(&str, fn())] = &[
     ("canary_a_version_1_record_cannot_carry_a_canary", canary_a_version_1_record_cannot_carry_a_canary),
     ("canary_3_2_provider_proofs_are_checked_on_version_3", canary_3_2_provider_proofs_are_checked_on_version_3),
     ("s_02_6_e1_a_version_4_record_relabelled_version_3_is_refused", s_02_6_e1_a_version_4_record_relabelled_version_3_is_refused),
-    ("s_02_6_e2_a_version_4_record_with_its_profile_changed_is_refused", s_02_6_e2_a_version_4_record_with_its_profile_changed_is_refused),
+    ("s_02_6_e2_a_version_4_record_with_its_profile_changed_is_refused", s_02_6_e2_a_version_4_record_with_its_profile_changed_is_refused),    ("capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_count_audit", capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_count_audit),
 ];
+
+// Slice 9 (S-07.3, audit side): the audit counts a version 5 record's answers against its
+// contract's `questions` before it witnesses any answer or replays the record.
+
+/// A version 5 world under a test contract with `questions` 2, whose guest asks two questions.
+fn v5_world(label: &str) -> World {
+    let mut world = World::asking(label, 5, 2);
+    let contract = br#"{"asks":[{"id":0,"name":"classify","type":"choice","choices":["bug","feature","security","other"]}],"may_touch":[],"questions":2,"code":0,"accepts":{"records":1,"record_bytes":64,"bytes":64},"returns":{"bytes":16}}"#;
+    assert!(hyalos_audit::Contract::parse(contract).is_some());
+    world.contract = Some(contract.to_vec());
+    // The notary's authorisation names the task, which the contract is now part of.
+    let (signer, transport, address) = world.notary("notary-v5");
+    world.signer = signer;
+    world.point_at(&transport, &address, &world.signer.clone());
+    fs::write(world.rig.path("notary.pub"), format!("{}\n", world.signer)).unwrap();
+    world
+}
+
+#[test]
+fn capsules_s_07_3_e1_a_record_of_2_answers_under_a_limit_of_2_passes_audit() {
+    let _one = locked();
+    let world = v5_world("s-07-3-e1");
+    let intent = world.declare();
+    let before = now() - 1;
+    let answers = world.honest(&intent, &QUESTIONS[..2]);
+    world.close(&intent, answers, before, now() + 1);
+    let report = world.audit().unwrap();
+    assert!(report.starts_with("audit passed"), "{report}");
+    assert!(
+        report.lines().any(|l| l == hyalos_audit::RUNTIME_LIMIT),
+        "{report}"
+    );
+}
+
+#[test]
+fn capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_count_audit() {
+    let _one = locked();
+    let world = v5_world("s-07-3-e2");
+    let intent = world.declare();
+    let before = now() - 1;
+    let mut answers = world.honest(&intent, &QUESTIONS[..2]);
+    // A third call of the same run: its presentation and seen record are the stand-in's own, at
+    // the next sequence number, so every check before the count would pass.
+    let said = world.ask(&world.presentation(2), &intent, 2, QUESTIONS[2], None);
+    answers.push(Answer {
+        label: world.label_of(&said),
+        ..answer_from(&said, QUESTIONS[2])
+    });
+    // `close` writes the record over the three answers, recomputes its task and signs its links
+    // with the test operator's and stand-in log's keys.
+    world.close(&intent, answers, before, now() + 1);
+    let inputs = AuditInputs {
+        dir: Some(world.rig.path("ledger")),
+        operator: Some(world.rig.path("operator.pub")),
+        notary: world.signer.clone(),
+        legacy: false,
+        guest: Some(world.rig.path("guest.wasm")),
+    };
+    let trust: Vec<(String, std::ffi::OsString)> = world
+        .settings
+        .iter()
+        .filter(|(name, _)| name.starts_with("HYALOS_TRUST_"))
+        .map(|(n, v)| (n.clone(), v.into()))
+        .collect();
+    let failure = crate::audit_record(
+        &world.record(),
+        &inputs,
+        LogSource::StandIn(world.rig.path("log"), world.rig.path("test-log.pub")),
+        &Verifier::from_settings(&trust).unwrap(),
+        &crate::PlainFiles,
+    )
+    .unwrap_err();
+    // Refused is `hyalos-verify`'s exit 1, inconclusive its exit 2.
+    assert!(matches!(failure.kind, hyalos_audit::FailureKind::Refused));
+    assert_eq!(
+        failure.message,
+        "the record holds 3 answers, more than its contract's 2 questions"
+    );
+    // Through the world's own audit too, which keeps the refused record as a fixture case.
+    assert_eq!(world.refused(), failure.message);
+}

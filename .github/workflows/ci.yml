@@ -302,6 +302,14 @@ jobs:
         env:
           HYALOS_REQUIRE_KVM: "1"
           HYALOS_REQUIRE_LANDLOCK: "1"
+      # The audit's tests that only a build without test-trust compiles (Slice 9 of
+      # docs/plans/hyalos-kernel-capsules): no stand-in setting is trusted, no version 5 record is
+      # read before the pin, and no spike profile is known.
+      - name: Test the audit's default build
+        run: cargo test --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-audit --test no_stand_in --test no_stand_in_v5 --test no_spike_profile
+        env:
+          HYALOS_REQUIRE_KVM: "1"
+          HYALOS_REQUIRE_LANDLOCK: "1"
       # The request handler on 100,000 hostile requests from its fixed seed (S-05.5), in the release
       # build the step above made. A panic or crash ends it with a failing status. The fixture is
       # framed first, since every command reads the framed form only (ADR-0138).

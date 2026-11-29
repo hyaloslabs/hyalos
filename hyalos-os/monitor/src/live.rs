@@ -81,6 +81,10 @@ pub(crate) struct Live {
     /// A version 5 run's contract, input record 0, whose canonical type each question names. `None`
     /// for versions 1 to 4, whose questions are today's template.
     contract: Option<Contract>,
+    /// Test-only: the program a notification is posted with in place of `gh`, so a live test
+    /// reaches the effect without changing its process's `PATH`.
+    #[cfg(test)]
+    pub(crate) notify_program: Option<std::path::PathBuf>,
 }
 
 /// Waits until this clock reaches `second`. A clock that cannot be read, or a wait longer than
@@ -217,6 +221,8 @@ impl Live {
             intent: String::new(),
             not_before: None,
             contract,
+            #[cfg(test)]
+            notify_program: None,
         })
     }
 
@@ -298,7 +304,14 @@ impl Live {
         let comment = format!(
             "Digest sent by one bounded task on the hyalOS kernel spike.\n\n{FENCE}text\n{text}\n{FENCE}\n"
         );
-        let mut child = Command::new("gh")
+        #[cfg(test)]
+        let program = self
+            .notify_program
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("gh"));
+        #[cfg(not(test))]
+        let program = "gh";
+        let mut child = Command::new(program)
             .args([
                 "issue",
                 "comment",

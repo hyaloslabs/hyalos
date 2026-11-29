@@ -9,8 +9,8 @@ fn source(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
 }
 
-pub(super) struct Rig {
-    pub(super) root: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) root: PathBuf,
 }
 
 impl Drop for Rig {
@@ -20,7 +20,7 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    pub(super) fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "hyalos-audit-test-{}{label}-{}",
             super::fixture_tests::rig_prefix(),
@@ -33,7 +33,7 @@ impl Rig {
         Self { root }
     }
 
-    pub(super) fn path(&self, name: &str) -> String {
+    pub(crate) fn path(&self, name: &str) -> String {
         self.root.join(name).display().to_string()
     }
 
@@ -123,7 +123,7 @@ impl Rig {
     }
 
     /// The same reply, with the log signing `time` for the entry.
-    pub(super) fn entry_at(
+    pub(crate) fn entry_at(
         &self,
         log: &str,
         signer: &str,
@@ -162,7 +162,7 @@ impl Rig {
     }
 
     /// Adds one link to the chain under test keys, naming the one before it. Returns its hash.
-    pub(super) fn push(&self, log: &str, operator: &str, mut link: Value) -> String {
+    pub(crate) fn push(&self, log: &str, operator: &str, mut link: Value) -> String {
         let chain = read_links(&self.root.join("ledger"));
         let seq = chain.len();
         link["seq"] = json!(seq);

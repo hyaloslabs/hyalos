@@ -1,6 +1,6 @@
 //! The whole audit of one record, and its verdict.
 
-use crate::answers::{Verifier, witnessed};
+use crate::answers::{Verifier, record_contract, witnessed};
 use crate::chain::{Auditor, Claim, LogSource};
 use crate::failure::{Failure, FailureKind};
 use crate::files::{FileError, FileKind, Files};
@@ -123,6 +123,17 @@ pub fn audit_record(
         .ok_or_else(|| Failure::inconclusive("the links directory is not given"))?;
     let claim = claim_of(&t, commitment)?;
     let audited = Auditor::new(dir, operator, log, files)?.audit(&claim)?;
+    // A version 5 record holds no more answers than its contract allows, counted before any answer
+    // is witnessed or the record replayed.
+    if let Some(contract) = record_contract(&t)?
+        && t.answers.len() > contract.questions as usize
+    {
+        return Err(Failure::refused(format!(
+            "the record holds {} answers, more than its contract's {} questions",
+            t.answers.len(),
+            contract.questions
+        )));
+    }
     let answers = witnessed(
         &t,
         record,

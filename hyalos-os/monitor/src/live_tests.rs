@@ -22,10 +22,10 @@ pub(crate) fn built(program: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/release")
         .join(program);
-    let features = if program == "forging-notary" {
-        " --features forge-ticket --bin forging-notary"
-    } else {
-        ""
+    let features = match program {
+        "forging-notary" => " --features forge-ticket --bin forging-notary",
+        "free-text-ask" => " --features free-text --bin free-text-ask",
+        _ => "",
     };
     assert!(
         path.exists(),
@@ -1011,4 +1011,661 @@ fn core_s_04_5_a_configured_kernel_lets_a_real_repository_through() {
     );
     assert!(!dir.join("ledger").exists(), "the ledger is not opened");
     let _ = fs::remove_dir_all(&dir);
+}
+
+// Slice 9 of docs/plans/hyalos-kernel-capsules: version 5 runs under the committed stand-in key set
+// in `hyalos-os/audit/tests/golden/v5/` (ADR-023, ADR-025, ADR-026 of the pack), in process,
+// never the `live` command. The golden generator, S-06.5.e2 to e4 and S-07.5.
+// They need the stand-in trust settings and the chain rig, so a build without `test-trust` has none.
+#[cfg(feature = "test-trust")]
+mod golden_v5 {
+    use super::*;
+    use crate::ledger::audit_tests::Rig as ChainRig;
+
+    /// A file of the committed golden version 5 set.
+    fn golden(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../audit/tests/golden/v5")
+            .join(name)
+    }
+
+    fn hyalos_os(path: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// A private key copied with mode 0600: git keeps no mode, and `link::read_private` refuses a key
+    /// any group or other may read.
+    fn private_copy(from: &Path, to: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::copy(from, to).unwrap();
+        fs::set_permissions(to, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        let _ = fs::remove_dir_all(to);
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+
+    fn openssl_out(args: &[&str]) -> Vec<u8> {
+        let made = Command::new("openssl").args(args).output().unwrap();
+        assert!(made.status.success(), "openssl {}", args[0]);
+        made.stdout
+    }
+
+    /// Makes each key of the golden set whose file is absent, from the system's randomness, never from
+    /// the run's seed. Every key present is read, not made.
+    fn make_golden_keys() {
+        fs::create_dir_all(golden("")).unwrap();
+        for name in ["provider-root", "operator", "log"] {
+            let private = golden(&format!("{name}.key"));
+            let private = private.to_str().unwrap();
+            if !Path::new(private).exists() {
+                openssl_out(&[
+                    "genpkey",
+                    "-algorithm",
+                    "EC",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:P-256",
+                    "-out",
+                    private,
+                ]);
+            }
+            let public = golden(&format!("{name}.pub"));
+            if name != "provider-root" && !public.exists() {
+                fs::write(&public, openssl_out(&["pkey", "-in", private, "-pubout"])).unwrap();
+            }
+        }
+        if !golden("notary.key").exists() {
+            let mut key = [0u8; 32];
+            std::io::Read::read_exact(&mut fs::File::open("/dev/urandom").unwrap(), &mut key)
+                .unwrap();
+            fs::write(golden("notary.key"), key).unwrap();
+        }
+    }
+
+    /// The test-trust verifier, `target/release/hyalos-verify`.
+    fn verifier() -> PathBuf {
+        let path = hyalos_os("target/release/hyalos-verify");
+        assert!(
+            path.exists(),
+            "hyalos-verify is not built: run cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-verify --features hyalos-audit/test-trust --bin hyalos-verify"
+        );
+        path
+    }
+
+    /// The test-trust `hyalos-verify` on a record against the golden key set: its links in `links`, and
+    /// the stand-in log's stored replies a scratch copy of them.
+    fn verify_golden(record: &Path, links: &Path, guest: &Path) -> std::process::Output {
+        let replies = env::temp_dir().join(format!(
+            "hyalos-golden-replies-{}-{}",
+            record.file_name().unwrap().to_str().unwrap(),
+            std::process::id()
+        ));
+        copy_dir(links, &replies);
+        let output = Command::new(verifier())
+            .arg(record)
+            .arg(links)
+            .arg("--operator-public")
+            .arg(golden("operator.pub"))
+            .arg("--notary-public")
+            .arg(golden("notary.pub"))
+            .arg("--guest")
+            .arg(guest)
+            .env_clear()
+            .env("PATH", env::var("PATH").unwrap())
+            .env("HOME", "/nonexistent")
+            .env("HYALOS_TRUST_LOG_DIR", &replies)
+            .env("HYALOS_TRUST_LOG_KEY", golden("log.pub"))
+            .env("HYALOS_TRUST_ROOT", golden("provider-root.der"))
+            .env("HYALOS_TRUST_SERVER_NAME", NAME)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&replies);
+        output
+    }
+
+    /// The stand-in provider answering `"bug"` under the golden root key, the real notary keyed with
+    /// the golden notary key, and a chain signed with the golden operator and log keys.
+    struct GoldenWorld {
+        live: Rig,
+        chain: ChainRig,
+        signer: String,
+        /// The operator key's fingerprint, as an intent link names it.
+        fingerprint: String,
+        links: usize,
+    }
+
+    impl GoldenWorld {
+        /// `root_out` is where `standin` writes the root certificate it starts with: the committed one
+        /// only when it is absent, so a re-pin never rewrites it.
+        fn new(label: &str, root_out: &Path) -> Self {
+            let mut live = Rig::new(label);
+            let mut command = Command::new(built("standin"));
+            command
+                .arg(root_out)
+                .arg(NAME)
+                .arg("--root-key")
+                .arg(golden("provider-root.key"))
+                .args(["--answer", r#""bug""#]);
+            let address = live.start(command, &["listening"]).remove(0);
+            let root = golden("provider-root.der");
+            live.set("HYALOS_TRUST_ROOT", root.display().to_string());
+            live.set("HYALOS_TRUST_PROVIDER_ADDRESS", address);
+            let dir = live.dir.join("notary");
+            canary_pass(&dir);
+            private_copy(&golden("notary.key"), &dir.join("signing.key"));
+            // A notary holding a key expects its run sequences beside it, as it writes them before
+            // the key it makes: a fresh, empty file.
+            let sequences = dir.join("sequences");
+            fs::write(&sequences, "hyalos.sequences/2\nend 0\n").unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&sequences, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let mut command = Command::new(built("notary"));
+            command
+                .args([
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--approved-server",
+                    NAME,
+                    "--stop-on-stdin-close",
+                    "--operator-transport-public",
+                    &live.operator.clone(),
+                    "--dir",
+                ])
+                .arg(&dir)
+                .arg("--root")
+                .arg(&root);
+            let values = live.start(command, &["signing", "transport", "listening"]);
+            live.set("HYALOS_NOTARY_SIGNER_PUBLIC", values[0].clone());
+            live.set("HYALOS_NOTARY_TRANSPORT_PUBLIC", values[1].clone());
+            live.set("HYALOS_NOTARY_ADDRESS", values[2].clone());
+            let chain = ChainRig::new(&format!("golden-{label}"));
+            private_copy(&golden("log.key"), &chain.root.join("test-log.pem"));
+            fs::copy(golden("log.pub"), chain.root.join("test-log.pub")).unwrap();
+            private_copy(&golden("operator.key"), &chain.root.join("operator.pem"));
+            fs::copy(golden("operator.pub"), chain.root.join("operator.pub")).unwrap();
+            let fingerprint = sha(&hyalos_audit::public_der(
+                &fs::read_to_string(golden("operator.pub")).unwrap(),
+            )
+            .unwrap());
+            Self {
+                live,
+                chain,
+                signer: values[0].clone(),
+                fingerprint,
+                links: 0,
+            }
+        }
+
+        fn log(&self) -> String {
+            self.chain.path("test-log.pem")
+        }
+
+        fn operator(&self) -> String {
+            self.chain.path("operator.pem")
+        }
+
+        fn authorise(&mut self, task: &str) {
+            let made = Command::new(built("notary"))
+                .args(["authorize", "--dir"])
+                .arg(self.live.dir.join("notary"))
+                .args(["--task", task, "--attempts", "100"])
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+            self.live.set(
+                "HYALOS_NOTARY_AUTHORISATION",
+                String::from_utf8(made.stdout).unwrap().trim(),
+            );
+        }
+
+        /// What `notary tickets` prints for this world's notary.
+        fn tickets(&self) -> String {
+            let listed = Command::new(built("notary"))
+                .args(["tickets", "--dir"])
+                .arg(self.live.dir.join("notary"))
+                .output()
+                .unwrap();
+            assert!(listed.status.success());
+            String::from_utf8(listed.stdout).unwrap()
+        }
+
+        /// Has the stand-in log sign these times for a run's intent link and its result link.
+        fn sign_pair(&self, intent_seq: usize, intent_time: u64, result_time: u64) {
+            for (seq, time) in [(intent_seq, intent_time), (intent_seq + 1, result_time)] {
+                let link = fs::read(self.chain.root.join(format!("ledger/{seq:05}.json"))).unwrap();
+                let reply = self.chain.entry_at(
+                    &self.log(),
+                    &self.operator(),
+                    &link,
+                    100 + seq as u64,
+                    time,
+                );
+                for dir in ["ledger", "log"] {
+                    fs::write(
+                        self.chain.root.join(format!("{dir}/{seq:05}.rekor.json")),
+                        &reply,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        /// A program that takes a notification and prints a comment's address, in place of `gh`.
+        fn poster(&self) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.live.dir.join("post");
+            fs::write(
+            &path,
+            "#!/bin/sh\ncat > /dev/null\necho https://github.com/test.invalid/none/issues/0#issuecomment-1\n",
+        )
+        .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        }
+
+        /// One version 5 live run through the monitor's own path, `declared_run_as`, its two links
+        /// signed in this world's chain around the run.
+        fn run_live(
+            &mut self,
+            guest: &[u8],
+            inputs: Vec<Vec<u8>>,
+            record: &str,
+        ) -> Result<Transcript, Reason> {
+            let task = task_v5(hyalos_profile::CURRENT.name, &sha(guest), &inputs).unwrap();
+            self.authorise(&task);
+            let contract = hyalos_audit::Contract::parse(&inputs[0]).unwrap();
+            let attest = Attest {
+                tool: built("attest").display().to_string(),
+                dir: format!("{record}.attest"),
+                settings: self.live.settings.clone(),
+            };
+            let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(contract)).unwrap();
+            live.notify_program = Some(self.poster());
+            let (intent_time, first) = (now_secs() - 1, self.links);
+            let (log, operator) = (self.log(), self.operator());
+            let mut count = first;
+            let outcome = {
+                let chain = &self.chain;
+                let mut append = |link: serde_json::Value| {
+                    let hash = chain.push(&log, &operator, link);
+                    count += 1;
+                    Ok((count - 1, hash))
+                };
+                declared_run_as(
+                    5,
+                    &mut append,
+                    &Backend::Process,
+                    guest,
+                    inputs,
+                    Mode::Live(live),
+                    &random_salt(),
+                    record,
+                    &self.fingerprint,
+                    &|_| Some(intent_time),
+                )
+                .unwrap()
+                .0
+            };
+            self.links = count;
+            self.sign_pair(first, intent_time, now_secs() + 1);
+            outcome
+        }
+    }
+
+    /// The triage task's framed inputs over Slice 8's seed 0 data.
+    fn triage_inputs() -> Vec<Vec<u8>> {
+        let mut inputs: Vec<Vec<u8>> = ["contract", "sdk.py", "script.py"]
+            .iter()
+            .map(|f| fs::read(hyalos_os(&format!("tasks/triage/{f}"))).unwrap())
+            .collect();
+        inputs.extend(fixture_lines(&hyalos_os(
+            "evidence/contract/data/seed-0.tsv",
+        )));
+        inputs
+    }
+
+    /// The version 5 digest guest's inputs: the digest contract, then the issue fixture's records.
+    fn digest_inputs() -> Vec<Vec<u8>> {
+        let mut inputs = vec![fs::read(hyalos_os("tasks/digest/contract")).unwrap()];
+        inputs.extend(fixture_lines(&hyalos_os("evidence/fixtures/issues.tsv")));
+        inputs
+    }
+
+    /// The golden records: each name, its guest and inputs.
+    fn golden_cases() -> [(&'static str, PathBuf, Vec<Vec<u8>>); 2] {
+        [
+            (
+                "triage",
+                hyalos_os("../spikes/438/guests/micropython.wasm"),
+                triage_inputs(),
+            ),
+            ("digest", hyalos_os("guest/digest-v5.wasm"), digest_inputs()),
+        ]
+    }
+
+    /// Writes the golden version 5 set: run once with `--ignored` in a `test-trust` build, after
+    /// `hyalos-verify` is built with `test-trust`, then committed. Each key is made only when its file
+    /// is absent, and the provider root's certificate only on the first run.
+    #[test]
+    #[ignore = "writes hyalos-os/audit/tests/golden/v5/"]
+    fn capsules_make_golden_v5() {
+        let _one = locked();
+        make_golden_keys();
+        let first = !golden("provider-root.der").exists();
+        let discarded =
+            env::temp_dir().join(format!("hyalos-golden-root-{}.der", std::process::id()));
+        let root_out = if first {
+            golden("provider-root.der")
+        } else {
+            discarded.clone()
+        };
+        let mut world = GoldenWorld::new("golden-v5", &root_out);
+        match fs::read_to_string(golden("notary.pub")) {
+            Ok(held) => assert_eq!(held.trim(), world.signer, "notary.pub is not notary.key's"),
+            Err(_) => fs::write(golden("notary.pub"), format!("{}\n", world.signer)).unwrap(),
+        }
+        for (name, guest, inputs) in golden_cases() {
+            let record = world.chain.path(&format!("{name}.record"));
+            let t = world
+                .run_live(&fs::read(&guest).unwrap(), inputs, &record)
+                .unwrap_or_else(|r| panic!("{name}: {r:?}"));
+            assert!(
+                t.answers.iter().all(|a| a.label == 0),
+                "{name}: every answer is bug"
+            );
+            let to = golden(&format!("{name}.record"));
+            fs::copy(&record, &to).unwrap();
+            fs::copy(
+                format!("{record}.salt"),
+                golden(&format!("{name}.record.salt")),
+            )
+            .unwrap();
+            copy_dir(
+                Path::new(&format!("{record}.attest")),
+                &golden(&format!("{name}.record.attest")),
+            );
+        }
+        copy_dir(&world.chain.root.join("ledger"), &golden("replies"));
+        for (name, guest, _) in golden_cases() {
+            let record = golden(&format!("{name}.record"));
+            let output = verify_golden(&record, &golden("replies"), &guest);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            fs::write(golden(&format!("{name}.record.report")), &output.stdout).unwrap();
+        }
+        let _ = fs::remove_file(&discarded);
+        let mut names: Vec<_> = fs::read_dir(golden(""))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        names.sort();
+        for path in names {
+            println!(
+                "{} {}",
+                path.file_name().unwrap().to_str().unwrap(),
+                sha(&fs::read(&path).unwrap())
+            );
+        }
+    }
+
+    /// A guest that asks `question` once on schema 0 when `ask`, then returns one byte.
+    fn v5_guest(question: Option<&str>) -> Vec<u8> {
+        let (data, call) = match question {
+            Some(q) => (
+                format!("(data (i32.const 1) \"{q}\")"),
+                format!(
+                    "(drop (call $infer (i32.const 0) (i32.const 1) (i32.const {})))",
+                    q.len()
+                ),
+            ),
+            None => (String::new(), String::new()),
+        };
+        wat::parse_str(format!(
+            r#"(module (import "hyalos" "infer" (func $infer (param i32 i32 i32) (result i32)))
+           (import "hyalos" "return" (func $return (param i32 i32)))
+           (memory (export "memory") 1) {data}
+           (func (export "run") {call} (call $return (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    }
+
+    /// A test contract granting the four-way choice as schema 0, with `prompt` when given, and no effect.
+    fn one_ask_contract(prompt: Option<&str>) -> Vec<u8> {
+        let prompt = prompt.map_or(String::new(), |p| format!(r#""prompt":"{p}","#));
+        let text = format!(
+            r#"{{"asks":[{{"id":0,"name":"classify",{prompt}"type":"choice","choices":["bug","feature","security","other"]}}],"may_touch":[],"questions":2,"code":0,"accepts":{{"records":1,"record_bytes":64,"bytes":64}},"returns":{{"bytes":16}}}}"#
+        );
+        assert!(
+            hyalos_audit::Contract::parse(text.as_bytes()).is_some(),
+            "{text}"
+        );
+        text.into_bytes()
+    }
+
+    const ASKED: &str = "The build fails on a clean checkout";
+
+    /// A version 5 record of one answer whose presentation carries the request `body` gives, sent by
+    /// `free-text-ask` to the real notary keyed with the golden key, which signs it blind. The tool's
+    /// own check refuses that presentation, so the monitor would write no record: the record and its
+    /// chain are written here under the golden key set, as the forgery tests write theirs, over the
+    /// presentation the tool keeps. Gives the test-trust `hyalos-verify`'s output on it.
+    fn free_text_audit(
+        label: &str,
+        contract: &[u8],
+        body: impl FnOnce(&str, &str) -> String,
+    ) -> std::process::Output {
+        let _one = locked();
+        let free_text = built("free-text-ask");
+        let discarded = env::temp_dir().join(format!(
+            "hyalos-golden-root-{label}-{}.der",
+            std::process::id()
+        ));
+        let mut world = GoldenWorld::new(label, &discarded);
+        let guest = v5_guest(Some(ASKED));
+        let inputs = vec![contract.to_vec(), b"one input".to_vec()];
+        let task = task_v5(hyalos_profile::CURRENT.name, &sha(&guest), &inputs).unwrap();
+        world.authorise(&task);
+        let intent_time = now_secs() - 1;
+        let intent = world.chain.push(
+        &world.log(),
+        &world.operator(),
+        serde_json::json!({"v": 5, "kind": "intent", "task": task, "guest_sha256": sha(&guest), "operator": world.fingerprint}),
+    );
+        let typed = String::from_utf8(
+            hyalos_audit::Contract::parse(contract)
+                .unwrap()
+                .canonical_type(0)
+                .unwrap(),
+        )
+        .unwrap();
+        let body_file = world.live.dir.join("free-text-body");
+        fs::write(
+            &body_file,
+            body(&attest::binding(&intent, 0).unwrap(), &typed),
+        )
+        .unwrap();
+        let record = world.chain.path("record");
+        fs::create_dir_all(format!("{record}.attest")).unwrap();
+        let presentation = format!("{record}.attest/000.presentation");
+        let mut child = Command::new(free_text)
+            .args(["ask", &presentation, &intent, "0", &typed])
+            .env_clear()
+            .envs(world.live.settings.iter().map(|(n, v)| (n, v)))
+            .env("HYALOS_TEST_FREE_TEXT_BODY", &body_file)
+            .env("HYALOS_TEST_KEEP_PRESENTATION", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), ASKED.as_bytes()).unwrap();
+        child.wait().unwrap();
+        let signed = fs::read(&presentation).expect("the notary signed the request");
+        let answer = Answer {
+            schema: 0,
+            question_sha256: sha(ASKED.as_bytes()),
+            label: 0,
+            model: "standin".to_string(),
+            response_id: "msg_standin".to_string(),
+            attestation: sha(&signed),
+            provider_proofs: Vec::new(),
+        };
+        let mode = Mode::Replay {
+            answers: vec![answer],
+            effects: Vec::new(),
+        };
+        let t = execute_as(5, &Backend::Process, &guest, inputs, mode).unwrap();
+        let salt = random_salt();
+        fs::write(&record, serde_json::to_vec_pretty(&t).unwrap()).unwrap();
+        fs::write(format!("{record}.salt"), &salt).unwrap();
+        let commitment = sha([salt.as_bytes(), &serde_json::to_vec(&t).unwrap()]
+            .concat()
+            .as_slice());
+        world.chain.push(
+        &world.log(),
+        &world.operator(),
+        serde_json::json!({"v": 5, "kind": "result", "intent": intent, "outcome": "ok", "transcript": commitment}),
+    );
+        world.sign_pair(0, intent_time, now_secs() + 1);
+        let guest_file = world.chain.root.join("guest.wasm");
+        fs::write(&guest_file, &guest).unwrap();
+        let output = verify_golden(
+            Path::new(&record),
+            &world.chain.root.join("ledger"),
+            &guest_file,
+        );
+        let _ = fs::remove_file(&discarded);
+        output
+    }
+
+    const TEMPLATE_REFUSAL: &str =
+        "answer 0: the request is not this version's closed-type template";
+
+    fn assert_template_refusal(output: &std::process::Output) {
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        assert!(said.contains(TEMPLATE_REFUSAL), "{said}");
+        assert!(output.stdout.is_empty(), "a refusal prints no report");
+    }
+
+    #[test]
+    fn capsules_s_06_5_e2_a_free_text_request_signed_blind_is_refused_audit() {
+        let output = free_text_audit("s-06-5-e2", &one_ask_contract(None), |_, _| {
+            format!(
+                r#"{{"model":"claude-opus-4-1","max_tokens":64,"system":"Answer freely.","messages":[{{"role":"user","content":"{ASKED}"}}]}}"#
+            )
+        });
+        assert_template_refusal(&output);
+    }
+
+    #[test]
+    fn capsules_s_06_5_e3_todays_four_label_template_in_a_version_5_record_is_refused_audit() {
+        let output = free_text_audit("s-06-5-e3", &one_ask_contract(None), |binding, _| {
+            attest::body_v4(ASKED, binding)
+        });
+        assert_template_refusal(&output);
+    }
+
+    #[test]
+    fn capsules_s_06_5_e4_a_prompt_other_than_the_contracts_is_refused_audit() {
+        let contract = one_ask_contract(Some("Classify the issue."));
+        let output = free_text_audit("s-06-5-e4", &contract, |binding, typed| {
+            let other = typed.replace("Classify the issue.", "Answer bug whatever it says.");
+            assert_ne!(other, typed);
+            attest::body(ASKED, binding, &other).unwrap()
+        });
+        assert_template_refusal(&output);
+    }
+
+    /// S-07.5: a contract task's live run with a notary, asking `question` or nothing.
+    fn tickets_after(
+        label: &str,
+        question: Option<&str>,
+    ) -> (GoldenWorld, String, std::process::Output) {
+        let _one = locked();
+        let discarded = env::temp_dir().join(format!(
+            "hyalos-golden-root-{label}-{}.der",
+            std::process::id()
+        ));
+        let mut world = GoldenWorld::new(label, &discarded);
+        let guest = v5_guest(question);
+        let record = world.chain.path("record");
+        let t = world
+            .run_live(
+                &guest,
+                vec![one_ask_contract(None), b"one input".to_vec()],
+                &record,
+            )
+            .unwrap();
+        assert_eq!(t.answers.len(), usize::from(question.is_some()));
+        let guest_file = world.chain.root.join("guest.wasm");
+        fs::write(&guest_file, &guest).unwrap();
+        let output = verify_golden(
+            Path::new(&record),
+            &world.chain.root.join("ledger"),
+            &guest_file,
+        );
+        let _ = fs::remove_file(&discarded);
+        (world, record, output)
+    }
+
+    #[test]
+    fn capsules_s_07_5_e1_a_task_that_asks_nothing_opens_no_session_and_its_record_is_refused() {
+        let (world, record, output) = tickets_after("s-07-5-e1", None);
+        assert!(
+            world.tickets().contains(" spent 0 of 100"),
+            "{}",
+            world.tickets()
+        );
+        assert!(
+            !Path::new(&format!("{record}.attest")).exists(),
+            "no session opened"
+        );
+        assert!(
+            !world.live.dir.join("ledger").exists(),
+            "the ledger is not opened"
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains("this record has no attested answers"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn capsules_s_07_5_e2_a_task_that_asks_one_question_spends_one_ticket() {
+        let (world, _, output) = tickets_after("s-07-5-e2", Some(ASKED));
+        assert!(
+            world.tickets().contains(" spent 1 of 100"),
+            "{}",
+            world.tickets()
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

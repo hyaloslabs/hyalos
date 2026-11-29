@@ -18,7 +18,7 @@ pub mod report;
 #[cfg(feature = "spike-contract")]
 pub mod spike_contract;
 
-pub use answers::{Attempt, Verifier, Witnessed, check_answer, witnessed};
+pub use answers::{Attempt, Verifier, Witnessed, check_answer, record_contract, witnessed};
 pub use audit::{AuditInputs, Verdict, audit_record, check, claim_of, notary_key_text};
 pub use chain::{Audited, Auditor, Claim, LogSource, REKOR_KEY, public_der, signature_verifies};
 pub use contract::{AnswerType, Contract, MAX_CONTRACT, QUESTION_CEILING, SOURCE_CAP, Schema};
@@ -28,7 +28,7 @@ pub use record::*;
 pub use replay::{
     Asked, Grants, Host, ReplaySource, Source, execute_with, in_process, replay, replay_with,
 };
-pub use report::{HIDDEN_BYTES_LIMIT, attested_report, audit_report, utc};
+pub use report::{HIDDEN_BYTES_LIMIT, RUNTIME_LIMIT, attested_report, audit_report, utc};
 #[cfg(feature = "spike-contract")]
 pub use spike_contract::SpikeContract;
 

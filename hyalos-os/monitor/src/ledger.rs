@@ -161,7 +161,7 @@ fn read_links(dir: &Path) -> Vec<Vec<u8>> {
 
 #[cfg(all(test, feature = "test-trust"))]
 #[path = "audit_tests.rs"]
-mod audit_tests;
+pub(crate) mod audit_tests;
 
 #[cfg(all(test, feature = "test-trust"))]
 #[path = "forgery_tests.rs"]
