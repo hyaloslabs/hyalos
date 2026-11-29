@@ -12,6 +12,37 @@ use std::{
     sync::Mutex,
 };
 
+/// One declared run: its intent link, its execution, and a result link that says how it ended.
+/// A record is written only for a run that was not refused.
+// Each argument is one part of the declaration its callers already hold apart; gathering them in
+// a type would only move the list. The `live` command calls `declared_run_as` with its version;
+// these tests call it at the current one through this.
+#[allow(clippy::too_many_arguments)]
+fn declared_run(
+    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
+    backend: &Backend,
+    guest: &[u8],
+    inputs: Vec<Vec<u8>>,
+    mode: Mode,
+    salt: &str,
+    record: &str,
+    operator: &str,
+    signed_time: &dyn Fn(usize) -> Option<u64>,
+) -> Result<(Result<Transcript, Reason>, usize), String> {
+    declared_run_as(
+        CURRENT_VERSION,
+        append,
+        backend,
+        guest,
+        inputs,
+        mode,
+        salt,
+        record,
+        operator,
+        signed_time,
+    )
+}
+
 const INTENT: &str = "5f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
 const NAME: &str = "provider.test";
 

@@ -15,6 +15,10 @@
 //! decision: this exact task may have this many attempts. It prints the authorisation's identifier.
 //!
 //! `notary tickets --dir <directory>` prints each authorisation and what has been spent of it.
+//!
+//! `notary public --dir <directory>` prints the public half of the signing key already held in the
+//! directory, the `signing` line a start announces. It makes no key, opens no socket and changes
+//! nothing: with no key there it says so and exits 2, as it does for a key file it cannot use.
 
 // One of the files allowed `unsafe` (`UNSAFE_FILES` in crates/xtask/src/hyalos.rs, ADR-0133).
 #![allow(unsafe_code)]
@@ -1342,10 +1346,48 @@ async fn run() -> Result<()> {
     }
 }
 
+/// `notary public --dir <directory>`: the signing key's public half, read with `read_private`
+/// only, never `signing_key`, which makes a key where there is none (ADR-025 and ADR-036 of
+/// `docs/plans/hyalos-kernel-capsules`). A refusal is one fixed line on standard error, exit 2.
+fn public(mut args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    let refuse = |line: &str| {
+        eprintln!("{line}");
+        std::process::ExitCode::from(2)
+    };
+    let (Some(flag), Some(dir), None) = (args.next(), args.next(), args.next()) else {
+        return refuse("usage: notary public --dir <directory>");
+    };
+    if flag != "--dir" {
+        return refuse("usage: notary public --dir <directory>");
+    }
+    let key = match link::read_private(&Path::new(&dir).join("signing.key"), 32) {
+        Ok(Some(key)) => key,
+        Ok(None) => return refuse("no signing key in this directory"),
+        // The key reader's own fixed messages, which name no byte of the file.
+        Err(error) => return refuse(&error.to_string()),
+    };
+    // `read_private` refuses only a longer file; a shorter one is the notary's own refusal.
+    let public = <[u8; 32]>::try_from(key.as_slice())
+        .ok()
+        .and_then(|key| Secp256k1Signer::new(&key).ok())
+        .map(|signer| hex::encode(signer.verifying_key().data));
+    match public {
+        Some(public) => {
+            println!("{public}");
+            std::process::ExitCode::SUCCESS
+        }
+        None => refuse("cannot use the signing key file"),
+    }
+}
+
 #[tokio::main]
 pub(crate) async fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     let done = match args.peek().map(String::as_str) {
+        Some("public") => {
+            args.next();
+            return public(args);
+        }
         Some("report") => {
             args.next();
             report(args)

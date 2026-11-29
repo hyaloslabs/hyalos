@@ -9,6 +9,8 @@ path = "src/lib.rs"
 doctest = false
 
 [dependencies]
+# `attest check`: one presentation against the real provider roots and a version's template.
+attest-check = { path = "../attest-check" }
 tlsn = { git = "https://github.com/tlsnotary/tlsn", tag = "v0.1.0-beta.1", features = ["mozilla-certs"] }
 anyhow = "1"
 bincode = "1.3"

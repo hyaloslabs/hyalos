@@ -120,6 +120,7 @@ name = "attest"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "attest-check",
  "bincode",
  "futures",
  "hex",

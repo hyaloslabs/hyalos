@@ -980,3 +980,130 @@ fn canary_2_2_an_older_tool_hears_release() {
     assert_eq!(answer, "release");
     assert!(!recorded(&rig.notary.dir));
 }
+
+/// `notary public --dir <dir>` (10.7 of `docs/plans/hyalos-kernel-capsules`).
+fn notary_public(dir: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_notary"))
+        .args(["public", "--dir"])
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn capsules_10_7_notary_public_prints_the_key_the_notary_announced() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("public-key", &[]);
+    let output = notary_public(&rig.notary.dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", rig.notary.signing)
+    );
+    // An empty directory holds no key, and notary public makes none.
+    let empty = rig.file("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let output = notary_public(&empty);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "no signing key in this directory\n"
+    );
+    assert_eq!(
+        std::fs::read_dir(&empty).unwrap().count(),
+        0,
+        "no key was made"
+    );
+}
+
+/// A scratch directory whose `signing.key` is made unusable by `spoil`, and the refusal `notary
+/// public` must give: exit 2, the reader's message, nothing on standard output, nothing changed.
+fn unusable_key(label: &str, spoil: impl FnOnce(&Path, &Path), said: &str) {
+    let scratch = Scratch::new(label);
+    let good = scratch.0.join("good.key");
+    std::fs::write(&good, [7u8; 32]).unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let dir = scratch.0.join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let key = dir.join("signing.key");
+    spoil(&key, &good);
+    let before = std::fs::symlink_metadata(&key).unwrap();
+    let bytes = std::fs::read(&key).ok();
+    let output = notary_public(&dir);
+    assert_eq!(output.status.code(), Some(2), "{label}");
+    assert!(output.stdout.is_empty(), "{label}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{said}\n"),
+        "{label}"
+    );
+    let after = std::fs::symlink_metadata(&key).unwrap();
+    assert_eq!(before.permissions(), after.permissions(), "{label}");
+    assert_eq!(before.file_type(), after.file_type(), "{label}");
+    assert_eq!(
+        std::fs::read(&key).ok(),
+        bytes,
+        "{label}: the file is unchanged"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "{label}: no key was made"
+    );
+}
+
+fn private_file(path: &Path, bytes: &[u8], mode: u32) {
+    std::fs::write(path, bytes).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn capsules_10_7_notary_public_refuses_a_key_open_to_others_open_mode() {
+    unusable_key(
+        "public-open-mode",
+        |key, _| private_file(key, &[7u8; 32], 0o644),
+        "the key file's access is too open",
+    );
+}
+
+#[test]
+fn capsules_10_7_notary_public_refuses_a_key_that_is_a_link() {
+    unusable_key(
+        "public-link",
+        |key, good| std::os::unix::fs::symlink(good, key).unwrap(),
+        "cannot open a key file",
+    );
+}
+
+#[test]
+fn capsules_10_7_notary_public_refuses_a_key_that_is_not_regular() {
+    unusable_key(
+        "public-not-regular",
+        |key, _| std::fs::create_dir(key).unwrap(),
+        "a key file is not a regular file",
+    );
+}
+
+#[test]
+fn capsules_10_7_notary_public_refuses_a_key_too_long() {
+    unusable_key(
+        "public-too-long",
+        |key, _| private_file(key, &[7u8; 33], 0o600),
+        "a key file is too long",
+    );
+}
+
+#[test]
+fn capsules_10_7_notary_public_refuses_a_key_too_short() {
+    unusable_key(
+        "public-too-short",
+        |key, _| private_file(key, &[7u8; 31], 0o600),
+        "cannot use the signing key file",
+    );
+}
