@@ -1,8 +1,11 @@
-# gitleaks (https://github.com/gitleaks/gitleaks): its default rules, minus three keys made for the
+# gitleaks (https://github.com/gitleaks/gitleaks): its default rules, minus several keys made for the
 # tests alone. Each is no real credential:
 # - github-app-test.pem is no App's key (ADR-0044);
 # - the two leaf.key files belong to a localhost certificate issued by "Hyalos test CA (not trusted
 #   anywhere)".
+# - the four private halves under hyalos-os/audit/tests/golden/v5/ (provider-root.key, notary.key,
+#   operator.key and log.key) are keys made for the tests alone: the stand-in key set the golden
+#   version 5 record is signed with, trusted only by a test-trust build (ADR-0139's pack, Slice 9).
 # Add a path here only for a key made for a test, with the reason; never for a real one.
 [extend]
 useDefault = true
@@ -13,4 +16,8 @@ paths = [
   '''^core/hyalos/tests/fixtures/github-app-test\.pem$''',
   '''^core/broker/tests/fixtures/tls/leaf\.key$''',
   '''^crates/sandbox-tools/tests/fixtures/tls/leaf\.key$''',
+  '''^hyalos-os/audit/tests/golden/v5/provider-root\.key$''',
+  '''^hyalos-os/audit/tests/golden/v5/notary\.key$''',
+  '''^hyalos-os/audit/tests/golden/v5/operator\.key$''',
+  '''^hyalos-os/audit/tests/golden/v5/log\.key$''',
 ]

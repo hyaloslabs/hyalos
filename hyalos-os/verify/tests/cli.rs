@@ -186,6 +186,155 @@ fn s_03_1_every_committed_record_gives_its_golden_report() {
         .unwrap();
         assert_eq!(output.stdout, golden, "{dir}");
     }
+    // The golden version 5 records, under their own stand-in key set (Slice 9).
+    for (name, _) in V5_GOLDEN {
+        let output = v5_golden(name);
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
+        assert_eq!(output.stdout, golden, "{name}");
+    }
+}
+
+// Slice 9 of docs/plans/hyalos-kernel-capsules: the golden version 5 set, its key set committed
+// under `audit/tests/golden/v5/` and trusted only by a `test-trust` build (ADR-023, ADR-025,
+// ADR-026 of the pack).
+
+/// The golden version 5 records and the guest each replays on.
+const V5_GOLDEN: [(&str, &str); 2] = [
+    ("triage.record", "../spikes/438/guests/micropython.wasm"),
+    ("digest.record", "guest/digest-v5.wasm"),
+];
+
+/// Python ADR-008's statement, copied from its source, both clauses (ADR-009 of the pack).
+const RUNTIME_LIMIT_LITERAL: &str = "the record proves what the runtime computed from these inputs under this contract; it does not prove the script ran as its source reads, since hostile data may, through the runtime or its limits, have chosen the labels asked, the notification's body or the result, within the contract's grants.";
+
+fn v5_at(name: &str) -> String {
+    at(&format!("audit/tests/golden/v5/{name}"))
+}
+
+/// The test-trust `hyalos-verify` on a golden version 5 record: the golden v5 operator, notary and
+/// log keys, a copy of its stored replies, and the stand-in provider's root and name. Never
+/// `golden/log.pub`, which stays the version 1 to 4 records' log key.
+fn v5_golden(name: &str) -> Output {
+    let guest = V5_GOLDEN.iter().find(|(n, _)| *n == name).unwrap().1;
+    // Tests running at once each take a directory of their own.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let temp = Temp::new(&format!("v5-{name}-{call}"));
+    let replies = temp.path("replies");
+    fs::create_dir_all(&replies).unwrap();
+    for file in fs::read_dir(v5_at("replies")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), temp.0.join("replies").join(file.file_name())).unwrap();
+    }
+    Command::new(env!("CARGO_BIN_EXE_hyalos-verify"))
+        .arg(v5_at(name))
+        .arg(v5_at("replies"))
+        .args(["--operator-public", &v5_at("operator.pub")])
+        .args(["--notary-public", &v5_at("notary.pub")])
+        .args(["--guest", &at(guest)])
+        .env_clear()
+        .env("PATH", env::var("PATH").unwrap())
+        .env("HOME", "/nonexistent")
+        .env("HYALOS_TRUST_LOG_DIR", &replies)
+        .env("HYALOS_TRUST_LOG_KEY", at("audit/tests/golden/v5/log.pub"))
+        .env("HYALOS_TRUST_ROOT", v5_at("provider-root.der"))
+        .env("HYALOS_TRUST_SERVER_NAME", "provider.test")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// A golden version 5 report is byte for byte the committed one, and holds the statement once, on
+/// one line.
+fn v5_report_carries_the_limit(test: &str, name: &str) {
+    if !stand_in(test) {
+        return;
+    }
+    let output = v5_golden(name);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
+    assert_eq!(output.stdout, golden);
+    let text = String::from_utf8(golden).unwrap();
+    assert_eq!(
+        text.lines().filter(|l| *l == RUNTIME_LIMIT_LITERAL).count(),
+        1
+    );
+    assert_eq!(text.matches("the record proves what").count(), 1);
+}
+
+#[test]
+fn capsules_s_06_5_e1_the_golden_triage_record_passes_audit() {
+    if !stand_in("capsules_s_06_5_e1") {
+        return;
+    }
+    let output = v5_golden("triage.record");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.starts_with("audit passed\n"), "{report}");
+    assert!(
+        report.contains("proven: all 40 answers were attested"),
+        "{report}"
+    );
+}
+
+#[test]
+fn capsules_s_10_1_e1_triage_v5_report_carries_the_limit() {
+    v5_report_carries_the_limit("capsules_s_10_1_e1", "triage.record");
+}
+
+#[test]
+fn capsules_s_10_1_e2_digest_v5_report_carries_the_limit() {
+    v5_report_carries_the_limit("capsules_s_10_1_e2", "digest.record");
+}
+
+#[test]
+fn capsules_s_10_2_e1_older_reports_unchanged() {
+    if !stand_in("capsules_s_10_2_e1") {
+        return;
+    }
+    for (dir, notary, legacy) in [
+        ("two-machines", SLICE5, true),
+        ("two-machines-slice5", SLICE5, true),
+        (
+            "two-machines-record",
+            "evidence/out/two-machines-record",
+            false,
+        ),
+        ("two-machines-canary", CANARY, false),
+    ] {
+        let mut one = Check::of(
+            at(&format!("evidence/out/{dir}/record.json")),
+            at("evidence/ledger"),
+        );
+        one.notary = at(&format!("{notary}/notary.pub"));
+        one.legacy = legacy;
+        let output = one.run();
+        assert_eq!(output.status.code(), Some(0), "{dir}: {}", stderr(&output));
+        let golden = fs::read(at(&format!(
+            "audit/tests/golden/evidence-out-{dir}-record.json.report"
+        )))
+        .unwrap();
+        assert_eq!(output.stdout, golden, "{dir}");
+        let text = String::from_utf8(golden).unwrap();
+        assert!(
+            !text.contains("the record proves what the runtime computed"),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
+fn capsules_s_10_3_e1_a_test_trust_verifier_passes_the_golden_record() {
+    if !stand_in("capsules_s_10_3_e1") {
+        return;
+    }
+    let output = v5_golden("triage.record");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("test trust settings: the provider here is a stand-in")
+    );
 }
 
 #[test]

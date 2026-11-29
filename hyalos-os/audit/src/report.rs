@@ -5,6 +5,11 @@ use crate::{Attempt, Audited};
 /// The fifth limit of S-04.5 (ADR-012): verify never sees the bytes a request hides.
 pub const HIDDEN_BYTES_LIMIT: &str = "not proven: the request's hidden bytes are not shown, so the call may have used another credential or carried an added header";
 
+/// What every version 5 report adds (Python ADR-008 of `docs/plans/hyalos-kernel-python`): a
+/// runtime guest's record proves the runtime's computation, not the script as it reads. It is added
+/// for every version 5 pass, whatever the guest (ADR-009 of `docs/plans/hyalos-kernel-capsules`).
+pub const RUNTIME_LIMIT: &str = "the record proves what the runtime computed from these inputs under this contract; it does not prove the script ran as its source reads, since hostile data may, through the runtime or its limits, have chosen the labels asked, the notification's body or the result, within the contract's grants.";
+
 /// What a passing attestation check reports. The limit is part of it, so it cannot be left out.
 pub fn attested_report(answers: usize, test_settings: bool) -> String {
     // A check made against a stand-in says so, and so cannot be read as one about the real provider.
@@ -98,6 +103,9 @@ pub fn audit_report(
         lines.push("not proven: the canary tested one forged shape, with the customer's credential, at the time stated".to_string());
     } else if audited.version == 2 {
         lines.push("not proven: this record has no provider canary".to_string());
+    }
+    if audited.version >= 5 {
+        lines.push(RUNTIME_LIMIT.to_string());
     }
     lines.join("\n")
 }

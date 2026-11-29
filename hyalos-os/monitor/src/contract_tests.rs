@@ -835,3 +835,65 @@ fn capsules_8_3_the_triage_contract_matches_adr_0139() {
     assert_eq!(contract.bytes, bytes);
     assert_eq!(contract.questions, questions);
 }
+
+/// The `bad/` corpus files whose fault is in a schema's type: its shape, bounds or prompt.
+const TYPE_SHAPE_BAD: [&str; 9] = [
+    "choice-0",
+    "choice-17",
+    "choice-name-33",
+    "int-lo-6",
+    "int-max-2147483648",
+    "int-min-past",
+    "prompt-513",
+    "prompt-char",
+    "prompt-default",
+];
+
+/// Each schema's type as `canonical_type` gives it, `{` then the schema's bytes after its name, cut
+/// from the file's own text, so a file `Contract::parse` refuses still gives its types.
+fn written_types(text: &str) -> Vec<String> {
+    let asks = &text[text.find(r#""asks":["#).unwrap()..text.find(r#"],"may_touch""#).unwrap()];
+    asks.split(r#"{"id":"#)
+        .skip(1)
+        .map(|schema| {
+            let after_name = schema.find(r#","name":""#).unwrap() + r#","name":""#.len();
+            let rest = &schema[after_name..];
+            let typed = &rest[rest.find(r#"","#).unwrap() + 2..];
+            format!("{{{}", &typed[..typed.rfind('}').unwrap() + 1])
+        })
+        .collect()
+}
+
+/// 9.1 (design.md §7 R4): the contract's type parser and the attest tool's template builder agree
+/// on the shared corpus. Every good file's every schema type builds a request; every type-shape bad
+/// file is refused by both.
+#[test]
+fn capsules_9_1_the_type_parsers_agree_on_the_corpus() {
+    let binding = attest::binding(&"ab".repeat(32), 0).unwrap();
+    let corpus = root().join("tasks/corpus");
+    let mut good = 0;
+    for entry in fs::read_dir(corpus.join("good")).unwrap() {
+        let path = entry.unwrap().path();
+        let contract = Contract::parse(&fs::read(&path).unwrap()).unwrap();
+        for schema in &contract.asks {
+            let typed = String::from_utf8(contract.canonical_type(schema.id).unwrap()).unwrap();
+            assert!(
+                attest::body("", &binding, &typed).is_ok(),
+                "{}: {typed}",
+                path.display()
+            );
+            good += 1;
+        }
+    }
+    assert!(good > 0);
+    for name in TYPE_SHAPE_BAD {
+        let text = fs::read_to_string(corpus.join("bad").join(name)).unwrap();
+        assert!(Contract::parse(text.as_bytes()).is_none(), "{name}");
+        assert!(
+            written_types(&text)
+                .iter()
+                .any(|typed| attest::body("", &binding, typed).is_err()),
+            "{name}: attest::body builds every type"
+        );
+    }
+}

@@ -20,6 +20,14 @@ macro_rules! refused {
 }
 
 pub const REKOR: &str = "https://rekor.sigstore.dev/api/v1";
+
+/// The newest link version this build reads. A version 5 run's links are read only by a
+/// `test-trust` build until `hyalos.abi/2` is pinned, as its record is (ADR-0138).
+#[cfg(feature = "test-trust")]
+const LINK_VERSION_MAX: u64 = 5;
+#[cfg(not(feature = "test-trust"))]
+const LINK_VERSION_MAX: u64 = 4;
+
 /// The public key of the log at `REKOR`, from Sigstore's trusted root
 /// (`core/hyalos/tests/fixtures/marketplace-r10/trusted-root.json:107`). Its SHA-256 is the log ID.
 pub const REKOR_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==";
@@ -536,7 +544,10 @@ impl Auditor {
         }
         // A link of a version this program does not know could mean anything, so none is read past.
         for (seq, link) in parsed.iter().enumerate() {
-            if !matches!(link["v"].as_u64(), Some(1..=4)) {
+            if !link["v"]
+                .as_u64()
+                .is_some_and(|v| (1..=LINK_VERSION_MAX).contains(&v))
+            {
                 return Err(refused!("link {seq}: its version is not known"));
             }
         }
@@ -601,7 +612,9 @@ impl Auditor {
         let fingerprint = sha(&self.operator);
         if let Some(seq) = parsed.iter().position(|l| {
             l["kind"] == "intent"
-                && matches!(l["v"].as_u64(), Some(2..=4))
+                && l["v"]
+                    .as_u64()
+                    .is_some_and(|v| (2..=LINK_VERSION_MAX).contains(&v))
                 && l["operator"] != json!(fingerprint)
         }) {
             return Err(refused!(

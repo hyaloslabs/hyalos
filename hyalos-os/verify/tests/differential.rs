@@ -270,7 +270,7 @@ fn s_04_3_e1_e2_p256_and_openssl_agree_on_every_stored_signature() {
     replies(&root().join("evidence"), &mut files);
     replies(&root().join("verify/tests/fixtures"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 396, "the committed log replies");
+    assert_eq!(files.len(), 400, "the committed log replies");
     let (mut accepted, mut refused, mut altered, mut unreadable) = (0, 0, 0, 0);
     let mut ledger = 0;
     for file in &files {

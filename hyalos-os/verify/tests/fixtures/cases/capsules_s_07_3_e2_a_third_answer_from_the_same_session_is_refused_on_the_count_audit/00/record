@@ -1,0 +1,40 @@
+{
+  "version": 5,
+  "abi": "hyalos.abi/2",
+  "profile": "hyalos.profile/2",
+  "task": "2b0a4471ce905c787dc8de6f629e3d31b0b7e10d1c51acbc14b9ad1d3628ab7d",
+  "guest_sha256": "f7d16d42d7fa7f810e9073b80a5500221a56cd317b19ab07797bd969d19a8dfd",
+  "inputs_hex": [
+    "7b2261736b73223a5b7b226964223a302c226e616d65223a22636c617373696679222c2274797065223a2263686f696365222c2263686f69636573223a5b22627567222c2266656174757265222c227365637572697479222c226f74686572225d7d5d2c226d61795f746f756368223a5b5d2c227175657374696f6e73223a322c22636f6465223a302c2261636365707473223a7b227265636f726473223a312c227265636f72645f6279746573223a36342c226279746573223a36347d2c2272657475726e73223a7b226279746573223a31367d7d",
+    "6f6e6520696e707574"
+  ],
+  "answers": [
+    {
+      "schema": 0,
+      "question_sha256": "d16846b2e7d654c22d9138b6ebb9e1314a916ad72b768bb18dc1dc2deb807b45",
+      "label": 0,
+      "model": "standin",
+      "response_id": "msg_standin",
+      "attestation": "8bd99734dca47d3939af92d9f12263649c105bf9071e4b31f812390da771c2e5"
+    },
+    {
+      "schema": 0,
+      "question_sha256": "dbc1d833fe1ef964141015b4dc76b0a8788ae8c4f23e8689c84fe77efb3829cd",
+      "label": 0,
+      "model": "standin",
+      "response_id": "msg_standin",
+      "attestation": "2a71c2c04d646ddf23f92d48837d622a842de82c89d611732762dbd958b84ace"
+    },
+    {
+      "schema": 0,
+      "question_sha256": "9f12496a63be70e003e3800a6924d07e61ff7db6776fa424177e85e3e1533eea",
+      "label": 0,
+      "model": "standin",
+      "response_id": "msg_standin",
+      "attestation": "2a6e78b22751d0718ae97c9504ecb8b8d46a4ddd402fdea3eb30d197b215465c"
+    }
+  ],
+  "effects": [],
+  "result_hex": "00",
+  "fuel_used": 194
+}

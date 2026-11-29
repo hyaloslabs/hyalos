@@ -1,5 +1,6 @@
 //! Holding each model answer to what the trusted notary saw.
 
+use crate::contract::{AnswerType, Contract};
 use crate::failure::Failure;
 use crate::files::{FileError, FileKind, Files};
 use crate::record::*;
@@ -130,6 +131,31 @@ pub fn check_answer(
     Ok(())
 }
 
+/// What a version 5 record's contract, its record 0, grants; `None` below version 5. A contract
+/// that does not parse is refused.
+pub fn record_contract(t: &Transcript) -> Result<Option<Contract>, Failure> {
+    if t.version < 5 {
+        return Ok(None);
+    }
+    t.inputs_hex
+        .first()
+        .and_then(|hex| unhex(hex))
+        .and_then(|bytes| Contract::parse(&bytes))
+        .map(Some)
+        .ok_or_else(|| Failure::refused("the record's contract does not parse"))
+}
+
+/// A version 5 answer as the notary saw it: its closed value, as JSON, by the contract's type.
+/// `Null` for a label outside the type, which no seen value equals.
+fn closed_value(answer_type: &AnswerType, label: i32) -> serde_json::Value {
+    match answer_type {
+        _ if !answer_type.holds(label) => serde_json::Value::Null,
+        AnswerType::Bool => serde_json::json!(label == 1),
+        AnswerType::Int { .. } => serde_json::json!(label),
+        AnswerType::Choice(words) => serde_json::json!(words[label as usize]),
+    }
+}
+
 /// The attempt the notary signed for a run: one exact value, carried by every answer.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Attempt {
@@ -180,6 +206,7 @@ pub fn witnessed(
     if t.answers.is_empty() {
         return Err("this record has no attested answers".into());
     }
+    let contract = record_contract(t)?;
     let mut run = chain.map(|(intent, _)| intent.to_string());
     let (mut lines, mut test_settings, mut attempt, mut oldest_pass) =
         (Vec::new(), false, None::<Attempt>, None::<u64>);
@@ -215,6 +242,27 @@ pub fn witnessed(
                     }
                 )
             })?;
+        // A version 5 answer was asked as its contract's type: the template the audit rebuilds from
+        // that type must be the request, and the closed value seen must be the record's label.
+        let mut seen = seen;
+        if let Some(contract) = &contract {
+            let schema = contract.schema(answer.schema);
+            let typed = contract.canonical_type(answer.schema);
+            if schema.is_none()
+                || seen["answer_type"].as_str().map(str::as_bytes) != typed.as_deref()
+            {
+                return Err(refused!(
+                    "answer {index}: the request is not this version's closed-type template"
+                ));
+            }
+            let held =
+                schema.is_some_and(|s| seen["label"] == closed_value(&s.answer, answer.label));
+            seen["label"] = if held {
+                serde_json::json!(answer.label)
+            } else {
+                serde_json::Value::Null
+            };
+        }
         let named =
             run.get_or_insert_with(|| seen["intent_hash"].as_str().unwrap_or_default().to_string());
         check_answer(&seen, answer, index, named, chain.map(|(_, window)| window))?;

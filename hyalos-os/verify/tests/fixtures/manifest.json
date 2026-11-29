@@ -641,6 +641,15 @@
         }
       ],
       "test": "s_02_6_e2_a_version_4_record_with_its_profile_changed_is_refused"
+    },
+    {
+      "cases": [
+        {
+          "check": "the record holds 3 answers, more than its contract's 2 questions",
+          "id": "capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_count_audit/00"
+        }
+      ],
+      "test": "capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_count_audit"
     }
   ],
   "outside": [

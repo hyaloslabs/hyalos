@@ -38,6 +38,9 @@ use std::{
 /// A run's host, with this program's sources of answers.
 pub(crate) type Host = hyalos_audit::Host<Mode>;
 
+// A test build's `Live` carries the program it notifies with (`notify_program`), which takes it
+// past the lint's size limit; a default build's does not.
+#[cfg_attr(test, allow(clippy::large_enum_variant))]
 pub(crate) enum Mode {
     Record {
         seed: u64,
@@ -617,14 +620,49 @@ fn declared_run(
     backend: &Backend,
     guest: &[u8],
     inputs: Vec<Vec<u8>>,
+    mode: Mode,
+    salt: &str,
+    record: &str,
+    operator: &str,
+    signed_time: &dyn Fn(usize) -> Option<u64>,
+) -> Result<(Result<Transcript, Reason>, usize), String> {
+    declared_run_as(
+        CURRENT_VERSION,
+        append,
+        backend,
+        guest,
+        inputs,
+        mode,
+        salt,
+        record,
+        operator,
+        signed_time,
+    )
+}
+
+/// `declared_run` at `version`, its links and record of that version, as `execute_as` sits beside
+/// `execute`. Before `hyalos.abi/2` is pinned only test code runs version 5 (ADR-0138).
+#[allow(clippy::too_many_arguments)]
+fn declared_run_as(
+    version: u32,
+    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
+    backend: &Backend,
+    guest: &[u8],
+    inputs: Vec<Vec<u8>>,
     mut mode: Mode,
     salt: &str,
     record: &str,
     operator: &str,
     signed_time: &dyn Fn(usize) -> Option<u64>,
 ) -> Result<(Result<Transcript, Reason>, usize), String> {
-    let task = current_task(&sha(guest), &inputs).ok_or("the guest's hash is unreadable")?;
-    let intent = serde_json::json!({"v": CURRENT_VERSION, "kind": "intent", "task": task, "guest_sha256": sha(guest), "operator": operator});
+    let named = (version >= 4).then_some(hyalos_profile::CURRENT.name);
+    let task = if version == CURRENT_VERSION {
+        current_task(&sha(guest), &inputs)
+    } else {
+        hyalos_audit::task_for(version, named, &sha(guest), &inputs)
+    }
+    .ok_or("the guest's hash is unreadable")?;
+    let intent = serde_json::json!({"v": version, "kind": "intent", "task": task, "guest_sha256": sha(guest), "operator": operator});
     let (intent_seq, intent_hash) = append(intent).map_err(|r| format!("{r:?}"))?;
     // The run is declared. From here every attested call names it.
     if let Mode::Live(live) = &mut mode {
@@ -635,7 +673,7 @@ fn declared_run(
     let outcome = if no_notary {
         Err(Reason::NotaryUnreachable)
     } else {
-        execute(backend, guest, inputs, mode)
+        execute_as(version, backend, guest, inputs, mode)
     };
     let (state, commitment) = match &outcome {
         Ok(t) => (
@@ -649,7 +687,7 @@ fn declared_run(
         ),
         Err(reason) => (format!("refused:{reason:?}"), String::new()),
     };
-    let result = serde_json::json!({"v": CURRENT_VERSION, "kind": "result", "intent": intent_hash, "outcome": state, "transcript": commitment});
+    let result = serde_json::json!({"v": version, "kind": "result", "intent": intent_hash, "outcome": state, "transcript": commitment});
     // The record and salt are on disk before the public log commits to them, and take their
     // names only after it has.
     let (pending_record, pending_salt) = (

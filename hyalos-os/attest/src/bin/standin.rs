@@ -15,6 +15,8 @@
 //! `"bug"` give a boolean, a number and a string, and any other text an out-of-type or malformed
 //! reply: the version 5 reply. Without it the reply is `{"label":"bug"}`, versions 1 to 4's.
 //! `--delay <ms>` waits that long after reading a request before replying (design.md §2.11).
+//! `--root-key <file>` signs the root with that PKCS#8 PEM key in place of a fresh one, so a test's
+//! committed root certificate still names the root the leaf is signed by.
 //!
 //! `standin other-release <directory> <operator's transport public key>` is a peer on the link
 //! that runs another release: it prints `transport <key>` and `listening <address>`, and answers
@@ -68,6 +70,8 @@ struct Controls {
     /// The raw JSON of a version 5 reply's `answer`.
     answer: Option<String>,
     delay: Option<std::time::Duration>,
+    /// A PKCS#8 PEM file holding the root's key.
+    root_key: Option<String>,
 }
 
 fn controls(mut args: impl Iterator<Item = String>) -> Result<Controls, Failure> {
@@ -95,6 +99,7 @@ fn controls(mut args: impl Iterator<Item = String>) -> Result<Controls, Failure>
             }
             "--quiet" => controls.quiet = true,
             "--drop" => controls.drop = true,
+            "--root-key" => controls.root_key = Some(args.next().ok_or("--root-key needs a file")?),
             "--answer" => controls.answer = Some(args.next().ok_or("--answer needs a value")?),
             "--delay" => {
                 let ms: u64 = args.next().ok_or("--delay needs milliseconds")?.parse()?;
@@ -106,8 +111,11 @@ fn controls(mut args: impl Iterator<Item = String>) -> Result<Controls, Failure>
     Ok(controls)
 }
 
-fn acceptor(root_file: &str, name: &str) -> Result<TlsAcceptor, Failure> {
-    let root_key = KeyPair::generate()?;
+fn acceptor(root_file: &str, name: &str, root_key: Option<&str>) -> Result<TlsAcceptor, Failure> {
+    let root_key = match root_key {
+        Some(file) => KeyPair::from_pem(&std::fs::read_to_string(file)?)?,
+        None => KeyPair::generate()?,
+    };
     let mut root = CertificateParams::new(Vec::<String>::new())?;
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     root.key_usages = vec![
@@ -253,7 +261,11 @@ async fn main() -> Result<(), Failure> {
         return Err("usage: standin <root file> <server name>".into());
     };
     let controls = controls(args.iter().skip(3).cloned())?;
-    let acceptor = acceptor(root_file, controls.present.as_deref().unwrap_or(name))?;
+    let acceptor = acceptor(
+        root_file,
+        controls.present.as_deref().unwrap_or(name),
+        controls.root_key.as_deref(),
+    )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     println!("listening {}", listener.local_addr()?);
     stop_with_stdin();

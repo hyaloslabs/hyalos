@@ -21,6 +21,11 @@ base64 = "0.22"
 landlock = "=0.4.4"
 seccompiler = { version = "=0.5.0", default-features = false }
 
+[dev-dependencies]
+# The version 5 request bodies the S-06.5 audit tests send, and 9.1's agreement of the two type
+# parsers (Slice 9 of docs/plans/hyalos-kernel-capsules). Not a normal dependency.
+attest = { path = "../attest" }
+
 [features]
 # The stand-in log and provider settings, for this program's tests.
 test-trust = ["hyalos-audit/test-trust"]
