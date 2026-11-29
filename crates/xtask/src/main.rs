@@ -380,6 +380,7 @@ fn core_lines(root: &Path) -> Result<(), String> {
     let core = root.join("core");
     let mut per_crate: BTreeMap<String, usize> = BTreeMap::new();
     let mut per_part: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut hidden = Vec::new();
     let mut files = Vec::new();
     collect(&core, &mut files).map_err(|e| format!("could not read core/: {e}"))?;
     for file in files {
@@ -395,18 +396,25 @@ fn core_lines(root: &Path) -> Result<(), String> {
         let in_src = parts.next().is_some_and(|c| c.as_os_str() == "src");
         // Only what is counted is read, so a binary test fixture under core/ is not an error.
         let read = || fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()));
+        let rel = rel.to_string_lossy().replace('\\', "/");
         let n = match ext {
-            "rs" if in_src => count_rust(&read()?),
+            "rs" if in_src => {
+                let text = read()?;
+                hidden.extend(hidden_in_core(&rel, &text));
+                count_rust(&text)
+            }
             "cedar" | "cedarschema" => count_cedar(&read()?),
             _ => 0,
         };
         *per_crate.entry(krate).or_default() += n;
-        let rel = rel.to_string_lossy().replace('\\', "/");
         for (part, _) in PART_BUDGETS {
             if rel.starts_with(&format!("{part}/")) {
                 *per_part.entry(part).or_default() += n;
             }
         }
+    }
+    if !hidden.is_empty() {
+        return Err(format!("{}\n(ADR-0017)", hidden.join("\n")));
     }
     let total: usize = per_crate.values().sum();
     let mut over = Vec::new();
@@ -455,6 +463,15 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The finding for a counted file under `core/` (`rel` is relative to it) with code after its first
+/// `#[cfg(test)]` that is not a test module: `count_rust` would leave that code out of the budget
+/// (#487). The rules are hyalOS's own (`hyalos::hidden_after_test`, ADR-0133).
+fn hidden_in_core(rel: &str, text: &str) -> Option<String> {
+    hyalos::hidden_after_test(text).map(|at| {
+        format!("core/{rel}:{at}: code after #[cfg(test)] is not counted; move it above the tests")
+    })
 }
 
 /// Non-blank, non-comment lines up to the file's `#[cfg(test)]` module, which clippy requires to come last.
@@ -726,6 +743,29 @@ mod tests {
     fn rust_lines_skip_blanks_comments_and_the_test_module() {
         let src = "//! doc\n\nfn a() {}\n    // note\nfn b() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
         assert_eq!(count_rust(src), 2);
+    }
+
+    /// #487: code after a test module in `core/` is refused, as it is in `hyalos-os/`.
+    #[test]
+    fn core_lines_refuse_code_after_a_test_module() {
+        let ok = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+        assert_eq!(hidden_in_core("engine/src/lib.rs", ok), None);
+        assert_eq!(
+            hidden_in_core(
+                "engine/src/lib.rs",
+                "#[cfg(test)]\nmod tests;\n\npub fn real() {}\n"
+            )
+            .as_deref(),
+            Some(
+                "core/engine/src/lib.rs:4: code after #[cfg(test)] is not counted; move it above the tests"
+            )
+        );
+    }
+
+    /// #487: no file the trusted core's count reads hides code after its tests.
+    #[test]
+    fn the_trusted_core_hides_no_code_after_its_tests() {
+        assert_eq!(core_lines(&repo_root()), Ok(()));
     }
 
     #[test]

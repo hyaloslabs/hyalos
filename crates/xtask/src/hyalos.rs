@@ -83,7 +83,9 @@ pub fn hidden_findings(files: &[(String, String)]) -> Vec<String> {
     out
 }
 
-fn hidden_after_test(text: &str) -> Option<usize> {
+/// The line of the first code after the file's first `#[cfg(test)]` that is not a test module,
+/// by the rules `hidden_findings` gives. The trusted core's count uses it too (#487).
+pub fn hidden_after_test(text: &str) -> Option<usize> {
     let lines: Vec<&str> = text.lines().collect();
     let first = lines.iter().position(|l| l.starts_with("#[cfg(test)]"))?;
     let mut pending = true;

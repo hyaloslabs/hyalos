@@ -259,12 +259,8 @@ only with a new verifier release, which is the operator's decision (ADR-0131).
 
 **Open issues.** Known, tracked, and not fixed by this package:
 
-- #487: the trusted core's line counter, in `crates/xtask`, has no guard against code after
-  `#[cfg(test)]`. hyalOS's own counter has one.
 - #491: the independent review this package is for. Its scope, which #412 asked for, is
   `scope.toml`.
-- #502: `ledger::fixture_tests::local_4_2_generate` sometimes fails on a timing-dependent message
-  (`answer 6` or `answer 7`); a rerun passes.
 
 ## Commit under review
 
