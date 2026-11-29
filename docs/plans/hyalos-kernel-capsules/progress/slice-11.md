@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #518 |
 | **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
@@ -63,7 +63,7 @@ with `HYALOS_REQUIRE_KVM=1` (see **KVM, by CI**).
 | 11.4 | Every version 4 caller names version 4: `execute_v4` in the abi, ring, cpuid, probe, profile, runner, spike and typed tests, `declared_run_as(4, …)` in the live tests, `4` in the forgery worlds, `task_v4` for the notary's version 4 authorisation. `python_s_01_4_e2` and every version 1 to 4 pin and record pass, and the spike-contract workspace run passes |
 | 11.5 | `capsules_11_5_the_digest_guest_holds_the_committed_digest_contract`: the contract's bytes occur once in `digest-v5.wasm` |
 | 11.6 | `capsules_11_6_the_contracts_match_adr_0139`: triage (200, 720, 144,000, 200), digest (200, 16,384, 3,276,800, 200) |
-| 11.7 | Not yet: the developer's step D lines (**Blocked on**) |
+| 11.7 | The developer removed the measurement's copies on `bot1`; the step D line is under **Blocked on** |
 
 The Verify lines that need no KVM, run here:
 
@@ -145,3 +145,8 @@ them (it has no `/dev/kvm`).
 Slice 10's setup step D (11.7; ADR-041, ADR-042). The developer removes the measurement's copies on
 `bot1` and writes the one-process line into this file, by path only. The executor never writes the
 line or deletes anything. The slice stays `blocked` until the line is here.
+
+The developer removed the files on `bot1` on 2026-11-29 and asked the executor to record the line in
+their place; the executor deleted nothing and read none of the files.
+
+Step D, one process: removed /home/chad/.local/state/hyalos-measure/home-2-OTOT/.config/hyalos-spike/anthropic.key, /home/chad/.local/state/hyalos-measure/home-2-OTOT/.config/hyalos-spike/operator-transport.key, /home/chad/.local/state/hyalos-measure/notary-state, /home/chad/.local/state/hyalos-measure/home-1-8qit
