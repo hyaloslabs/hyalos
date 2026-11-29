@@ -97,8 +97,8 @@ this host; CI runs each line with them (below).
 - The CI step line: `1`. `.gitleaks.toml`'s `golden/v5` paths: `4`. `golden/v5/log.pub` in
   `cli.rs`: `1`. The statement in `triage.record.report`: `1`.
 - `git status --porcelain -- hyalos-os/audit/tests/golden` after the test runs: no change to a
-  committed file. The `git ls-files` counts and the `git diff --diff-filter=MD` line are run on the
-  commit (below).
+  committed file. On the commit: the key set's `git ls-files` `8`, the records and reports `4`,
+  `replies/` `8`, and `git diff --exit-code --diff-filter=MD origin/main...HEAD -- …/golden` exit 0.
 - clippy, default, test features and spike features: exit 0. `cargo fmt --all --check` in
   `hyalos-os/` and at the root: exit 0.
 - The workspace runs, each exit 0 with every binary `test result: ok` and no `skipped:` line: the
