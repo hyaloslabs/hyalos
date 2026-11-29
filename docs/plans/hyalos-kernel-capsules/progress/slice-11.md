@@ -118,8 +118,8 @@ them (it has no `/dev/kvm`).
   a version 4 run of them writes the same transcript, and it runs `bench` on the framed file.
 - The default commands that ran `digest.wasm` over `issues.tsv` in tests now run `digest-v5.wasm`
   over the digest contract and the issue lines: `live_command` and `record_s_02_3_e1` in
-  `live_tests.rs`, the live runner test in `runner_tests.rs`, and `release_switches.rs`'s `issues()`
-  and `run`.
+  `live_tests.rs`, the live runner test in `runner_tests.rs`, `confine_tests.rs`'s
+  `refused_commands` (a KVM test, found by CI), and `release_switches.rs`'s `issues()` and `run`.
 - 11.7: Slice 10 measured the one-process path only (its progress file, Deviations), so no
   two-machine step D line can exist, and 11.7's grep can give 1, not 2.
 
