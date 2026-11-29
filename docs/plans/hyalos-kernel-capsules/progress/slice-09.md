@@ -112,7 +112,11 @@ this host; CI runs each line with them (below).
 
 ### KVM, by CI
 
-Recorded from the PR's CI run in a later commit.
+Run 46207824290 on `de47e90`, conclusion `success`. Both `hyalos-os` jobs, 141174502677 (`Test
+the workspace`, then `Test the audit's default build`) and 141174502697 (`Test the workspace with
+the spike contract`), ran with `HYALOS_REQUIRE_KVM: 1`. Each log shows this slice's tests `ok`: 22
+in the first, which includes S-10.3.e2 and e3 from the new default-build step, and 20 in the
+second. Neither log has a `FAILED` or `skipped:` line.
 
 ## Deviations
 
