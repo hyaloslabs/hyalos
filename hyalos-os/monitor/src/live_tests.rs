@@ -3,7 +3,7 @@
 //! provider or the public log, and every key and credential is made up in a temporary directory.
 
 use super::*;
-use crate::inputs_tests::{fixture_lines, framed_fixture};
+use crate::inputs_tests::fixture_lines;
 use crate::live::{Attest, Live};
 use std::{
     io::{BufRead, BufReader},
@@ -12,11 +12,12 @@ use std::{
     sync::Mutex,
 };
 
-/// One declared run: its intent link, its execution, and a result link that says how it ended.
-/// A record is written only for a run that was not refused.
+/// One declared version 4 run, on a version 4 guest and line inputs: its intent link, its
+/// execution, and a result link that says how it ended. A record is written only for a run that
+/// was not refused.
 // Each argument is one part of the declaration its callers already hold apart; gathering them in
-// a type would only move the list. The `live` command calls `declared_run_as` with its version;
-// these tests call it at the current one through this.
+// a type would only move the list. The `live` command calls `declared_run_as` at the current
+// version; these tests hold version 4's runs through this (11.4).
 #[allow(clippy::too_many_arguments)]
 fn declared_run(
     append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
@@ -30,7 +31,7 @@ fn declared_run(
     signed_time: &dyn Fn(usize) -> Option<u64>,
 ) -> Result<(Result<Transcript, Reason>, usize), String> {
     declared_run_as(
-        CURRENT_VERSION,
+        4,
         append,
         backend,
         guest,
@@ -194,7 +195,8 @@ impl Rig {
             .arg(self.dir.join("notary"))
             .args([
                 "--task",
-                &crate::current_task(&guest, &inputs).unwrap(),
+                // These runs are version 4 (11.4): the task they declare is version 4's.
+                &crate::task_v4(hyalos_profile::CURRENT.name, &guest, &inputs).unwrap(),
                 "--attempts",
                 "100",
             ])
@@ -780,9 +782,13 @@ fn record_s_01_9_e2_a_version_2_transcript_naming_another_task_is_refused() {
 
 #[test]
 fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
+    // Since `hyalos.abi/2` is pinned, `live` runs version 5, so this is a version 5 run of the
+    // version 5 digest guest under its contract (Slice 11).
     let rig = Rig::new("r-02-3-e1");
-    let guest_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm");
-    let inputs_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/fixtures/issues.tsv");
+    let guest_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest-v5.wasm");
+    let inputs = crate::contract_tests::digest_inputs();
+    let inputs_file = rig.dir.join("digest.inputs");
+    fs::write(&inputs_file, crate::inputs::frame(&inputs)).unwrap();
     let program = env::current_exe()
         .unwrap()
         .parent()
@@ -794,7 +800,7 @@ fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
     let printed = Command::new(program)
         .arg("task")
         .arg(&guest_file)
-        .arg(framed_fixture(&inputs_file, &rig.dir))
+        .arg(&inputs_file)
         .env_clear()
         .output()
         .unwrap();
@@ -805,9 +811,9 @@ fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
         links.push(link);
         Ok((links.len() - 1, hash))
     };
-    let inputs = fixture_lines(&inputs_file);
     // This test reads the intent link; how the run then ended is not what it checks.
-    let _ = declared_run(
+    let _ = declared_run_as(
+        CURRENT_VERSION,
         &mut append,
         &Backend::Process,
         &fs::read(&guest_file).unwrap(),
@@ -830,7 +836,7 @@ fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
     );
     assert_eq!(
         (links[0]["v"].as_u64(), links[1]["v"].as_u64()),
-        (Some(4), Some(4))
+        (Some(5), Some(5))
     );
 }
 
@@ -951,17 +957,21 @@ fn live_command(
         .unwrap()
         .join("task-kernel");
     assert!(program.exists(), "the monitor is not built");
-    // The framed fixture goes beside the run's directory, which must stay empty.
+    // The framed inputs go beside the run's directory, which must stay empty. `live` runs version
+    // 5, so they are the version 5 digest guest's: its contract, then the fixture's lines.
     let beside = dir.with_extension("inputs");
     fs::create_dir_all(&beside).unwrap();
+    let inputs = beside.join("digest.inputs");
+    fs::write(
+        &inputs,
+        crate::inputs::frame(&crate::contract_tests::digest_inputs()),
+    )
+    .unwrap();
     let mut command = Command::new(program);
     command
         .arg("live")
-        .arg(root.join("guest/digest.wasm"))
-        .arg(framed_fixture(
-            &root.join("evidence/fixtures/issues.tsv"),
-            &beside,
-        ))
+        .arg(root.join("guest/digest-v5.wasm"))
+        .arg(&inputs)
         .arg(&record)
         .arg(repo)
         .arg("1")
@@ -1044,17 +1054,70 @@ fn core_s_04_5_a_configured_kernel_lets_a_real_repository_through() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+// Slice 11 of docs/plans/hyalos-kernel-capsules: the live deadline at the measured call time
+// (design.md §2.8; S-08.3).
+
+/// S-08.3.e1, enforced side: at a literal call time of 7.42 s, 200 questions give the L term,
+/// `ceil(200 × 7.42 × 1.5)` = 2,226 s, over 600 and 95; and at the measured `CALL_SECONDS` the
+/// deadline for the ceiling is the formula and leaves room for every call.
+#[test]
+fn capsules_s_08_3_e1_the_deadline_covers_the_ceiling_at_the_call_time_unit() {
+    use crate::live::{CALL_SECONDS, deadline_with, live_deadline};
+    assert_eq!(deadline_with(1, 200, 7.42), 2226);
+    let c = hyalos_audit::QUESTION_CEILING;
+    let asked = (f64::from(c) * CALL_SECONDS * 1.5).ceil() as u64;
+    let data_term = 35 + 60;
+    assert_eq!(live_deadline(1, c), 600u64.max(data_term).max(asked));
+    assert!(live_deadline(1, c) as f64 >= f64::from(c) * CALL_SECONDS);
+}
+
+/// S-08.3.e1, the wiring: the limit `live` takes reads record 0's contract. Questions 200, code 2
+/// and 3 data records at 7.42 s give 2,226 s, not the 600 s that the input count and one question
+/// would give.
+#[test]
+fn capsules_s_08_3_e1_live_limit_reads_the_contract_unit() {
+    use crate::live::{deadline_with, live_limit_with};
+    let contract =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tasks/triage/contract")).unwrap();
+    let k = hyalos_audit::Contract::parse(&contract).unwrap();
+    assert_eq!((k.questions, k.code), (200, 2));
+    let mut inputs = vec![contract, b"sdk".to_vec(), b"script".to_vec()];
+    inputs.extend([b"1\ta".to_vec(), b"2\tb".to_vec(), b"3\tc".to_vec()]);
+    let limit = live_limit_with(&inputs, 7.42).as_secs();
+    assert_eq!(limit, 2226);
+    assert!(limit > 600);
+    assert_eq!(deadline_with(inputs.len(), 1, 7.42), 600);
+    assert_ne!(limit, deadline_with(inputs.len(), 1, 7.42));
+}
+
+/// S-08.3.e2, unit: L = 200 with one data record, at the committed `CALL_SECONDS` of 2.96 s, gives
+/// `ceil(200 × 2.96 × 1.5)` = 888 s, hand-computed, and 200 calls at 1.4 × `CALL_SECONDS` end
+/// before it.
+#[test]
+fn capsules_s_08_3_e2_two_hundred_slow_calls_end_before_the_deadline_unit() {
+    use crate::live::{CALL_SECONDS, live_deadline};
+    assert_eq!(CALL_SECONDS, 2.96);
+    assert_eq!(live_deadline(1, 200), 888);
+    const { assert!(200.0 * 1.4 * CALL_SECONDS < 888.0) };
+}
+
+/// S-08.3.e3: one question over 40 data records keeps today's deadline, `max(600, 40 × 35 + 60)`.
+#[test]
+fn capsules_s_08_3_e3_one_question_over_40_records_keeps_todays_deadline() {
+    assert_eq!(crate::live::live_deadline(40, 1), 1460);
+}
+
 // Slice 9 of docs/plans/hyalos-kernel-capsules: version 5 runs under the committed stand-in key set
 // in `hyalos-os/audit/tests/golden/v5/` (ADR-023, ADR-025, ADR-026 of the pack), in process,
 // never the `live` command. The golden generator, S-06.5.e2 to e4 and S-07.5.
 // They need the stand-in trust settings and the chain rig, so a build without `test-trust` has none.
 #[cfg(feature = "test-trust")]
-mod golden_v5 {
+pub(crate) mod golden_v5 {
     use super::*;
     use crate::ledger::audit_tests::Rig as ChainRig;
 
     /// A file of the committed golden version 5 set.
-    fn golden(name: &str) -> PathBuf {
+    pub(crate) fn golden(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../audit/tests/golden/v5")
             .join(name)
@@ -1137,7 +1200,7 @@ mod golden_v5 {
 
     /// The test-trust `hyalos-verify` on a record against the golden key set: its links in `links`, and
     /// the stand-in log's stored replies a scratch copy of them.
-    fn verify_golden(record: &Path, links: &Path, guest: &Path) -> std::process::Output {
+    pub(crate) fn verify_golden(record: &Path, links: &Path, guest: &Path) -> std::process::Output {
         let replies = env::temp_dir().join(format!(
             "hyalos-golden-replies-{}-{}",
             record.file_name().unwrap().to_str().unwrap(),
@@ -1182,6 +1245,11 @@ mod golden_v5 {
         /// `root_out` is where `standin` writes the root certificate it starts with: the committed one
         /// only when it is absent, so a re-pin never rewrites it.
         fn new(label: &str, root_out: &Path) -> Self {
+            Self::with_controls(label, root_out, &[])
+        }
+
+        /// The same world, its stand-in started with these further controls.
+        fn with_controls(label: &str, root_out: &Path, controls: &[&str]) -> Self {
             let mut live = Rig::new(label);
             let mut command = Command::new(built("standin"));
             command
@@ -1189,7 +1257,8 @@ mod golden_v5 {
                 .arg(NAME)
                 .arg("--root-key")
                 .arg(golden("provider-root.key"))
-                .args(["--answer", r#""bug""#]);
+                .args(["--answer", r#""bug""#])
+                .args(controls);
             let address = live.start(command, &["listening"]).remove(0);
             let root = golden("provider-root.der");
             live.set("HYALOS_TRUST_ROOT", root.display().to_string());
@@ -1698,5 +1767,52 @@ mod golden_v5 {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// S-08.3.e2, integration: a live run under a test contract with one `choice` schema, a limit
+    /// of 5 questions and five data records asks all 5 with the stand-in waiting 1.4 ×
+    /// `CALL_SECONDS` on each, and ends with its result before the deadline `live` gives it.
+    #[test]
+    fn capsules_s_08_3_e2_five_slow_calls_end_before_the_deadline_integration() {
+        use crate::live::{CALL_SECONDS, live_deadline, live_limit};
+        let _one = locked();
+        let label = "s-08-3-e2";
+        let discarded = env::temp_dir().join(format!(
+            "hyalos-golden-root-{label}-{}.der",
+            std::process::id()
+        ));
+        let delay = ((CALL_SECONDS * 1.4) * 1000.0).round() as u64;
+        let delay = delay.to_string();
+        let mut world = GoldenWorld::with_controls(label, &discarded, &["--delay", &delay]);
+        let contract = r#"{"asks":[{"id":0,"name":"classify","type":"choice","choices":["bug","feature","security","other"]}],"may_touch":[],"questions":5,"code":0,"accepts":{"records":5,"record_bytes":64,"bytes":320},"returns":{"bytes":16}}"#;
+        assert!(hyalos_audit::Contract::parse(contract.as_bytes()).is_some());
+        let mut inputs = vec![contract.as_bytes().to_vec()];
+        inputs.extend((0..5).map(|n| format!("{n}\tissue {n}").into_bytes()));
+        let deadline = live_deadline(5, 5);
+        assert_eq!(live_limit(&inputs).as_secs(), deadline);
+        let asks = format!(
+            "(drop (call $infer (i32.const 0) (i32.const 1) (i32.const {})))",
+            ASKED.len()
+        )
+        .repeat(5);
+        let guest = wat::parse_str(format!(
+            r#"(module (import "hyalos" "infer" (func $infer (param i32 i32 i32) (result i32)))
+           (import "hyalos" "return" (func $return (param i32 i32)))
+           (memory (export "memory") 1) (data (i32.const 1) "{ASKED}")
+           (func (export "run") {asks} (call $return (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap();
+        let record = world.chain.path("record");
+        let started = std::time::Instant::now();
+        let t = world.run_live(&guest, inputs, &record).unwrap();
+        let took = started.elapsed();
+        let _ = fs::remove_file(&discarded);
+        assert_eq!(t.answers.len(), 5);
+        assert_eq!(t.result_hex.len(), 2, "the run ended with its result");
+        assert!(
+            took.as_secs() < deadline,
+            "{took:?} is past the {deadline} s deadline"
+        );
+        println!("S-08.3.e2: 5 calls at {delay} ms each took {took:?}, deadline {deadline} s");
     }
 }

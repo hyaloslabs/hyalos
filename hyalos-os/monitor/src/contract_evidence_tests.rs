@@ -3,10 +3,10 @@
 //! generated SDK and script as a version 5 input with `code` 2. Every committed record under
 //! `hyalos-os/evidence/contract/` is run again from its input, compared byte for byte, and replayed,
 //! on the process backend and, where KVM is usable, with the kernel image: `HYALOS_REQUIRE_KVM`
-//! turns a host without KVM into a failure. Reading a version 5 record needs a `test-trust` build
-//! until `hyalos.abi/2` is pinned.
+//! turns a host without KVM into a failure. The file is built only with `test-trust`, as it was
+//! when reading a version 5 record needed that build, before `hyalos.abi/2` was pinned.
 
-// Version 5 records are read and written only in a `test-trust` build (ADR-0138).
+// Built only in a `test-trust` build, as before the pin (ADR-0138).
 #![cfg(feature = "test-trust")]
 
 use super::*;

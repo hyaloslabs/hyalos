@@ -23,6 +23,47 @@ const FENCE: &str = "~~~~";
 const TOOL_LIMIT: Duration = Duration::from_secs(35);
 /// More than the tool's one line can be.
 const MAX_SAID: u64 = 64 * 1024;
+/// The measured time of one attested call, in seconds, to the hundredth: ADR 0140's figure, set
+/// once for version 5 (S-08.2).
+pub(crate) const CALL_SECONDS: f64 = 2.96;
+
+/// design.md §2.8's deadline, in seconds: the larger of today's room for every data record's call
+/// to take its whole 35-second limit, `max(600, data_records × 35 + 60)`, and the time for `l`
+/// questions at `call_seconds` each with a margin of 1.5, `ceil(l × call_seconds × 1.5)`. The call
+/// time is taken in whole hundredths of a second, so the last term is exact integer arithmetic.
+pub(crate) fn deadline_with(data_records: usize, l: u32, call_seconds: f64) -> u64 {
+    let hundredths = (call_seconds * 100.0).round() as u64;
+    let asked = (u64::from(l) * hundredths * 3).div_ceil(200);
+    600u64.max(data_records as u64 * 35 + 60).max(asked)
+}
+
+/// The deadline of a run of `data_records` data records whose contract may ask `l` questions, at
+/// the measured call time. `live` reaches it through `live_limit`; the tests name it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn live_deadline(data_records: usize, l: u32) -> u64 {
+    deadline_with(data_records, l, CALL_SECONDS)
+}
+
+/// The limit `live` gives a run of these inputs at the measured call time.
+pub(crate) fn live_limit(inputs: &[Vec<u8>]) -> Duration {
+    live_limit_with(inputs, CALL_SECONDS)
+}
+
+/// The limit of a run of these framed inputs: record 0's contract gives `l`, its `questions`, and
+/// the data records are the rest after it and its `code` records. Inputs whose record 0 is no
+/// contract get today's limit, `max(600, inputs × 35 + 60)`: the run is refused `BadContract`
+/// before its guest loads, so the limit never matters.
+pub(crate) fn live_limit_with(inputs: &[Vec<u8>], call_seconds: f64) -> Duration {
+    let seconds = match inputs.first().and_then(|bytes| Contract::parse(bytes)) {
+        Some(contract) => {
+            let data_records = inputs.len().saturating_sub(1 + contract.code as usize);
+            deadline_with(data_records, contract.questions, call_seconds)
+        }
+        None => 600u64.max(inputs.len() as u64 * 35 + 60),
+    };
+    Duration::from_secs(seconds)
+}
+
 /// How far past the intent's signed time the first call waits. A session in the intent's own second
 /// is refused by the audit (ADR-008).
 const PAST_INTENT: u64 = 2;

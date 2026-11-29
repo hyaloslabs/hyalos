@@ -40,7 +40,7 @@ fn s_05_6_e1_a_release_build_names_its_commit_and_what_it_reads() {
     );
     assert_eq!(
         &lines[2..],
-        ["records 1-4", "profiles hyalos.profile/1 hyalos.profile/2"]
+        ["records 1-5", "profiles hyalos.profile/1 hyalos.profile/2"]
     );
 }
 

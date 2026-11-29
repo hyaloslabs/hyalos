@@ -125,7 +125,7 @@ say "build: $build_attest"
 monitor=$out/target/release/task-kernel
 attest=$out/target/release/attest
 (cd "$root" && bash hyalos-os/tasks/triage/measure-accepts.sh input 200 "$record_bytes" "$out/input") >&2
-task_out=$("$monitor" task --version 5 "$guest" "$out/input")
+task_out=$("$monitor" task "$guest" "$out/input")
 task=${task_out%%$'\n'*}
 if $print_task; then
     printf '%s\n' "$task"
@@ -283,7 +283,7 @@ EOF
 chmod 700 "$out/attest-timed"
 live_started=true
 (cd "$out" && HYALOS_ATTEST=$out/attest-timed /usr/bin/time -o "$out/timing-wall" -f '%e' \
-    "$monitor" live "$guest" "$out/input" "$out/live.record" "$repo" "$issue" --version 5) \
+    "$monitor" live "$guest" "$out/input" "$out/live.record" "$repo" "$issue") \
     > "$out/live.out"
 while IFS= read -r line; do
     say "live: $line"

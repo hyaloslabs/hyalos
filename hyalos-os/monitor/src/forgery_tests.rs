@@ -114,7 +114,7 @@ fn start(children: &mut Vec<Child>, mut command: Command, fields: &[&str]) -> Ve
 
 impl World {
     fn new(label: &str) -> Self {
-        Self::asking(label, crate::CURRENT_VERSION, QUESTIONS.len())
+        Self::asking(label, 4, QUESTIONS.len())
     }
 
     /// A world whose guest asks the first `asks` questions.
@@ -958,7 +958,7 @@ fn t_5_the_window_is_strict_at_the_intent_and_inclusive_at_the_result() {
 #[test]
 fn s_04_1_the_whole_audit_passes_with_an_empty_home() {
     let _one = locked();
-    let world = World::asking("cli", crate::CURRENT_VERSION, 1);
+    let world = World::asking("cli", 4, 1);
     let intent = world.declare();
     let before = now() - 1;
     let answers = world.honest(&intent, &QUESTIONS[..1]);
@@ -2090,7 +2090,7 @@ pub(super) fn pass_fixtures(into: &Path) {
     assert!(
         keep(&world, "unknown-proof").contains("unchecked provider proofs: 1, which prove nothing")
     );
-    let world = World::asking("fixture-five", crate::CURRENT_VERSION, 5);
+    let world = World::asking("fixture-five", 4, 5);
     let intent = world.declare();
     let before = now() - 1;
     let answers = world.honest(&intent, &QUESTIONS[..5]);

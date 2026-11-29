@@ -2,6 +2,22 @@
 
 The changes a customer running a notary must act on, newest first.
 
+## Unreleased: record version 5 and `hyalos.abi/2` are pinned (the task contract, Slice 11)
+
+`ABI.md`'s `hyalos.abi/2` section is pinned, and record version 5 with it. New runs write version
+5: `live` and `task` default to it, read the framed inputs whose record 0 is the task's contract,
+and the `--version 5` option is gone. Every build of `hyalos-verify` now reads a version 5 record,
+and its `--version` line names `records 1-5`. A run's deadline now covers its contract's full
+question limit at the measured call time, 2.96 s a call, and a contract may ask at most 200
+questions (ADR 0140). Version 1 to 4 records read, audit and replay as before.
+
+What to do:
+
+1. Authorise a new run with the task identity `task-kernel task <guest> <inputs>` prints, for the
+   framed inputs of the run, its contract first. An authorisation made for a version 4 identity is
+   not the version 5 run's.
+2. Drop `--version 5` from any `live` or `task` command line: both refuse it now.
+
 ## Unreleased: an `int` question's range is sent as an enum (ADR-0142)
 
 The provider refuses an integer schema with `minimum` and `maximum`, so an `int` question's range

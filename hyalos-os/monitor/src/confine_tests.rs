@@ -182,7 +182,7 @@ fn core_s_04_3_the_ci_job_requires_landlock_and_runs_the_test_switches() {
 #[cfg(feature = "test-switches")]
 mod hostile {
     use super::*;
-    use crate::inputs_tests::{fixture_lines, framed_fixture};
+    use crate::inputs_tests::fixture_lines;
     use crate::profile_tests::kvm_backend;
     use crate::runner::{Timing, hostile::Act};
     use hyalos_audit::{Asked, Source};
@@ -499,13 +499,17 @@ mod hostile {
     fn refused_commands(confinement: &str, kernel: &[u8]) -> (String, bool, String, bool) {
         let dir = scratch(&format!("refused-{confinement}"));
         fs::write(dir.join("kernel"), kernel).unwrap();
+        // `live` and `run` write version 5: the version 5 digest guest under its contract.
+        let inputs = dir.join("digest.inputs");
+        fs::write(
+            &inputs,
+            crate::inputs::frame(&crate::contract_tests::digest_inputs()),
+        )
+        .unwrap();
         let live = Command::new(program())
             .arg("live")
-            .arg(root().join("guest/digest.wasm"))
-            .arg(framed_fixture(
-                &root().join("evidence/fixtures/issues.tsv"),
-                &dir,
-            ))
+            .arg(root().join("guest/digest-v5.wasm"))
+            .arg(&inputs)
             .arg(dir.join("record.json"))
             .arg("octo/real")
             .arg("1")
@@ -518,11 +522,8 @@ mod hostile {
             .unwrap();
         let run = Command::new(program())
             .arg("run")
-            .arg(root().join("guest/digest.wasm"))
-            .arg(framed_fixture(
-                &root().join("evidence/fixtures/issues.tsv"),
-                &dir,
-            ))
+            .arg(root().join("guest/digest-v5.wasm"))
+            .arg(&inputs)
             .arg(dir.join("transcript.json"))
             .current_dir(&dir)
             .env_clear()

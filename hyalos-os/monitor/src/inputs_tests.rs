@@ -199,8 +199,10 @@ fn capsules_s_02_2_e2_stray_bytes_after_the_last_record_are_refused_before_the_g
     refused_before_the_guest_loads("capsules_s_02_2_e2", &stray);
 }
 
-/// S-02.6.e1: each default command that starts a version 4 run refuses a framed record holding a
-/// newline, an empty record and one that is not UTF-8, with `BadInputs`, before the guest loads.
+/// S-02.6.e1: each command that starts a version 4 run refuses a framed record holding a newline,
+/// an empty record and one that is not UTF-8, with `BadInputs`, before the guest loads. Since
+/// `hyalos.abi/2` is pinned, `run`, `live` and `task` start version 5 runs, which take any record
+/// bytes (Slice 11); `fuzz`, `bench` and `attacks` still run version 4.
 #[test]
 fn capsules_s_02_6_e1_a_version_4_run_refuses_a_record_holding_a_newline() {
     let dir = scratch("s-02-6-e1");
@@ -211,13 +213,10 @@ fn capsules_s_02_6_e1_a_version_4_run_refuses_a_record_holding_a_newline() {
         let inputs = dir.join(format!("inputs-{at}"));
         fs::write(&inputs, by_hand(&[b"458\tadd a feature", record])).unwrap();
         let out = dir.join("out.json");
-        let (count, issue, stub) = (Path::new("3"), Path::new("1"), Path::new("stub"));
+        let count = Path::new("3");
         let mut commands: Vec<Vec<&Path>> = vec![
-            vec![Path::new("run"), &guest, &inputs, &out],
-            vec![Path::new("live"), &guest, &inputs, &out, stub, issue],
-            vec![Path::new("fuzz"), &inputs, count],
-            vec![Path::new("task"), &guest, &inputs],
             vec![Path::new("bench"), &guest, &inputs, count],
+            vec![Path::new("fuzz"), &inputs, count],
         ];
         if cfg!(feature = "test-switches") {
             commands.push(vec![Path::new("attacks"), &guest, &inputs]);
@@ -235,7 +234,7 @@ fn capsules_s_02_6_e1_a_version_4_run_refuses_a_record_holding_a_newline() {
             );
             assert!(output.stdout.is_empty(), "{:?} printed", args[0]);
         }
-        // `run` on the kernel image too.
+        // `bench` on the kernel image too.
         if let Some(kernel) = &kernel {
             let output = monitor(&commands[0], Some(kernel), &dir);
             assert_eq!(
@@ -249,8 +248,10 @@ fn capsules_s_02_6_e1_a_version_4_run_refuses_a_record_holding_a_newline() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// S-02.6.e2: a framed file of single-line records runs as the line form did: `run` writes the
-/// transcript the same records give in memory, on each backend.
+/// S-02.6.e2: a framed file of single-line records runs as the line form did: the version 4 reader
+/// gives back exactly the line records, a version 4 run of them writes the transcript the line form
+/// gives, on each backend, and `bench`, a version 4 command, runs the framed file. Since
+/// `hyalos.abi/2` is pinned no default command writes a version 4 record (Slice 11).
 #[test]
 fn capsules_s_02_6_e2_a_version_4_run_of_single_line_records_runs_as_today() {
     let dir = scratch("s-02-6-e2");
@@ -259,15 +260,26 @@ fn capsules_s_02_6_e2_a_version_4_run_of_single_line_records_runs_as_today() {
     let guest = root().join("guest/digest.wasm");
     let kvm = kvm_backend("capsules_s_02_6_e2");
     let kernel = kernel_file("capsules_s_02_6_e2", &dir);
+    let read = crate::read_v4_inputs(framed.to_str().unwrap()).unwrap();
+    assert_eq!(read, fixture_lines(&fixture));
     let mut legs = vec![(Backend::Process, None)];
     if let (Some(kvm), Some(kernel)) = (kvm, kernel) {
         legs.push((kvm, Some(kernel)));
     }
     for (backend, kernel) in legs {
-        let out = dir.join("out.json");
-        let _ = fs::remove_file(&out);
+        let wasm = fs::read(&guest).unwrap();
+        let framed_run = execute_v4(&backend, &wasm, read.clone(), Mode::Record { seed: 0 });
+        let want = execute_v4(
+            &backend,
+            &wasm,
+            fixture_lines(&fixture),
+            Mode::Record { seed: 0 },
+        );
+        let written = |t: Transcript| serde_json::to_vec_pretty(&t).unwrap();
+        assert_eq!(framed_run.map(written), want.clone().map(written));
+        assert_eq!(want.unwrap().inputs_hex.len(), 40);
         let output = monitor(
-            &[Path::new("run"), &guest, &framed, &out],
+            &[Path::new("bench"), &guest, &framed, Path::new("1")],
             kernel.as_deref(),
             &dir,
         );
@@ -276,18 +288,6 @@ fn capsules_s_02_6_e2_a_version_4_run_of_single_line_records_runs_as_today() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let want = execute(
-            &backend,
-            &fs::read(&guest).unwrap(),
-            fixture_lines(&fixture),
-            Mode::Record { seed: 0 },
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read(&out).unwrap(),
-            serde_json::to_vec_pretty(&want).unwrap()
-        );
-        assert_eq!(want.inputs_hex.len(), 40);
     }
     let _ = fs::remove_dir_all(&dir);
 }

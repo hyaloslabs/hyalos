@@ -3,7 +3,7 @@
 //! script, each a whole file with its newlines, then the data file's lines as `run` reads them. The
 //! audit reads the contract from record 0 and holds every call to it, on either backend.
 
-use crate::{Backend, CURRENT_VERSION, Mode, load_backend, on_backend, sha, task_v4, unhex};
+use crate::{Backend, Mode, load_backend, on_backend, sha, task_v4, unhex};
 use hyalos_audit::SpikeContract;
 use hyalos_profile::Profile;
 use std::{env, fs, time::Instant};
@@ -119,8 +119,9 @@ pub(crate) fn run(args: &[String]) -> Result<bool, String> {
     let guest = fs::read(guest).map_err(|_| "cannot read guest")?;
     let inputs = inputs(contract, sdk, script, data)?;
     let mut first_call = None;
+    // A spike run is version 4, under a spike profile: version 5 refuses every spike profile.
     let t = hyalos_audit::execute_with(
-        CURRENT_VERSION,
+        4,
         Some(profile.name),
         &guest,
         inputs,

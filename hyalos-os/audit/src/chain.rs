@@ -21,12 +21,10 @@ macro_rules! refused {
 
 pub const REKOR: &str = "https://rekor.sigstore.dev/api/v1";
 
-/// The newest link version this build reads. A version 5 run's links are read only by a
-/// `test-trust` build until `hyalos.abi/2` is pinned, as its record is (ADR-0138).
-#[cfg(feature = "test-trust")]
-const LINK_VERSION_MAX: u64 = 5;
-#[cfg(not(feature = "test-trust"))]
-const LINK_VERSION_MAX: u64 = 4;
+/// The newest link version this build reads: a run's links carry its record's version, so it is
+/// the newest record version, and every build reads a version 5 run's links as it reads its
+/// record, since `hyalos.abi/2` is pinned (ADR-0138).
+const LINK_VERSION_MAX: u64 = crate::record::CURRENT_VERSION as u64;
 
 /// The public key of the log at `REKOR`, from Sigstore's trusted root
 /// (`core/hyalos/tests/fixtures/marketplace-r10/trusted-root.json:107`). Its SHA-256 is the log ID.
