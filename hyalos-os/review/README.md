@@ -219,9 +219,12 @@ No bare-metal host has been measured.
 
 **The runner.**
 
-- A runner killed by its filter may leave a core dump wherever the host's `core_pattern` sends it,
-  and its memory holds the task's inputs (ADR-0132). Setting `RLIMIT_CORE` to 0 in the runner would
-  stop it and keep `/proc/<runner>` readable; #492 tracks it.
+- The runner sets its core limit to 0, soft and hard, before any task byte arrives, and refuses
+  where it cannot (ADR-0144). A host whose `core_pattern` writes a file gets no core from it, and
+  CI shows that. A pipe `core_pattern` still hands the kernel's core to its helper whatever the
+  limit: `systemd-coredump` stores none when the limit is 0, but a helper that ignores it keeps the
+  task's inputs. The runner is not made non-dumpable, which would stop that too but also stop the
+  holder and the tests reading `/proc/<runner>`.
 - Landlock's rights after ABI 1 are best effort. The development host has ABI 3, so TCP (ABI 4),
   `IOCTL_DEV` (ABI 5) and the scopes (ABI 6) are not enforced there, and no test records which ABI
   CI's kernel enforces, so `IOCTL_DEV` is untested in CI. The seccomp list blocks sockets, `ioctl`
