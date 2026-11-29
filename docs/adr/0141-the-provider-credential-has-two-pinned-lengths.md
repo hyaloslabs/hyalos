@@ -1,6 +1,6 @@
 # ADR-0141: The provider's credential has two pinned lengths, 106 and 108
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
