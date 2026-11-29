@@ -226,6 +226,17 @@ PY
 
 run_id() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+# One presentation checked under the real roots. A refusal (`root`, `notary` or `template`) is a
+# failed run: the check's own line goes to standard error and the probe stops, exit 1.
+check_presentation() {
+    local name=$1 presentation=$2 checked
+    if ! checked=$("$attest" check "$presentation" --notary-public "$key_file" --version 5); then
+        echo "attest check $name: refused"
+        exit 1
+    fi
+    say "attest check $name: $checked"
+}
+
 # One attested call under a run of its own and its check under the real roots. A reply outside its
 # type is `out-of-type`, which stops the probe before live.
 ask_and_check() {
@@ -242,7 +253,7 @@ ask_and_check() {
         exit 1
     fi
     say "probe $name: $(printf '%s' "$said" | sed 's/"response_id":"[^"]*"/"response_id":"…"/')"
-    say "attest check $name: $("$attest" check "$presentation" --notary-public "$key_file" --version 5)"
+    check_presentation "$name" "$presentation"
 }
 
 # Step 5: the timing call, on the largest title the triage task asks on its largest input.
@@ -286,7 +297,7 @@ shopt -s nullglob
 presentations=("$out"/live.record.attest/*.presentation)
 [ "${#presentations[@]}" -gt 0 ] || { echo "refused: no presentation"; exit 1; }
 for presentation in "${presentations[@]}"; do
-    say "attest check ${presentation##*/}: $("$attest" check "$presentation" --notary-public "$key_file" --version 5)"
+    check_presentation "${presentation##*/}" "$presentation"
 done
 say "notary report:"
 ssh -o StrictHostKeyChecking=yes "$host" "cat > $remote/live-wall" < "$out/live-wall"

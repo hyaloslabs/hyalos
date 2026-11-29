@@ -575,8 +575,8 @@ struct ProbeRun {
 /// made-up file where the provider credential goes. `None` when this host cannot run it: the
 /// script refuses without a usable `/dev/kvm` before it reaches the run (CI's `HYALOS_REQUIRE_KVM`
 /// makes that a failure). `kernel_built` chooses whether the stand-in repository holds a kernel
-/// image.
-fn probe(label: &str, canary_exit: u8, kernel_built: bool) -> Option<ProbeRun> {
+/// image; `check_exit` is the stub `attest check`'s exit.
+fn probe(label: &str, canary_exit: u8, kernel_built: bool, check_exit: u8) -> Option<ProbeRun> {
     if !Path::new("/usr/bin/time").exists() {
         eprintln!("skipped: this host has no /usr/bin/time");
         return None;
@@ -650,7 +650,9 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool) -> Option<ProbeRun> {
     );
     write(
         bins.join("attest"),
-        "case \"$1\" in\nlink-key) echo an-operator-key ;;\nask) cat > /dev/null; echo '{\"answer\":\"bug\"}' ;;\ncheck) echo checked ;;\nesac".to_string(),
+        format!(
+            "case \"$1\" in\nlink-key) echo an-operator-key ;;\nask) cat > /dev/null; echo '{{\"answer\":\"bug\"}}' ;;\ncheck) [ {check_exit} = 0 ] || {{ echo 'refused: root' >&2; exit {check_exit}; }}; echo checked ;;\nesac"
+        ),
     );
     write(
         bins.join("task-kernel"),
@@ -706,7 +708,7 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool) -> Option<ProbeRun> {
 
 #[test]
 fn canary_s_04_2_e1_with_a_fresh_pass_the_probe_reaches_the_run() {
-    let Some(run) = probe("canary-4-2-e1", 0, true) else {
+    let Some(run) = probe("canary-4-2-e1", 0, true, 0) else {
         return;
     };
     assert!(
@@ -735,7 +737,7 @@ fn canary_s_04_2_e1_with_a_fresh_pass_the_probe_reaches_the_run() {
 
 #[test]
 fn canary_s_04_2_e2_without_a_pass_the_probe_stops_before_anything_public() {
-    let Some(run) = probe("canary-4-2-e2", 1, true) else {
+    let Some(run) = probe("canary-4-2-e2", 1, true, 0) else {
         return;
     };
     assert_eq!(
@@ -760,7 +762,7 @@ fn canary_s_04_2_e2_without_a_pass_the_probe_stops_before_anything_public() {
 /// operator builds the image beforehand and the script checks it.
 #[test]
 fn core_s_04_5_the_probe_script_runs_live_on_the_kernel_it_built() {
-    let Some(run) = probe("core-4-5-kernel", 0, true) else {
+    let Some(run) = probe("core-4-5-kernel", 0, true, 0) else {
         return;
     };
     assert!(
@@ -785,7 +787,7 @@ fn core_s_04_5_the_probe_script_runs_live_on_the_kernel_it_built() {
 /// attempt is spent or anything is published.
 #[test]
 fn core_s_04_5_the_probe_script_stops_before_anything_without_a_kernel() {
-    let Some(run) = probe("core-4-5-no-kernel", 0, false) else {
+    let Some(run) = probe("core-4-5-no-kernel", 0, false, 0) else {
         return;
     };
     assert_eq!(
@@ -802,4 +804,22 @@ fn core_s_04_5_the_probe_script_stops_before_anything_without_a_kernel() {
     );
     assert!(run.ran.is_empty(), "the run went ahead");
     assert!(!run.made, "a stopped run left its output directory");
+}
+
+/// 10.4 of `docs/plans/hyalos-kernel-capsules`: a presentation `attest check` refuses is a failed
+/// run, so the probe stops at the timing call, exit 1, and `live` never runs.
+#[test]
+fn capsules_10_4_a_refused_attest_check_stops_the_probe_before_live() {
+    let Some(run) = probe("capsules-10-4-check", 0, true, 1) else {
+        return;
+    };
+    assert_eq!(
+        run.output.status.code(),
+        Some(1),
+        "{}",
+        complained(&run.output)
+    );
+    assert!(said(&run.output).contains("attest check timing: refused"));
+    assert!(complained(&run.output).contains("refused: root"));
+    assert!(run.ran.is_empty(), "the run went ahead");
 }
