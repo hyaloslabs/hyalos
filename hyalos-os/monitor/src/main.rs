@@ -817,7 +817,7 @@ fn main_inner() -> Result<bool, String> {
                 inputs
                     .first()
                     .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
-                    .ok_or("the contract does not parse")?,
+                    .ok_or_else(|| format!("{:?}", Reason::BadContract))?,
             );
             let issue = arg(6)?.parse().map_err(|_| "bad issue number")?;
             // A second run on one path would overwrite the first run's evidence.
