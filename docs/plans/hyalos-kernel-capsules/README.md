@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | executing |
+| **Status** | done |
 | **Type** | Feature |
 | **Size** | L — 12 slices |
 | **Modifiers** | security, performance, public-api |
@@ -117,3 +117,10 @@ diverged, using the deviations in every progress file._
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| Line citations would hold to execution (fact role, many rounds) | Nearly every slice's preflight found cited lines moved by the slices before it, none of them a contract | 2–12 | Cite a symbol (a function or test name) beside each line number, so preflight can find a moved line in one search |
+| The KVM legs would be proven by CI and the developer's KVM host (ADR-036) | They were, but the measured and KVM-host steps (Slices 1, 10, 11) ran on `bot1` at the developer's request, and each such slice waited on a developer line in its progress file | 1, 10, 11 | Plan developer-only steps as their own short pull request, or say up front that the executor may run them under the developer's approval |
+| The measurement would cover one-process and two-machine paths (PT1, PT3) | Only the one-process path was measured; ADR 0140 records the two-machine path as not measured, and three ADR checks depend on it | 10, 11 | Make each measured path its own acceptance row, so an unmeasured one is a visible open item, not a deviation |
+| The provider would accept the pinned credential and the `int` schema as designed | The provider key was 106 bytes, not 108, and refused `{"type":"integer","minimum",…}`; both became changes of their own (ADR 0141, ADR 0142) | 10 | Probe a real provider with each wire shape and credential before the slice that spends attested calls on it |
+| Reading a version 5 record needs `test-trust` until the pin (aQ1, aK5) | It did, and the gate spread: `chain.rs`'s link cap was 4 outside `test-trust`, and `contract_evidence_tests.rs` stayed gated after the pin | 8, 9, 11, 12 | Tie every pre-pin gate to the one version constant, so the pin moves them all at once |
+| Deleting the spike tests drops S-01.2.e2's only proof (dQ3) | Slice 12 added default-build replay and tamper tests over the version 5 triage record, as planned; earlier slices had already removed three of the files Slice 12 listed | 12 | When a slice deletes a rig, list its files by the grep the executor will run, not by a snapshot |
+| The triage task fits its fuel at 200 records (design.md line budget, accepts search) | Python's byte-by-byte UTF-8 walk cost about 60,000 fuel a byte and ran out at every size until the generated SDK checked ASCII first | 8 | Run the largest input once, cheaply, before fixing a contract's `accepts` |
