@@ -100,6 +100,11 @@ test that needs KVM fails there rather than skips.
 The four probe tests, which skip on the executor's host, ran in full in both jobs, against the
 stub repository with a usable `/dev/kvm`.
 
+After the review's fix, on `c59ef96`: `hyalos-os` (job 141205774558) `HYALOS_REQUIRE_KVM: 1` 3,
+`test result: ok` 31, `FAILED` 0; `hyalos-os (spike contract)` (job 141205774541) 1, 27, 0. In
+both, `capsules_10_4_a_refused_attest_check_stops_the_probe_before_live` is `ok`, with the four
+other probe tests.
+
 ## Deviations
 
 | Plan said | Reality | Why | Contract affected |
