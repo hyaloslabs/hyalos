@@ -20,8 +20,10 @@ const MODEL: &str = "claude-haiku-5-5";
 const LABELS: [&str; 4] = ["bug", "feature", "security", "other"];
 const MAX_QUESTION: usize = 4 * 1024;
 const END: &[u8] = b"\r\n\r\n";
-/// Exactly how many bytes a request hides: the length of the provider's credential.
-const CREDENTIAL_LENGTH: usize = 106;
+/// Exactly how many bytes a request may hide: the lengths of the provider's credential, the one
+/// measured first and the one the provider issues now (ADR-0141). The same set as the attest tool's
+/// `CREDENTIAL_LENGTHS`, which a test holds equal.
+const CREDENTIAL_LENGTHS: [usize; 2] = [106, 108];
 const RUN_SEQUENCE: &[u8] = b"hyalos.run-sequence/1";
 const TICKET: &[u8] = b"hyalos.ticket/1";
 const CANARY: &[u8] = b"hyalos.canary/1";
@@ -164,7 +166,7 @@ fn judge(
         "something other than the last header's value is hidden"
     );
     ensure!(
-        shown[1].start - shown[0].end == CREDENTIAL_LENGTH,
+        CREDENTIAL_LENGTHS.contains(&(shown[1].start - shown[0].end)),
         "the hidden bytes are not a credential's length"
     );
     let body_bytes = &sent[head_end + END.len()..];
@@ -640,6 +642,17 @@ mod tests {
     use super::*;
 
     const BINDING: &str = "5f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8.0";
+
+    #[test]
+    fn adr_0141_the_lengths_are_the_attest_tools() {
+        let attest = include_str!("../../attest/src/lib.rs");
+        assert!(
+            attest.contains(&format!(
+                "pub const CREDENTIAL_LENGTHS: [usize; 2] = {CREDENTIAL_LENGTHS:?};"
+            )),
+            "attest-check's lengths are not the attest tool's"
+        );
+    }
 
     fn digest_schema_0() -> Closed {
         Closed {

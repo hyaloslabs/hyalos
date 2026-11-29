@@ -18,8 +18,8 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use attest::{
-    Answer, CREDENTIAL_LENGTH, Closed, DEADLINE, END, MAX_QUESTION, MAX_RECV, MAX_SENT, OutOfType,
-    Trust, answer, approved, binding, body, body_v4, find,
+    Answer, Closed, DEADLINE, END, MAX_QUESTION, MAX_RECV, MAX_SENT, OutOfType, Trust, answer,
+    approved, binding, body, body_v4, credential_length, find,
     link::{self, Identity, LinkFailure},
     pinned_credential, read_run_sequence, read_ticket, request, written_head,
 };
@@ -453,7 +453,7 @@ fn verify(
         "something other than the last header's value is hidden"
     );
     ensure!(
-        shown[1].start - shown[0].end == CREDENTIAL_LENGTH,
+        credential_length(shown[1].start - shown[0].end),
         "the hidden bytes are not a credential's length"
     );
     let body_bytes = &sent[head_end + END.len()..];
@@ -665,6 +665,7 @@ pub(crate) async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use attest::CREDENTIAL_LENGTHS;
     use std::{
         io::BufRead,
         os::unix::fs::DirBuilderExt,
@@ -836,8 +837,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn issue_394_a_hidden_line_break_and_body_after_the_credential_is_refused() {
-        // The control: a credential of the pinned length passes, so the refusal below is the length's.
-        let clean = "x".repeat(CREDENTIAL_LENGTH);
+        // The control: a credential of a pinned length passes, so the refusal below is the length's.
+        let clean = "x".repeat(CREDENTIAL_LENGTHS[0]);
         assert_eq!(session_hiding(&clean, 0).await.unwrap()["position"], 0);
         // A cheating operator's request: the credential, a blank line, then a body of their own.
         // The provider would read that body, and verify would show only the approved one.
@@ -848,8 +849,29 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn issue_394_a_hidden_run_one_byte_short_is_refused() {
-        let short = "x".repeat(CREDENTIAL_LENGTH - 1);
+        let short = "x".repeat(CREDENTIAL_LENGTHS[0] - 1);
         let refusal = session_hiding(&short, 2).await.unwrap_err().to_string();
         assert!(refusal.contains("not a credential's length"), "{refusal}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adr_0141_a_hidden_run_of_the_current_length_is_accepted() {
+        let current = "x".repeat(108);
+        assert_eq!(session_hiding(&current, 3).await.unwrap()["position"], 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adr_0141_a_hidden_run_between_or_past_the_lengths_is_refused() {
+        for (position, length) in [(4, 107), (5, 109)] {
+            let run = "x".repeat(length);
+            let refusal = session_hiding(&run, position)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("not a credential's length"),
+                "{length}: {refusal}"
+            );
+        }
     }
 }

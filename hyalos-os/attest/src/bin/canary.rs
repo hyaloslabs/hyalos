@@ -17,8 +17,9 @@
 #![allow(unsafe_code)]
 
 use attest::{
-    CREDENTIAL_LENGTH, END, Trust,
+    END, Trust,
     canary::{self, Standing, State},
+    credential_length,
     link::read_private,
 };
 use std::{
@@ -84,7 +85,7 @@ fn credential_from(bytes: &[u8], test: bool) -> Result<String, &'static str> {
     {
         return Err("the credential is not the kind these settings allow");
     }
-    if value.len() != CREDENTIAL_LENGTH {
+    if !credential_length(value.len()) {
         return Err("the credential is not the length verify is pinned to");
     }
     Ok(value.to_string())
@@ -486,6 +487,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use attest::CREDENTIAL_LENGTHS;
 
     const PROBE: &str = include_str!("../../probes/hidden_header.py");
 
@@ -496,7 +498,7 @@ mod tests {
             APPROVED, fixture,
             "the canary's request is not the committed fixture"
         );
-        let sent = forged_request("provider.test", &"x".repeat(CREDENTIAL_LENGTH));
+        let sent = forged_request("provider.test", &"x".repeat(CREDENTIAL_LENGTHS[0]));
         assert!(sent.ends_with(fixture.as_bytes()));
         let request: serde_json::Value = serde_json::from_str(APPROVED).unwrap();
         assert_eq!(
@@ -563,8 +565,25 @@ mod tests {
     }
 
     #[test]
+    fn adr_0141_the_canary_takes_a_current_credential_and_no_length_between() {
+        let at = |length: usize| format!("sk-ant-oat01-{}", "a".repeat(length - 13));
+        assert_eq!(credential_from(at(108).as_bytes(), false).unwrap(), at(108));
+        for length in [105, 107, 109] {
+            assert!(
+                credential_from(at(length).as_bytes(), false).is_err(),
+                "{length}"
+            );
+        }
+    }
+
+    #[test]
     fn canary_the_credential_rules_match_the_probe() {
-        let of = |prefix: &str| format!("{prefix}{}", "a".repeat(CREDENTIAL_LENGTH - prefix.len()));
+        let of = |prefix: &str| {
+            format!(
+                "{prefix}{}",
+                "a".repeat(CREDENTIAL_LENGTHS[0] - prefix.len())
+            )
+        };
         assert_eq!(
             credential_from(format!("\n  NAME=\"{}\"\n", of("test-")).as_bytes(), true).unwrap(),
             of("test-")

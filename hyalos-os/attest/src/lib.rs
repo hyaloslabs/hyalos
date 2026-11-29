@@ -46,12 +46,20 @@ pub const MAX_QUESTION: usize = 4 * 1024;
 pub const MAX_SENT: usize = 1 << 13;
 pub const MAX_RECV: usize = 1 << 14;
 pub const END: &[u8] = b"\r\n\r\n";
-/// Exactly how many bytes a request hides: the length of the provider's credential. Verify sees
-/// the hidden run's length and never its content, so a run any longer could carry a line break, a
-/// header and a body of the operator's after the credential. A credential of another length
-/// needs this number changed, and until then is refused. It is not a setting: whoever is being
-/// checked must not be able to choose it.
-pub const CREDENTIAL_LENGTH: usize = 106;
+/// Exactly how many bytes a request may hide: the lengths of the provider's credential, the one
+/// measured first and the one the provider issues now (ADR-0141). Verify sees the hidden run's
+/// length and never its content, so a run any longer could carry a line break, a header and a body
+/// of the operator's after the credential. The set holds that off as the single length did: its
+/// largest is less than its smallest plus the four bytes a line break and the shortest header
+/// take (`a:`), which the test `adr_0141_no_hidden_run_holds_a_credential_and_a_header` pins. A
+/// credential of another length needs this set changed, and until then is refused. It is not a
+/// setting: whoever is being checked must not be able to choose it.
+pub const CREDENTIAL_LENGTHS: [usize; 2] = [106, 108];
+
+/// Whether a hidden run of `length` bytes is a credential's length.
+pub fn credential_length(length: usize) -> bool {
+    CREDENTIAL_LENGTHS.contains(&length)
+}
 /// The notary's addition to an attestation: the run it was told, as 64 lowercase hex characters,
 /// then how many sessions it had opened for that run before this one, as 8 big-endian bytes.
 pub const RUN_SEQUENCE: &[u8] = b"hyalos.run-sequence/1";
@@ -451,7 +459,7 @@ pub fn pinned_credential(credential: &str) -> Result<()> {
         "this tool is pinned to the bearer credential"
     );
     ensure!(
-        credential.len() == CREDENTIAL_LENGTH,
+        credential_length(credential.len()),
         "the credential is not the length this tool is pinned to"
     );
     Ok(())
@@ -1324,11 +1332,30 @@ mod tests {
 
     #[test]
     fn issue_394_only_the_bearer_credential_at_the_pinned_length_may_be_sent() {
-        assert!(pinned_credential(&"x".repeat(CREDENTIAL_LENGTH)).is_ok());
-        assert!(pinned_credential(&"x".repeat(CREDENTIAL_LENGTH + 1)).is_err());
-        let api_key = format!("sk-ant-api{}", "x".repeat(CREDENTIAL_LENGTH - 10));
-        assert_eq!(api_key.len(), CREDENTIAL_LENGTH);
-        assert!(pinned_credential(&api_key).is_err());
+        for length in CREDENTIAL_LENGTHS {
+            assert!(pinned_credential(&"x".repeat(length)).is_ok());
+            let api_key = format!("sk-ant-api{}", "x".repeat(length - 10));
+            assert_eq!(api_key.len(), length);
+            assert!(pinned_credential(&api_key).is_err());
+        }
+        for length in [105, 107, 109] {
+            assert!(pinned_credential(&"x".repeat(length)).is_err(), "{length}");
+        }
+    }
+
+    #[test]
+    fn adr_0141_a_current_bearer_credential_may_be_sent() {
+        let current = format!("sk-ant-oat01-{}", "x".repeat(108 - 13));
+        assert!(pinned_credential(&current).is_ok());
+    }
+
+    #[test]
+    fn adr_0141_no_hidden_run_holds_a_credential_and_a_header() {
+        // A smuggled header needs a credential, a line break and at least `a:` after it.
+        let smallest = CREDENTIAL_LENGTHS.iter().min().unwrap();
+        let largest = CREDENTIAL_LENGTHS.iter().max().unwrap();
+        assert!(largest < &(smallest + "\r\na:".len()));
+        assert!(CREDENTIAL_LENGTHS.is_sorted());
     }
 
     #[test]
@@ -1340,7 +1367,7 @@ mod tests {
             "the probe's body is not the template"
         );
         assert!(
-            probe.contains(&format!("HIDDEN = {CREDENTIAL_LENGTH} ")),
+            probe.contains(&format!("HIDDEN = {CREDENTIAL_LENGTHS:?} ")),
             "the probe's length is not the pinned one"
         );
     }
