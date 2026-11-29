@@ -89,7 +89,16 @@ this host; CI runs each line with them (below).
 
 ## KVM, by CI
 
-To be recorded from the pull request's CI run.
+On `68ad818`, PR #535's run. Each job's log shows `HYALOS_REQUIRE_KVM: 1` in its environment, so a
+test that needs KVM fails there rather than skips.
+
+| Job | `HYALOS_REQUIRE_KVM: 1` | `test result: ok` | `FAILED` | `skipped:` | This slice's tests |
+|---|---|---|---|---|---|
+| `hyalos-os` (job 141201844349) | 3 | 31 | 0 | 0 | 10.3 (both columns), 10.6 (four and the unit test), 10.7 (six), and the four ported probe tests (`canary_s_04_2_e1`, `_e2`, `core_s_04_5_…_kernel_it_built`, `_without_a_kernel`): each `ok` |
+| `hyalos-os (spike contract)` (job 141201844337) | 1 | 27 | 0 | 0 | the same, 10.3's default column once: each `ok` |
+
+The four probe tests, which skip on the executor's host, ran in full in both jobs, against the
+stub repository with a usable `/dev/kvm`.
 
 ## Deviations
 
