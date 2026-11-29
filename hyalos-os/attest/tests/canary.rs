@@ -6,7 +6,7 @@
 
 mod common;
 
-use attest::CREDENTIAL_LENGTH;
+use attest::CREDENTIAL_LENGTHS;
 use common::{NAME, Scratch, Standin, standin};
 use std::{
     fs,
@@ -38,7 +38,7 @@ impl Rig {
         let scratch = Scratch::new(label);
         let dir = scratch.0.join("notary");
         fs::create_dir(&dir).unwrap();
-        let value = format!("test-{}", "c".repeat(CREDENTIAL_LENGTH - 5));
+        let value = format!("test-{}", "c".repeat(CREDENTIAL_LENGTHS[1] - 5));
         let credential = scratch.0.join("credential");
         fs::write(&credential, &value).unwrap();
         fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();

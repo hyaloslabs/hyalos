@@ -10,13 +10,13 @@ start of the approved body. This asks whether the provider answers such a reques
 It makes three small calls: a control, the forged shape, and a second control. It prints case
 names, status codes and a verdict, and never the credential or anything from a reply's body.
 
-It takes only what verify accepts: a bearer credential of exactly the pinned length. Any
+It takes only what verify accepts: a bearer credential of one of the pinned lengths. Any
 HYALOS_TRUST_* setting points it at the local stand-in, for testing the probe itself, and then
 it refuses a real-shaped credential, so a stray setting cannot send one to another host.
 """
 import os, socket, ssl, sys
 
-HIDDEN = 106  # CREDENTIAL_LENGTH in attest/src/lib.rs:34
+HIDDEN = [106, 108]  # CREDENTIAL_LENGTHS in attest/src/lib.rs (ADR-0141)
 END = "\r\n\r\n"
 SETTINGS = ("HYALOS_TRUST_SERVER_NAME", "HYALOS_TRUST_ROOT", "HYALOS_TRUST_PROVIDER_ADDRESS")
 SMALLEST = '{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"x"}]}'
@@ -38,7 +38,7 @@ def credential_from(path):
     test = any(os.environ.get(name) for name in SETTINGS)
     if not value.startswith("test-" if test else "sk-ant-") or value.startswith("sk-ant-api"):
         sys.exit("refused: the credential is not the kind these settings allow")
-    if len(value) != HIDDEN:
+    if len(value) not in HIDDEN:
         sys.exit("refused: the credential is not the length verify is pinned to")
     return value
 
