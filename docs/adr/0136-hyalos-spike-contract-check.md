@@ -1,6 +1,6 @@
 # ADR-0136: hyalOS checks a draft contract under spike profiles, behind `spike-contract`
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md)
 
 ## Context
 

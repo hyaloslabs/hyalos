@@ -1,6 +1,6 @@
 # ADR-0137: `hyalos.spike/2` allows deterministic floats, and a spike kernel image names its own profile
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md)
 
 ## Context
 

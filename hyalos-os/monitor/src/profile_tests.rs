@@ -56,14 +56,13 @@ fn kvm_gate(usable: bool, required: bool) -> KvmGate {
 }
 
 /// Builds the kernel image from this tree, so the comparison never runs a stale one. An image
-/// built with a feature (the self-test kernel, or a spike profile's image) has its own target
-/// directory, so it never replaces the real one while another test reads it.
+/// built with a feature (the self-test kernel) has its own target directory, so it never replaces
+/// the real one while another test reads it.
 fn built_kernel(feature: Option<&str>) -> Option<Vec<u8>> {
     let dir = root().join("kernel-image");
     let target = match feature {
         None => "target",
         Some("selftest") => "target-selftest",
-        Some("spike-profile-2") => "target-spike-2",
         Some(other) => panic!("no target directory for the kernel image feature {other}"),
     };
     let mut build = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -99,13 +98,6 @@ pub(crate) fn kvm_backend(test: &str) -> Option<Backend> {
 /// same gate.
 pub(crate) fn selftest_kvm_backend(test: &str) -> Option<Backend> {
     gated_kvm_backend(test, Some("selftest"))
-}
-
-/// The KVM backend with the image a spike profile's kernel image feature builds, behind the same
-/// gate (ADR-0137).
-#[cfg(feature = "spike-contract")]
-pub(crate) fn spike_kvm_backend(test: &str, feature: &str) -> Option<Backend> {
-    gated_kvm_backend(test, Some(feature))
 }
 
 fn gated_kvm_backend(test: &str, feature: Option<&str>) -> Option<Backend> {
@@ -372,4 +364,61 @@ fn local_2_2_the_kernel_images_wasmi_is_the_workspaces_and_the_profiles() {
     let kernel = fs::read_to_string(root().join("kernel-image/Cargo.lock")).unwrap();
     assert_eq!(locked_wasmi(&kernel), locked_wasmi(&workspace));
     assert_eq!(locked_wasmi(&workspace), hyalos_profile::CURRENT.wasmi);
+}
+
+/// The committed version 5 triage record and its guest (Slice 8 of
+/// `docs/plans/hyalos-kernel-capsules`).
+fn triage_record() -> (Vec<u8>, Transcript) {
+    let guest = fs::read(root().join("../spikes/438/guests/micropython.wasm")).unwrap();
+    let record = read_transcript(&committed("evidence/contract/seed-0.record")).unwrap();
+    (guest, record)
+}
+
+/// S-04.5.e1: no build knows `hyalos.spike/2`. Its lookup is `unknown profile hyalos.spike/2` for
+/// a version 4 or 5 record, and the triage record renamed to it ends `ReplayDiverged` before any
+/// backend starts (ADR-0138).
+#[test]
+fn capsules_s_04_5_e1_a_record_naming_spike_2_is_an_unknown_profile() {
+    for version in [4, 5] {
+        assert_eq!(
+            hyalos_audit::profile_for(version, Some("hyalos.spike/2")).unwrap_err(),
+            "unknown profile hyalos.spike/2",
+            "version {version}"
+        );
+    }
+    let (guest, record) = triage_record();
+    let renamed = Transcript {
+        profile: Some("hyalos.spike/2".into()),
+        ..record
+    };
+    assert_eq!(
+        read_transcript(&serde_json::to_vec(&renamed).unwrap()).unwrap_err(),
+        "unknown profile hyalos.spike/2"
+    );
+    let mut started = false;
+    let replayed = hyalos_audit::replay_with(
+        &guest,
+        &renamed,
+        |answers, effects| Mode::Replay { answers, effects },
+        |_, _, _| {
+            started = true;
+            Err(Reason::KernelFault)
+        },
+    );
+    assert_eq!(replayed, Err(Reason::ReplayDiverged));
+    assert!(!started, "a backend started");
+}
+
+/// S-04.5.e2: a record naming `hyalos.profile/2` is read as before: the committed triage record
+/// reads under that profile and replays.
+#[test]
+fn capsules_s_04_5_e2_a_record_naming_profile_2_is_read_as_before() {
+    let (guest, record) = triage_record();
+    assert_eq!(record.version, 5);
+    assert_eq!(record.profile.as_deref(), Some("hyalos.profile/2"));
+    assert_eq!(
+        hyalos_audit::profile_for(5, record.profile.as_deref()),
+        Ok(&hyalos_profile::PROFILE_2)
+    );
+    assert_eq!(replay(&Backend::Process, &guest, &record), Ok(()));
 }

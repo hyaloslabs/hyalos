@@ -13,6 +13,7 @@ use super::*;
 use crate::inputs_tests::fixture_lines;
 use crate::profile_tests::kvm_backend;
 use hyalos_audit::Contract;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -421,4 +422,168 @@ fn capsules_s_05_2_e4_a_record_that_is_not_utf8_is_skipped() {
     .unwrap();
     assert_eq!(alone.effects[0].body_hex, t.effects[0].body_hex);
     assert_eq!(alone.result_hex, t.result_hex);
+}
+
+/// S-01.2.e2 (Slice 12): the committed version 5 triage record replays on both backends, each
+/// replay writing the record's own bytes. It needs no spike build, so M1's replay claim no longer
+/// rests on one.
+#[test]
+fn capsules_s_01_2_e2_the_triage_record_v5_replays() {
+    let bytes = committed(&format!("{EVIDENCE}/seed-0.record"));
+    let t = read_transcript(&bytes).unwrap();
+    assert_eq!(written(&t), bytes, "the record is not in its written form");
+    let guest = committed(MICROPYTHON);
+    let kvm = kvm_backend("capsules_s_01_2_e2_v5_replays");
+    for backend in [Some(&Backend::Process), kvm.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        assert_eq!(replay(backend, &guest, &t), Ok(()));
+    }
+}
+
+/// S-01.2.e2 (Slice 12): the committed triage record with one hex digit of its first answer's
+/// `question_sha256` changed to another still parses, and replay ends `ReplayDiverged` on both
+/// backends.
+#[test]
+fn capsules_s_01_2_e2_the_triage_record_v5_tampered() {
+    let committed_bytes = committed(&format!("{EVIDENCE}/seed-0.record"));
+    let mut t = read_transcript(&committed_bytes).unwrap();
+    let digest = &mut t.answers[0].question_sha256;
+    let changed = if digest.starts_with('0') { "1" } else { "0" };
+    digest.replace_range(0..1, changed);
+    let tampered = read_transcript(&written(&t)).expect("the changed record still parses");
+    assert_ne!(written(&tampered), committed_bytes);
+    let guest = committed(MICROPYTHON);
+    let kvm = kvm_backend("capsules_s_01_2_e2_v5_tampered");
+    for backend in [Some(&Backend::Process), kvm.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        assert_eq!(
+            replay(backend, &guest, &tampered),
+            Err(Reason::ReplayDiverged)
+        );
+    }
+}
+
+/// The four calls of `hyalos.abi/2` (`ABI.md`), as `(module, name, is a function)`.
+fn abi_2_calls() -> BTreeSet<(String, String, bool)> {
+    ["read", "infer", "effect", "return"]
+        .iter()
+        .map(|name| ("hyalos".to_string(), name.to_string(), true))
+        .collect()
+}
+
+/// 12.4: the committed MicroPython guest's imports, as `wasmi`'s module reader lists them in this
+/// build, are the four `hyalos.abi/2` calls and nothing else, it exports `run` and `memory`, and it
+/// runs on KVM under `hyalos.profile/2` on Slice 8's seed 0 triage inputs (it replaces
+/// `python_s_04_4_e1`).
+#[test]
+fn capsules_12_4_the_micropython_guest_imports_only_the_abi_2_calls() {
+    let guest = committed(MICROPYTHON);
+    let module = wasmi::Module::new(&wasmi::Engine::default(), &guest).unwrap();
+    let imports: BTreeSet<(String, String, bool)> = module
+        .imports()
+        .map(|i| {
+            let func = matches!(i.ty(), wasmi::ExternType::Func(_));
+            (i.module().to_string(), i.name().to_string(), func)
+        })
+        .collect();
+    assert_eq!(imports, abi_2_calls());
+    let exports: BTreeSet<String> = module.exports().map(|e| e.name().to_string()).collect();
+    assert!(
+        exports.contains("run") && exports.contains("memory"),
+        "{exports:?}"
+    );
+    let Some(kvm) = kvm_backend("capsules_12_4") else {
+        return;
+    };
+    let seed_0 = case("seed-0");
+    let ran = run_case(&kvm, seed_0, 0);
+    assert_eq!(outcome(&ran), seed_0.outcome);
+    assert_eq!(
+        ran.unwrap().profile.as_deref(),
+        Some(hyalos_profile::PROFILE_2.name)
+    );
+}
+
+/// `value` as unsigned LEB128.
+fn leb(mut value: usize, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn read_leb(bytes: &[u8], at: &mut usize) -> usize {
+    let (mut value, mut shift) = (0, 0);
+    loop {
+        let byte = bytes[*at];
+        *at += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+/// A copy of `guest` with one more import, `env.leak`, a mutable `i32` global. The guest's own
+/// globals are all mutable `i32`s, so the copy stays valid with every global index moved by one,
+/// and the loader can refuse it only for the import.
+fn with_leaked_import(guest: &[u8]) -> Vec<u8> {
+    let mut out = guest[..8].to_vec();
+    let mut at = 8;
+    let mut added = false;
+    while at < guest.len() {
+        let id = guest[at];
+        at += 1;
+        let size = read_leb(guest, &mut at);
+        let payload = &guest[at..at + size];
+        at += size;
+        if id != 2 {
+            out.push(id);
+            leb(size, &mut out);
+            out.extend_from_slice(payload);
+            continue;
+        }
+        let mut p = 0;
+        let count = read_leb(payload, &mut p);
+        let mut section = Vec::new();
+        leb(count + 1, &mut section);
+        section.extend_from_slice(&payload[p..]);
+        section.extend_from_slice(&[
+            3, b'e', b'n', b'v', 4, b'l', b'e', b'a', b'k', 0x03, 0x7f, 1,
+        ]);
+        out.push(2);
+        leb(section.len(), &mut out);
+        out.extend_from_slice(&section);
+        added = true;
+    }
+    assert!(added, "the guest has no import section");
+    out
+}
+
+/// 12.5: the committed MicroPython guest with one more import is refused `BadImport` when it is
+/// loaded on KVM under `hyalos.profile/2`, and on the process backend, on Slice 8's seed 0 triage
+/// inputs: the import check comes before the guest runs (it replaces `python_s_04_4_e2`).
+#[test]
+fn capsules_12_5_a_micropython_guest_with_one_more_import_is_refused() {
+    let Some(kvm) = kvm_backend("capsules_12_5") else {
+        return;
+    };
+    let guest = with_leaked_import(&committed(MICROPYTHON));
+    let module = wasmi::Module::new(&wasmi::Engine::default(), &guest).unwrap();
+    assert_eq!(module.imports().len(), abi_2_calls().len() + 1);
+    let seed_0 = case("seed-0");
+    for backend in [&Backend::Process, &kvm] {
+        let ran = execute_as(5, backend, &guest, case_inputs(seed_0), mode(seed_0, 0));
+        assert_eq!(ran.map(|_| ()), Err(Reason::BadImport));
+    }
 }

@@ -149,8 +149,8 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0133](0133-hyalos-has-a-line-budget-and-a-list-of-unsafe-files.md) | hyalOS has a line budget and a list of files that may use `unsafe` | Accepted |
 | [0134](0134-hyalos-profile-2-moves-to-wasmi-2-0-3.md) | `hyalos.profile/2` moves to `wasmi` 2.0.3, and profile 1's records still replay | Accepted |
 | [0135](0135-hyalos-review-scope-and-advisory-check.md) | hyalOS's review scope follows its lockfiles, and its upstreams' advisories fail a daily check | Accepted |
-| [0136](0136-hyalos-spike-contract-check.md) | hyalOS checks a draft contract under spike profiles, behind `spike-contract` | Accepted |
-| [0137](0137-hyalos-spike-2-floats-and-a-kernel-image-that-names-its-profile.md) | `hyalos.spike/2` allows deterministic floats, and a spike kernel image names its own profile | Accepted |
+| [0136](0136-hyalos-spike-contract-check.md) | hyalOS checks a draft contract under spike profiles, behind `spike-contract` | Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md) |
+| [0137](0137-hyalos-spike-2-floats-and-a-kernel-image-that-names-its-profile.md) | `hyalos.spike/2` allows deterministic floats, and a spike kernel image names its own profile | Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md) |
 | [0138](0138-hyalos-abi-2-and-record-version-5.md) | hyalOS frames its inputs, and `hyalos.abi/2` and record version 5 carry a task's contract | Accepted |
 | [0139](0139-the-triage-contract-accepts.md) | The triage contract accepts 200 records of at most 720 bytes | Accepted |
 | [0140](0140-the-question-limit-ceiling.md) | The question limit's ceiling and the call time it is measured from | Accepted |
