@@ -1,6 +1,6 @@
 # ADR-0144: The machine runner gives up its core dump before any task byte arrives
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
