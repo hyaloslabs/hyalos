@@ -637,7 +637,13 @@ fn issue_490_a_text_guest_is_refused_alike_on_both_backends() {
     assert_eq!(
         hyalos_audit::in_process(
             &text,
-            hyalos_audit::Host::new(ReplaySource { answers: vec![], effects: vec![] }, vec![]),
+            hyalos_audit::Host::new(
+                ReplaySource {
+                    answers: vec![],
+                    effects: vec![]
+                },
+                vec![]
+            ),
             hyalos_profile::CURRENT,
         )
         .err(),
