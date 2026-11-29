@@ -88,7 +88,30 @@ image's two clean; the attest builds, `forging-notary`, `free-text-ask` and the 
 
 ## KVM, by CI
 
-Recorded in the last commit, from the pull request's run on the code commit.
+The pull request's CI run on `ed2d051` (the code and progress commits):
+
+```
+$ gh run view 46310976403 --json conclusion,headSha --jq '.conclusion + " " + .headSha'
+success ed2d051900adb8772f52a938dd816ccd3c0817bc
+$ git rev-parse HEAD   (on the pushed branch, before this commit)
+ed2d051900adb8772f52a938dd816ccd3c0817bc
+```
+
+In its `hyalos-os` job (141497083690), every test step ran with `HYALOS_REQUIRE_KVM: 1` (3
+steps): 31 lines `test result: ok`, no `FAILED`, no `skipped:`. Among them, each on both backends
+where it runs one:
+
+```
+test contract_evidence_tests::capsules_12_4_the_micropython_guest_imports_only_the_abi_2_calls ... ok
+test contract_evidence_tests::capsules_12_5_a_micropython_guest_with_one_more_import_is_refused ... ok
+test contract_evidence_tests::capsules_s_01_2_e2_the_triage_record_v5_replays ... ok
+test contract_evidence_tests::capsules_s_01_2_e2_the_triage_record_v5_tampered ... ok
+test profile_tests::capsules_s_04_5_e1_a_record_naming_spike_2_is_an_unknown_profile ... ok
+test profile_tests::capsules_s_04_5_e2_a_record_naming_profile_2_is_read_as_before ... ok
+```
+
+The `hyalos-os (spike contract)` job no longer exists, so this one job proves 12.2 with no spike
+build. This commit changes only documentation.
 
 ## Deviations
 
