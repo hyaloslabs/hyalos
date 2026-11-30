@@ -160,3 +160,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0144](0144-the-machine-runner-leaves-no-core-dump.md) | The machine runner gives up its core dump before any task byte arrives | Accepted |
 | [0145](0145-the-micropython-guest-checks-utf-8-natively.md) | The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict | Accepted |
 | [0146](0146-the-triage-contract-accepts-non-ascii-records.md) | The triage contract accepts 200 records of at most 720 bytes, measured over ASCII and non-ASCII fills | Accepted |
+| [0147](0147-the-hyalos-outsider-rule.md) | The hyalOS outsider rule governs the task's author, not who wrote its inputs | Proposed |
