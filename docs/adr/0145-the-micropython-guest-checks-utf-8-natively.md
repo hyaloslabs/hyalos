@@ -1,6 +1,6 @@
 # ADR-0145: The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
