@@ -1,6 +1,6 @@
 # ADR-0139: The triage contract accepts 200 records of at most 720 bytes
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0146](0146-the-triage-contract-accepts-non-ascii-records.md)
 
 ## Context
 
