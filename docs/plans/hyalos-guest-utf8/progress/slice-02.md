@@ -110,6 +110,8 @@ Every `outcome` literal in `CASES` held, so none changed.
 | S-02.2's test "with these records" | Rows e2 and e3 each put a valid record, `0\tok`, before the bad one | The script asks one question about the kept records, and a run with none kept would have nothing to ask | n |
 | Guest decode test cases: "every S-01.1 row, plus a boundary sweep" | It also runs three rows after an ASCII prefix (`457\t`) | So the check is also shown mid-string, where a skip of the first byte would be missed | n |
 | The golden set "regenerated in place" | `digest.record` and its attestations were rewritten too | `capsules_make_golden_v5` regenerates the whole set, the digest guest's record included. That record's guest is not MicroPython, and its outcome is unchanged | n |
+| Slice 1's progress file says `py/modbuiltins.c:457` is `chr` | It is `repr`. `chr` and string literals build a `str` through two other unchecked functions | Found in review. ADR-0145 lists the right paths, and none decodes a task record | n |
+| S-05.2: Accepted only in the last commit | Commit `313100a` accepted ADR-0145 before review asked for a change. The fix commit sets it back to Proposed, and the final commit accepts it again | ADR-007: a change after acceptance goes in a new commit, and the Accepted change moves to a final commit. History was not rewritten | n |
 | Slice 1 recorded no widening | None was needed here either: the patch, the one configuration line, and no other upstream file | — | n |
 
 ## Decisions
@@ -122,4 +124,5 @@ Every `outcome` literal in `CASES` held, so none changed.
 
 - For Slice 3: every record now costs less fuel. `largest.record` (ASCII, 200 × 720 bytes) fell from 171,504,697 to 104,872,330, so dropping the ASCII fast path's `int.from_bytes` and the walk more than pays for unicode `str`. ADR-0139's ASCII R_max of 960 should rise. The 4-byte fill's 720-byte record (S-02.2.e5) runs well inside one run's fuel.
 - A script may `import _hyalos` and read raw records; the guest decode test does.
+- Correction to Slice 1's progress file, found in this slice's review: upstream `py/modbuiltins.c:457` is `repr`, not `chr`. `chr` builds its `str` with `mp_obj_new_str_via_qstr`, and string literals use `mp_obj_new_str_copy` (`py/parse.c:638`). Both also skip the check. ADR-0145's Consequences list them correctly. None decodes a task record.
 - Locally, some workspace tests need release binaries that CI builds first (`forging-notary`, `free-text-ask`, the `attest` stand-ins, the `test-trust` `hyalos-verify`). Without them they fail with `… is not built`, not on their merits (Slice 1's progress file).

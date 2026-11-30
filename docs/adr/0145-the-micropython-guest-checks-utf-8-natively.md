@@ -1,6 +1,6 @@
 # ADR-0145: The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict
 
-**Status:** Accepted
+**Status:** Proposed
 
 ## Context
 
@@ -83,5 +83,8 @@ Options rejected:
 - The repository carries a change to third-party code. A new MicroPython pin must carry the patch
   forward, and the build refuses a patch that does not apply exactly.
 - The host that builds the guest needs GNU `patch` as well as docker or podman.
-- Upstream's `mp_obj_new_str_from_utf8_vstr` skips the check. Its callers are `chr`, string
-  literals the compiler parses, and loading `.mpy` files. None of them decodes a task record.
+- Some upstream paths build a `str` without the check: `mp_obj_new_str_from_utf8_vstr` (used by
+  `repr`, the error text of a bad integer literal and loading `.mpy` files), `mp_obj_new_str_copy`
+  (string literals the compiler parses) and `mp_obj_new_str_via_qstr` (`chr`, so `chr(0xD800)` is a
+  surrogate `str`). None of them decodes a task record. A `str` they build that is not UTF-8 is
+  still refused by the monitor if it reaches a question.

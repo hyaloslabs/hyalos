@@ -158,4 +158,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Accepted |
 | [0143](0143-a-guest-is-a-binary-module-on-every-backend.md) | A guest is a binary module on every backend, and no text parser runs on its bytes | Accepted |
 | [0144](0144-the-machine-runner-leaves-no-core-dump.md) | The machine runner gives up its core dump before any task byte arrives | Accepted |
-| [0145](0145-the-micropython-guest-checks-utf-8-natively.md) | The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict | Accepted |
+| [0145](0145-the-micropython-guest-checks-utf-8-natively.md) | The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict | Proposed |
