@@ -152,10 +152,11 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0136](0136-hyalos-spike-contract-check.md) | hyalOS checks a draft contract under spike profiles, behind `spike-contract` | Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md) |
 | [0137](0137-hyalos-spike-2-floats-and-a-kernel-image-that-names-its-profile.md) | `hyalos.spike/2` allows deterministic floats, and a spike kernel image names its own profile | Superseded by [ADR-0138](0138-hyalos-abi-2-and-record-version-5.md) |
 | [0138](0138-hyalos-abi-2-and-record-version-5.md) | hyalOS frames its inputs, and `hyalos.abi/2` and record version 5 carry a task's contract | Accepted |
-| [0139](0139-the-triage-contract-accepts.md) | The triage contract accepts 200 records of at most 720 bytes | Accepted |
+| [0139](0139-the-triage-contract-accepts.md) | The triage contract accepts 200 records of at most 720 bytes | Superseded by [ADR-0146](0146-the-triage-contract-accepts-non-ascii-records.md) |
 | [0140](0140-the-question-limit-ceiling.md) | The question limit's ceiling and the call time it is measured from | Accepted |
 | [0141](0141-the-provider-credential-has-two-pinned-lengths.md) | The provider's credential has two pinned lengths, 106 and 108 | Accepted |
 | [0142](0142-an-int-range-is-sent-as-an-enum.md) | An `int` question's range is sent to the provider as an enum, of at most 100 values | Accepted |
 | [0143](0143-a-guest-is-a-binary-module-on-every-backend.md) | A guest is a binary module on every backend, and no text parser runs on its bytes | Accepted |
 | [0144](0144-the-machine-runner-leaves-no-core-dump.md) | The machine runner gives up its core dump before any task byte arrives | Accepted |
 | [0145](0145-the-micropython-guest-checks-utf-8-natively.md) | The MicroPython guest checks UTF-8 natively, with a committed patch that makes upstream's check strict | Accepted |
+| [0146](0146-the-triage-contract-accepts-non-ascii-records.md) | The triage contract accepts 200 records of at most 720 bytes, measured over ASCII and non-ASCII fills | Accepted |

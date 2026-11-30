@@ -797,12 +797,13 @@ fn capsules_4_3_data_over_accepts_bytes_is_refused_input_limit() {
 }
 
 const TRIAGE_CONTRACT: &str = include_str!("../../tasks/triage/contract");
-const ADR_0139: &str = include_str!("../../../docs/adr/0139-the-triage-contract-accepts.md");
+const ADR_0146: &str =
+    include_str!("../../../docs/adr/0146-the-triage-contract-accepts-non-ascii-records.md");
 
-/// ADR 0139's limit for `field`: the one table line whose first cell is the field's name and whose
+/// ADR 0146's limit for `field`: the one table line whose first cell is the field's name and whose
 /// second is a number, commas allowed.
 fn adr_limit(field: &str) -> u32 {
-    let rows: Vec<u32> = ADR_0139
+    let rows: Vec<u32> = ADR_0146
         .lines()
         .filter_map(|line| {
             let cells: Vec<&str> = line.strip_prefix('|')?.split('|').map(str::trim).collect();
@@ -810,15 +811,15 @@ fn adr_limit(field: &str) -> u32 {
                 .then(|| cells[1].replace(',', "").parse().ok())?
         })
         .collect();
-    assert_eq!(rows.len(), 1, "ADR 0139 has one {field} row");
+    assert_eq!(rows.len(), 1, "ADR 0146 has one {field} row");
     rows[0]
 }
 
-/// 8.3 (S-05.3): the committed triage contract's limits are ADR 0139's table, with `records` and
+/// 8.3 (S-05.3): the committed triage contract's limits are ADR 0146's table, with `records` and
 /// `questions` lowered to the audit's question ceiling, and `bytes` with them, should it be below
 /// 200.
 #[test]
-fn capsules_8_3_the_triage_contract_matches_adr_0139() {
+fn capsules_8_3_the_triage_contract_matches_adr_0146() {
     let contract = Contract::parse(TRIAGE_CONTRACT.as_bytes()).unwrap();
     let ceiling = hyalos_audit::QUESTION_CEILING;
     let (records, questions, record_bytes) = (
@@ -983,7 +984,7 @@ fn capsules_11_2_every_committed_v5_record_and_report_still_passes() {
         .filter(|p| p.extension().is_some_and(|e| e == "record"))
         .collect();
     evidence.sort();
-    assert_eq!(evidence.len(), 8, "the Slice 8 records");
+    assert_eq!(evidence.len(), 9, "the Slice 8 records and largest-wide");
     for path in evidence {
         let name = path.file_name().unwrap().to_str().unwrap();
         records.push((
@@ -1032,11 +1033,11 @@ fn capsules_11_5_the_digest_guest_holds_the_committed_digest_contract() {
     assert_eq!(at, 1);
 }
 
-/// 11.6: with C the audit's `QUESTION_CEILING`, the triage contract's limits are ADR 0139's rows
+/// 11.6: with C the audit's `QUESTION_CEILING`, the triage contract's limits are ADR 0146's rows
 /// and the digest contract's design.md §2.2's, each with `records` and `questions` shrunk to C and
 /// `bytes` to C times `record_bytes` when C is below 200.
 #[test]
-fn capsules_11_6_the_contracts_match_adr_0139() {
+fn capsules_11_6_the_contracts_match_adr_0146() {
     let c = hyalos_audit::QUESTION_CEILING.min(200);
     let limits = |path: &str| {
         let k = Contract::parse(&committed(path)).unwrap();

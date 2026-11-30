@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | executing |
+| **Status** | done |
 | **Type** | Feature |
 | **Size** | M — 4 slices |
 | **Modifiers** | security, performance, public-api |
@@ -102,3 +102,9 @@ None. The two open at Discover (where the guest lives, and whether old-guest rec
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| Nothing about which upstream functions skip the check (Slice 1 recorded them as a discovery) | Slice 1's discovery named `chr` and literals as callers of `mp_obj_new_str_from_utf8_vstr`. Review of Slice 2 found the caller is `repr`, and that `chr` and literals use two other unchecked functions. ADR-0145 was corrected before merge | 1, 2 | Cite an upstream claim by file and line in the progress file, so the next reader can check it in one step |
+| aQ1 (trust): the `--admin` merge approval had to be recorded (ADR-007) | Held. Every slice merged with `--admin` after a green CI and a clean review. ADR-0145's Accepted change had to be redone once, since a review fix came after it. ADR-007's rule (a new commit, then accept again last) covered it without rewriting history | 2 | Accept an ADR only after the review loop is clean, not when the PR is opened |
+| aQ14: no rule for a non-monotonic search | None occurred. Every fill's outcomes were monotone about its edge, and every failure was `OutOfFuel` | 3 | — |
+| The search would show whether the fills reach 720, with a stop below it (P3) | Every fill cleared it by far. The least `record_bytes` is fill `2`'s 1608, and ASCII's R_max rose from 960 to 2715 once the old SDK's integer fast path was gone | 3 | A guest or SDK change can move fuel by a factor. Measure before planning margins around the old numbers |
+| bQ10–bQ13 (Slice 4's `declared`, `input`, the hash column, test renames) | Built as the adopted defaults said. The cited line numbers had moved after Slice 3's edits, but the contracts had not | 4 | Cite a symbol beside every line number in a later slice, since earlier slices shift lines in the same files |
+| Line-number citations hold (preflight) | Small drift in Slices 3 and 4 (`PROVISIONAL` at `:23`, not `:20-22`; `CASES` and `committed_case` lower after Slice 3). None touched a contract | 3, 4 | As above |

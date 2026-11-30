@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The triage contract's `accepts` limits (docs/plans/hyalos-kernel-capsules, Slice 8; ADR 0139).
+# The triage contract's `accepts` limits (docs/plans/hyalos-kernel-capsules, Slice 8; ADR 0139;
+# docs/plans/hyalos-guest-utf8, Slices 3 and 4; ADR 0146).
 #
 #   measure-accepts.sh search                    the outcome search for R_max on the process backend,
 #                                                for each fill in turn (ascii, 2, 3, 4), then the
@@ -8,10 +9,11 @@
 #   measure-accepts.sh derive <r_max>            the record_bytes an R_max gives; exits non-zero
 #                                                below 720
 #   measure-accepts.sh declared <record_bytes>   the committed contract at its declared limits, on the
-#                                                process backend (writing evidence/contract/largest.record)
-#                                                and on KVM, which must give the same record
-#   measure-accepts.sh input <records> <record_bytes> <out>
-#                                                a framed largest input at <out>, its data at <out>.tsv
+#                                                process backend only, writing evidence/contract/
+#                                                largest.record (ascii) and largest-wide.record (fill 4)
+#   measure-accepts.sh input <records> <record_bytes> <out> [fill]
+#                                                a framed largest input at <out>, its data at <out>.tsv,
+#                                                in the fill's form (ascii when absent)
 #
 # Run from the repository root. Each search step is the ignored test `capsules_make_accepts_search`,
 # whose one `outcome <size> ok|failed` line is the search's only oracle. Every record has the form
@@ -116,48 +118,48 @@ search() {
     [ -z "$low" ] || die "record_bytes below the declared $DECLARED for fill(s):$low"
 }
 
+# The declared runs, on the process backend only (docs/plans/hyalos-guest-utf8, ADR-006: no local
+# KVM leg). Writes largest.record from the ascii fill and largest-wide.record from fill 4, and prints
+# each record's SHA-256. CI's committed_case shows KVM writes the same bytes.
 declared() {
     local size=$1
     # Absolute, since cargo runs the test in its crate directory.
-    local record=$PWD/hyalos-os/evidence/contract/largest.record
-    local scratch
-    scratch=$(mktemp)
-    rm -f "$scratch"
-    mkdir -p "$(dirname "$record")"
-    run() {
-        echo "\$ CAPSULES_RECORD_BYTES=$size CAPSULES_BACKEND=$1 ${2:+HYALOS_REQUIRE_KVM=1 }CAPSULES_RECORD_OUT=$3 cargo test --release --locked --manifest-path $MANIFEST -p task-kernel --bin task-kernel --features test-trust,test-switches -- --ignored --exact --nocapture $TEST"
-        env CAPSULES_RECORD_BYTES="$size" CAPSULES_BACKEND="$1" ${2:+HYALOS_REQUIRE_KVM=1} \
-            CAPSULES_RECORD_OUT="$3" cargo test --release --locked --manifest-path "$MANIFEST" \
+    local dir=$PWD/hyalos-os/evidence/contract
+    mkdir -p "$dir"
+    local fill name record
+    for fill in ascii 4; do
+        name=largest
+        [ "$fill" = ascii ] || name=largest-wide
+        record=$dir/$name.record
+        echo "\$ CAPSULES_FILL=$fill CAPSULES_RECORD_BYTES=$size CAPSULES_BACKEND=process CAPSULES_RECORD_OUT=$record cargo test --release --locked --manifest-path $MANIFEST -p task-kernel --bin task-kernel --features test-trust,test-switches -- --ignored --exact --nocapture $TEST"
+        rm -f "$record"
+        env CAPSULES_FILL="$fill" CAPSULES_RECORD_BYTES="$size" CAPSULES_BACKEND=process \
+            CAPSULES_RECORD_OUT="$record" cargo test --release --locked --manifest-path "$MANIFEST" \
             -p task-kernel --bin task-kernel --features test-trust,test-switches \
-            -- --ignored --exact --nocapture "$TEST" 2>/dev/null | grep -E '^(outcome|reason|fuel) |^test result'
-    }
-    # The KVM leg's machine runner is the `task-kernel` binary beside the test, which a test run
-    # alone does not build.
-    cargo build --release --locked --manifest-path "$MANIFEST" -p task-kernel \
-        --features test-trust,test-switches >/dev/null 2>&1 || die "cannot build task-kernel"
-    run process "" "$record"
-    run kvm kvm "$scratch"
-    [ -f "$scratch" ] || die "the KVM leg wrote no record"
-    if cmp "$record" "$scratch"; then
-        echo "kvm same record: $(sha256sum "$record" | cut -d' ' -f1)"
-        rm -f "$scratch"
-    else
-        rm -f "$scratch"
-        die "the KVM record differs from the process record"
-    fi
+            -- --ignored --exact --nocapture "$TEST" 2>/dev/null | grep -E '^(outcome|reason|fuel) |^test result' || true
+        [ -f "$record" ] || die "fill $fill: the declared run wrote no record"
+        echo "$name.record $(sha256sum "$record" | cut -d' ' -f1)"
+    done
 }
 
+# A framed largest input at <out>, its data at <out>.tsv, each record in the fill's form (ascii when
+# absent), the bytes the Rust builder `filled` gives.
 input() {
-    local records=$1 size=$2 out=$3
+    local records=$1 size=$2 out=$3 fill=${4:-ascii}
+    case "$fill" in ascii | 2 | 3 | 4) ;; *) die "input: fill $fill is not ascii, 2, 3 or 4" ;; esac
     local dir=hyalos-os/tasks/triage
     python3 -I -c '
 import sys
-records, size, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+records, size, out, fill = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+char = {"ascii": b"", "2": "\u00e9".encode(), "3": "\u4e00".encode(), "4": "\U0001f600".encode()}[fill]
 with open(out + ".tsv", "wb") as f:
     for n in range(1, records + 1):
-        record = (str(n).encode() + b"\tsecurity: ").ljust(size, b"a")[:size]
+        record = str(n).encode() + b"\tsecurity: "
+        while char and len(record) + len(char) <= size:
+            record += char
+        record = record.ljust(size, b"a")[:size]
         f.write(record + b"\n")
-' "$records" "$size" "$out"
+' "$records" "$size" "$out" "$fill"
     cargo build --release --locked --manifest-path "$MANIFEST" -p task-kernel >/dev/null 2>&1 \
         || die "cannot build task-kernel"
     hyalos-os/target/release/task-kernel frame "$out" "$dir/contract" "$dir/sdk.py" "$dir/script.py" \
@@ -168,6 +170,6 @@ case "${1:-}" in
 search) [ $# = 1 ] || die "usage: search"; search ;;
 derive) [ $# = 2 ] || die "usage: derive <r_max>"; derive "$2" ;;
 declared) [ $# = 2 ] || die "usage: declared <record_bytes>"; declared "$2" ;;
-input) [ $# = 4 ] || die "usage: input <records> <record_bytes> <out>"; input "$2" "$3" "$4" ;;
-*) die "usage: search | derive <r_max> | declared <record_bytes> | input <records> <record_bytes> <out>" ;;
+input) [ $# = 4 ] || [ $# = 5 ] || die "usage: input <records> <record_bytes> <out> [fill]"; input "$2" "$3" "$4" "${5:-ascii}" ;;
+*) die "usage: search | derive <r_max> | declared <record_bytes> | input <records> <record_bytes> <out> [fill]" ;;
 esac
