@@ -9,46 +9,6 @@ import _hyalos
 _FIRST_DATA = 3
 
 
-def _utf8(data):
-    # The usual record is ASCII, which two built-in integer operations show without a loop here:
-    # the guest's MicroPython has no `max`, and its `decode` checks nothing. Only a record holding
-    # a byte of 0x80 or more is walked.
-    if not int.from_bytes(data, "little") & int.from_bytes(b"\x80" * len(data), "little"):
-        return True
-    i = 0
-    n = len(data)
-    while i < n:
-        c = data[i]
-        if c < 0x80:
-            i += 1
-            continue
-        if 0xC2 <= c <= 0xDF:
-            more, low, high = 1, 0x80, 0xBF
-        elif c == 0xE0:
-            more, low, high = 2, 0xA0, 0xBF
-        elif 0xE1 <= c <= 0xEC or 0xEE <= c <= 0xEF:
-            more, low, high = 2, 0x80, 0xBF
-        elif c == 0xED:
-            more, low, high = 2, 0x80, 0x9F
-        elif c == 0xF0:
-            more, low, high = 3, 0x90, 0xBF
-        elif 0xF1 <= c <= 0xF3:
-            more, low, high = 3, 0x80, 0xBF
-        elif c == 0xF4:
-            more, low, high = 3, 0x80, 0x8F
-        else:
-            return False
-        if i + more >= n:
-            return False
-        if not low <= data[i + 1] <= high:
-            return False
-        for k in range(2, more + 1):
-            if not 0x80 <= data[i + k] <= 0xBF:
-                return False
-        i += more + 1
-    return True
-
-
 class _Ask:
     def classify(self, question):
         return ("bug", "feature", "security", "other", )[_hyalos.infer(0, question.encode())]
@@ -67,8 +27,12 @@ class _Task:
             record = _hyalos.read(index)
             if record is None:
                 return records
-            if _utf8(record):
+            # One native decode, strict UTF-8 in the guest (spikes/438/micropython/strict-utf8.patch)
+            # as in CPython: a record that is not UTF-8 is left out before any question.
+            try:
                 records.append(record.decode())
+            except UnicodeError:
+                pass
             index += 1
 
     def finish(self, text):

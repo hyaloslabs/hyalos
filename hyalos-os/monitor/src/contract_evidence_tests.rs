@@ -467,6 +467,40 @@ fn capsules_s_01_2_e2_the_triage_record_v5_tampered() {
     }
 }
 
+/// S-03.1.e3 (`docs/plans/hyalos-guest-utf8`, Slice 2): every committed record names the committed
+/// guest, and the guest with one byte changed, made here in memory and never written, is refused
+/// `GuestMismatch` by replay on both backends.
+#[test]
+fn guest_utf8_s_03_1_e3_a_record_against_a_changed_guest_is_refused() {
+    let guest = committed(MICROPYTHON);
+    let mut changed = guest.clone();
+    let at = changed.len() / 2;
+    changed[at] ^= 0x01;
+    assert_ne!(sha(&changed), sha(&guest));
+    let kvm = kvm_backend("guest_utf8_s_03_1_e3");
+    for case in &CASES {
+        let t = read_transcript(&committed(&format!("{EVIDENCE}/{}.record", case.record)))
+            .unwrap_or_else(|e| panic!("{}: {e:?}", case.record));
+        assert_eq!(
+            t.guest_sha256,
+            sha(&guest),
+            "{}: not the committed guest",
+            case.record
+        );
+        for backend in [Some(&Backend::Process), kvm.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(
+                replay(backend, &changed, &t),
+                Err(Reason::GuestMismatch),
+                "{}",
+                case.record
+            );
+        }
+    }
+}
+
 /// The four calls of `hyalos.abi/2` (`ABI.md`), as `(module, name, is a function)`.
 fn abi_2_calls() -> BTreeSet<(String, String, bool)> {
     ["read", "infer", "effect", "return"]
