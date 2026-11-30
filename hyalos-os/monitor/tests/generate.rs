@@ -514,3 +514,55 @@ fn capsules_s_09_5_e2_check_refuses_the_triage_sdk_with_one_choice_name_remapped
         Some(1)
     );
 }
+
+// docs/plans/hyalos-guest-utf8, Slice 2: the SDK skips a non-UTF-8 record with one native decode.
+
+/// S-02.1.e2: `--check` refuses the committed triage SDK with one byte changed.
+#[test]
+fn guest_utf8_s_02_1_e2_check_refuses_the_triage_sdk_with_one_byte_changed() {
+    let mut sdk = triage("sdk.py");
+    let at = sdk.len() / 2;
+    sdk[at] ^= 0x01;
+    assert_eq!(
+        check_triage(&scratch("guest-utf8-s-02-1-e2"), &sdk),
+        Some(1)
+    );
+}
+
+/// S-02.1.e3: no generated SDK holds a per-byte check. Over every good corpus contract and the
+/// triage contract, the SDK has no `_utf8`, and `read_inputs` holds one loop, the one over record
+/// indices, which decodes each record once.
+#[test]
+fn guest_utf8_s_02_1_e3_no_generated_sdk_walks_a_records_bytes() {
+    let dir = scratch("guest-utf8-s-02-1-e3");
+    let mut contracts = corpus("good");
+    contracts.push(("triage".to_string(), triage("contract")));
+    for (name, contract) in contracts {
+        let sdk = String::from_utf8(sdk_of(&dir, &contract)).unwrap();
+        assert!(!sdk.contains("_utf8"), "{name}: the SDK holds _utf8");
+        let body: Vec<&str> = sdk
+            .split("    def read_inputs(self):\n")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name}: no read_inputs"))
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with("        "))
+            .collect();
+        let loops: Vec<&&str> = body
+            .iter()
+            .filter(|line| {
+                let code = line.trim_start();
+                code.starts_with("for ") || code.starts_with("while ")
+            })
+            .collect();
+        assert_eq!(
+            loops,
+            [&"        while True:"],
+            "{name}: read_inputs' loops"
+        );
+        assert_eq!(
+            body.iter().filter(|line| line.contains(".decode(")).count(),
+            1,
+            "{name}: one decode per record"
+        );
+    }
+}

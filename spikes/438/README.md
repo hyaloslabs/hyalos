@@ -94,18 +94,28 @@ profile loads. The port gets them from Binaryen's Asyncify pass instead (`port/s
 longjmp unwind the stack to `run`, which rewinds a saved snapshot. The output is plain WebAssembly
 with no added import.
 
+Its `str` is unicode, so `len`, slicing and indexing count characters, and `bytes.decode` checks
+UTF-8. That check is upstream's `unicode_encoding_check` (`py/unicode.c`), made strict by
+`micropython/strict-utf8.patch`, which `build.sh` applies with no fuzz to both builds. It accepts
+exactly what Rust's `std::str::from_utf8` accepts, and raises `UnicodeError` otherwise
+(`docs/adr/0145-the-micropython-guest-checks-utf-8-natively.md`).
+
 - Upstream: <https://github.com/micropython/micropython>, tag `v1.29.0`, commit
   `0fd6c573ea815774668bbb16b8e197c8822368b2`. `build.sh` fetches the tag and stops unless it is
   that commit. MicroPython's licence is `micropython/LICENSE`.
 - Toolchain: `micropython/Containerfile`, on `ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b`, with
   clang 18.1.3 (`1:18.1.3-1ubuntu1`), wasm-ld 18.1.3 and Binaryen 108. The host needs only
-  docker.
-- `guests/micropython.wasm`: 249,874 bytes, SHA-256
-  `590822a76c8ccbb2bd74d920bea3134ba671ad96c594f8888657fbd3b7c73b40`.
+  docker (or podman) and GNU `patch`.
+- `guests/micropython.wasm`: 255,077 bytes, SHA-256
+  `3adb359ddb180982227ad7929d26568e53dfab365d673095d9f3c67f4ce01028`. The guest before
+  `strict-utf8.patch` and unicode `str`, which the eleven version 4 records under `evidence/` name,
+  was 249,874 bytes with SHA-256
+  `590822a76c8ccbb2bd74d920bea3134ba671ad96c594f8888657fbd3b7c73b40`. Commit `1445311` holds
+  it: `git show 1445311:spikes/438/guests/micropython.wasm | sha256sum`.
 
 micropython profile: hyalos.spike/1
 
-MicroPython runs on both backends. The default kernel image builds `wasmi` with `portable-dispatch`, which ended the stack overflow of issue #503 that used to end its loops in `KernelFault` on KVM (Slice 1 of `docs/plans/hyalos-kernel-capsules`). The guest's own sizes fit: 249,874 bytes against `GUEST_MAX` 1 MiB, and 4 MiB of memory.
+MicroPython runs on both backends. The default kernel image builds `wasmi` with `portable-dispatch`, which ended the stack overflow of issue #503 that used to end its loops in `KernelFault` on KVM (Slice 1 of `docs/plans/hyalos-kernel-capsules`). The guest's own sizes fit: 255,077 bytes against `GUEST_MAX` 1 MiB, and 4 MiB of memory.
 
 ```bash
 spikes/438/micropython/build.sh   # two clean builds, compared; ends with the size and SHA-256

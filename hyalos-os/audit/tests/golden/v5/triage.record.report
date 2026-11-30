@@ -9,7 +9,7 @@ the chain holds 2 run(s) of any task under this log key only
 test trust settings: the provider here is a stand-in
 proven: all 40 answers were attested by the trusted notary for this run and position, inside the run's window, each with a sequence number equal to its position
 attempt 1 of at most 100 under this authorisation, 0 authorised earlier, for this exact task on this notary
-provider canary: forged body refused at 2026-11-29 00:01:09 UTC, the oldest pass in this record, checked by the customer on this notary
+provider canary: forged body refused at 2026-11-30 03:46:26 UTC, the oldest pass in this record, checked by the customer on this notary
 unchecked provider proofs: 0, which prove nothing
 not proven: the notary's independence is the customer's own
 not proven: the model's name is the provider's claim
