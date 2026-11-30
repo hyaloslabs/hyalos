@@ -1,6 +1,6 @@
 # ADR-0146: The triage contract accepts 200 records of at most 720 bytes, measured over ASCII and non-ASCII fills
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
