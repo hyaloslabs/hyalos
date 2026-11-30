@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The triage contract's `accepts` limits (docs/plans/hyalos-kernel-capsules, Slice 8; ADR 0139).
+# The triage contract's `accepts` limits (docs/plans/hyalos-kernel-capsules, Slice 8; ADR 0139;
+# docs/plans/hyalos-guest-utf8, Slices 3 and 4; ADR 0146).
 #
 #   measure-accepts.sh search                    the outcome search for R_max on the process backend,
 #                                                for each fill in turn (ascii, 2, 3, 4), then the

@@ -1,5 +1,5 @@
 //! The triage task under its contract (Slice 8 of `docs/plans/hyalos-kernel-capsules`: S-03.1,
-//! S-03.4, S-05.2, 8.1; ADR 0139). The MicroPython guest runs the committed triage contract, its
+//! S-03.4, S-05.2, 8.1; ADR 0139, superseded by ADR 0146). The MicroPython guest runs the committed triage contract, its
 //! generated SDK and script as a version 5 input with `code` 2. Every committed record under
 //! `hyalos-os/evidence/contract/` is run again from its input, compared byte for byte, and replayed,
 //! on the process backend and, where KVM is usable, with the kernel image: `HYALOS_REQUIRE_KVM`
@@ -303,8 +303,8 @@ fn committed_case(test: &str, record: &str) -> Transcript {
 }
 
 /// Writes every committed record but `largest.record` and `largest-wide.record`, which
-/// `measure-accepts.sh declared` writes. Run once with `--ignored` in a `test-trust` build, then committed; the tests below
-/// read the committed bytes.
+/// `measure-accepts.sh declared` writes. Run once with `--ignored` in a `test-trust` build, then
+/// committed; the tests below read the committed bytes.
 #[test]
 #[ignore = "writes hyalos-os/evidence/contract/"]
 fn capsules_8_make_v5_records() {

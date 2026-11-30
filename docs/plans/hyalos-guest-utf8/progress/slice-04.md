@@ -30,7 +30,7 @@ The base is `origin/main` at `7cde80d`, with Slice 3 merged. No other ADR has ta
 | S-04.3.e2 | `guest_utf8_s_04_3_e2_a_721_byte_record_in_any_fill_is_input_limit`: one 721-byte record in each fill is `Err(InputLimit)` on each available backend |
 | **S-04.4** | ADR-0146 holds the whole table: one row per field, with limit, derivation, `largest.record`'s hash and command. Each fill's R_max sits outside the rows, with `largest-wide.record`'s hash beside fill `4`'s. It also holds the four searches' output and the declared runs' output, and supersedes ADR-0139. ADR-0139 changes only its Status line and README row, in the last commit |
 | S-04.4.e1 | `capsules_8_3_the_triage_contract_matches_adr_0146` reads ADR-0146 through `adr_limit` and passes |
-| S-04.4.e2 | The per-commit loop and `git diff origin/main...HEAD -- docs/adr/0139-…` are in the PR's last commit (below) |
+| S-04.4.e2 | `git diff origin/main...HEAD -- docs/adr/0139-…` shows only `-**Status:** Accepted` and `+**Status:** Superseded by [ADR-0146](0146-the-triage-contract-accepts-non-ascii-records.md)`. The per-commit loop is under **ADR status by commit** below |
 | **S-04.5** | The contract and `sdk.py` are unchanged (`git diff --exit-code origin/main...HEAD -- hyalos-os/tasks/triage/contract hyalos-os/tasks/triage/sdk.py` gives 0) |
 | S-04.5.e1 | As above |
 | S-04.5.e2 | `python3 -I hyalos-os/generate/generate.py --check hyalos-os/tasks/triage/contract hyalos-os/tasks/triage/sdk.py` gives 0 |
@@ -58,7 +58,29 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 376 filtered out; fi
 largest-wide.record 642be580c74b7408c23e222a366251676dfac0820eeecf3cb3012da97d5f527f
 ```
 
-In the search's form at 720, under the provisional contract, fill `2` used 112,781,210 fuel and fill `3` used 110,984,172.
+In the search's form at 720, under the provisional contract, fills `2` and `3` used this fuel. These are the source of ADR-0146's figures, and no limit depends on them:
+
+```text
+$ CAPSULES_FILL=2 CAPSULES_RECORD_BYTES=720 cargo test --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel --bin task-kernel --features test-trust,test-switches -- --ignored --exact --nocapture contract_evidence_tests::capsules_make_accepts_search
+outcome 720 ok
+reason result ok 200 effects 1
+fuel 112781210
+$ CAPSULES_FILL=3 CAPSULES_RECORD_BYTES=720 cargo test --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel --bin task-kernel --features test-trust,test-switches -- --ignored --exact --nocapture contract_evidence_tests::capsules_make_accepts_search
+outcome 720 ok
+reason result ok 200 effects 1
+fuel 110984172
+```
+
+### ADR status by commit
+
+The Verify's loop over `origin/main..HEAD`, run on the first push (`1f41c71`, `cd91f25`):
+
+```text
+1f41c71 [0146: **Status:** Proposed Proposed |] [0139: **Status:** Accepted | Accepted |]
+cd91f25 [0146: **Status:** Accepted Accepted |] [0139: **Status:** Superseded by [ADR-0146](0146-the-triage-contract-accepts-non-ascii-records.md) | Superseded by [ADR-0146](0146-the-triage-contract-accepts-non-ascii-records.md) |]
+```
+
+Review asked for changes after `cd91f25`. As in Slice 2, the fix commit sets ADR-0146 back to Proposed and ADR-0139 back to Accepted, and a final commit accepts and supersedes again. The loop over the final head is in the PR's review comment.
 
 ### S-04.4 dry run
 
@@ -71,6 +93,7 @@ I read ADR-0146 against `design.md` §2's Successor ADR row. It has the four fie
 | Preflight line ranges (`measure-accepts.sh:81-127`, `contract_evidence_tests.rs:158-208`, `:261-278`, `:362-377`) | Each range is lower after Slice 3's additions | Slice 3 edited the same files. The cited code is unchanged | n |
 | ADR-0139's table column `kvm same record` | ADR-0146 names it `record hash` | The hash is the process backend's. CI's `committed_case` shows KVM writes the same bytes, since no local KVM leg runs (ADR-006) | n |
 | The declared output's commands | ADR-0146 and this file show the record path as `$PWD/hyalos-os/…` | The run printed the executor's absolute checkout path | n |
+| S-05.2: Accepted only in the last commit | `cd91f25` accepted ADR-0146 before review asked for changes. The fix commit returns both ADRs' statuses, and the final commit sets them again | ADR-007: a change after acceptance goes in a new commit, and the Accepted change moves to a final commit. History was not rewritten | n |
 | The Files list | `CLAUDE.md`'s `hyalos-os/` row also names ADR-0145 and ADR-0146 | It maps code to the ADRs that own it | n |
 
 ## Decisions
