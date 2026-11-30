@@ -61,7 +61,8 @@ record_bytes_of() {
 
 derive() {
     local rmax=$1
-    case "$rmax" in '' | *[!0-9]*) die "derive: <r_max> is a number" ;; esac
+    # Decimal only: bash arithmetic would read a leading zero as octal.
+    case "$rmax" in '' | *[!0-9]* | 0?*) die "derive: <r_max> is a decimal number" ;; esac
     local record_bytes
     record_bytes=$(record_bytes_of "$rmax")
     echo "record_bytes = min(4096, floor(0.75 * $rmax)) = $record_bytes"

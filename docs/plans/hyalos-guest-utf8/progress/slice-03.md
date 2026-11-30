@@ -27,8 +27,8 @@ The base is `origin/main` at `bdd39b7`, with Slice 2 merged.
 |---|---|
 | **S-04.1** | `hyalos-os/tasks/triage/measure-accepts.sh search` on the process backend, stand-in model, seed 0, with the provisional contract: one search per fill, each from 16384. Output below |
 | S-04.1.e1 | Every fill's `ok` steps end `result ok 200 effects 1`, and only those count toward its R_max: ascii 2715, `2` 2145, `3` 2303, `4` 2399 |
-| S-04.1.e2 | Each fill's bisection uses only its own outcomes. For example, 2304 is `ok` for ascii (inside its R_max of 2715) and for fill `4`, but `failed` for fills `2` and `3`, whose searches go lower. Seen in the real output, and in the stub dry run below, where fill `4` fails above 980 while ascii and fill `2` pass to 1000 |
-| S-04.1.e3 | Every `failed` step prints its `reason`: all 36 are `refused OutOfFuel` (prd A8: fuel binds, never the heap). The stub dry run gave fill `3` a `MemoryError` reason above 990: those steps printed it, counted as failed, and its R_max was 990. `ok` only on the exact literal is unchanged (`contract_evidence_tests.rs:135-136`) |
+| S-04.1.e2 | Each fill's bisection uses only its own outcomes. For example, 2560 is `ok` for ascii, but `failed` for fills `2`, `3` and `4`, whose searches then go lower. Seen in the real output, and in the stub dry run below, where fill `4` fails above 980 while ascii and fill `2` pass to 1000 |
+| S-04.1.e3 | Every `failed` step prints its `reason`: all 36 are `refused OutOfFuel` (prd A8: fuel binds, never the heap). The stub dry run gave fill `3` a `MemoryError` reason above 990: those steps printed it, counted as failed, and its R_max was 990. `ok` only on the exact literal is unchanged (`contract_evidence_tests.rs:135-136` on the base, `:141-142` after this change) |
 | **S-04.2** | `record_bytes` = `min(4096, floor(0.75 × R_max))`: ascii 2036, `2` 1608, `3` 1727, `4` 1799, every one at least 720. The declared limits stay `record_bytes` 720 and `bytes` 144,000, and `records` and `questions` stay 200. The search exited 0 |
 | S-04.2.e1 | Every fill's R_max is at least 960 (the least is fill `2`, 2145) |
 | S-04.2.e2 | `measure-accepts.sh derive 959` printed `record_bytes = min(4096, floor(0.75 * 959)) = 719`, then `measure-accepts: record_bytes 719 is below the declared 720`, exit 1 |
@@ -38,7 +38,7 @@ The base is `origin/main` at `bdd39b7`, with Slice 2 merged.
 
 ### ASCII R_max against ADR-0139
 
-ADR-0139 measured an ASCII R_max of 960 under the old guest and SDK. Under the new guest and SDK it is 2715. The rise has two causes, both from Slice 2. First, the old SDK's ASCII fast path, `int.from_bytes(data) & int.from_bytes(b"\x80" * len(data))`, built and ANDed two record-sized arbitrary-precision integers per record. It is gone, replaced by one native decode. Second, Slice 2's re-recorded `largest.record` (200 × 720 ASCII) already fell from 171,504,697 to 104,872,330 fuel. No value is below 960, so no stop applies.
+ADR-0139 measured an ASCII R_max of 960 under the old guest and SDK. Under the new guest and SDK it is 2715. The cause is Slice 2's change. The old SDK's ASCII fast path, `int.from_bytes(data) & int.from_bytes(b"\x80" * len(data))`, built and ANDed two record-sized arbitrary-precision integers per record. It is gone, replaced by one native decode. A measurement corroborates it: Slice 2's re-recorded `largest.record` (200 × 720 ASCII) already fell from 171,504,697 to 104,872,330 fuel. No value is below 960, so no stop applies.
 
 ### The stub dry run
 
@@ -311,6 +311,7 @@ bytes 4 = 200 * 1799 = 359800
 |---|---|---|---|
 | 3.1's sizes 1, 11, 12, 720, 721 and 16384 | The builder test also tries 13 and 14 | Those are the prefix lengths for `n` 10 and 100, so each prefix is also cut at its last byte | n |
 | 3.1's `ascii` equality with `padded` in the builder's test | It is a second test, in `contract_evidence_tests.rs` | `padded` lives in the `test-trust` gated module, and the builder in the ungated `generate_tests.rs` (Shared contract, Fill) | n |
+| `derive`'s argument | It refuses a leading zero as well as a non-digit | Bash arithmetic would read `01700` as octal (found in review) | n |
 | `step`'s one-outcome failure message | It now names the fill as well as the size | Four searches run in one command | n |
 
 ## Decisions
