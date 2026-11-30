@@ -100,6 +100,10 @@ Printed for records of version 3 and later:
 
 - `not proven: the canary tested one forged shape, with the customer's credential, at the time stated`
 
+Printed for version 5 records:
+
+- `not proven: the record does not show that its inputs came from their source, or that its effect was delivered`
+
 Printed for version 2 records only:
 
 - `not proven: this record has no provider canary`

@@ -239,7 +239,7 @@ fn s_06_3_e2_local_7_3_the_guide_lists_every_limit_the_report_can_print() {
             found.push(body[..end].to_string());
         }
     }
-    assert_eq!(found.len(), 9, "{found:?}");
+    assert_eq!(found.len(), 10, "{found:?}");
     for line in found {
         assert!(
             guide.contains(&format!("`{line}`")),

@@ -167,6 +167,7 @@ A pass opens with `audit passed` and states `attempt {ticket + 1} of at most {bu
 - The operator may have asked the provider directly, away from the notary.
 - The customer did not authorise this task again after this attestation.
 - On versions 3 and 4, the canary tested one forged shape, with the customer's credential, at the time stated. It does not close the hidden API-key case: a request may still have used another credential.
+- On version 5, the record does not show that its inputs came from their source, or that its effect was delivered.
 - On the KVM backend, a taken-over kernel may have read hardware randomness. `RDSEED` may stay reachable from the kernel on some hosts though CPUID hides it, and `RDRAND` and `RDPID` may too where the host's KVM cannot trap them (on AMD at least). Such a value cannot change a verified result: replay refuses a record whose requests, effects or result differ from what the guest gives. The host probe below shows what a host leaves reachable.
 
 Run counts are stated `under this log key only`.

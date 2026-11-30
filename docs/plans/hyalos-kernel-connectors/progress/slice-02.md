@@ -57,6 +57,7 @@ hyalOS: 10452 / 12000 lines (87.1%)
 | Plan said | Reality | Why | Contract affected |
 |---|---|---|---|
 | Files lists only `verify/tests/cli.rs` for tests | `monitor/tests/audit_cli.rs` gains one test | S-07.1 names `audit` beside the verifier, and no test ran the monitor's `audit` on a golden version 5 record. This one boots no machine, since `audit` replays in its own process | n |
+| Files lists neither `docs/operations/verify-a-hyalos-record.md`, `hyalos-os/RECORD.md` nor `verify/tests/real.rs` | The guide and `RECORD.md` state the new limit, and `s_06_3_e2_local_7_3_the_guide_lists_every_limit_the_report_can_print` counts 10 limits instead of 9 | That test requires the customer's guide to list every `not proven:` line the report can print. CI's `hyalos-os` job failed on it on the PR's first commit; no Verify command of the slice runs it | n |
 
 ## Decisions
 
@@ -67,3 +68,4 @@ hyalOS: 10452 / 12000 lines (87.1%)
 
 - A slice that runs `capsules_make_golden_v5` breaks `connectors_2_1_…` if it rewrites the triage or digest record: Slice 8 adds a chat record beside them and must leave those two alone.
 - `hyalos-verify`'s `cli` tests run `target/release/task-kernel` in `s_03_1_e1_…`, which a `-p hyalos-verify` run does not rebuild. The new monitor test uses `CARGO_BIN_EXE_task-kernel` instead.
+- The slice's Verify runs none of `hyalos-verify --test real`. A slice that adds a `"not proven: ` line to `audit/src` must add it to the guide and run that test.
