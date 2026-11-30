@@ -1,0 +1,80 @@
+--- a/py/unicode.c
++++ b/py/unicode.c
+@@ -180,32 +180,58 @@
+ 
+ #if MICROPY_PY_BUILTINS_STR_UNICODE
+ 
++// The UTF-8 mode is strict: it accepts exactly the byte strings Rust's std::str::from_utf8 accepts
++// (hyalOS, spikes/438/micropython/strict-utf8.patch). A lead byte's first continuation byte has the
++// range given here, which refuses overlong forms (C0, C1, E0 80-9F, F0 80-8F), surrogates
++// (ED A0-BF) and code points above U+10FFFF (F4 90-BF, F5-FF). Every later continuation byte is
++// 80-BF. The ASCII mode is unchanged: any byte from 0x80 up fails.
+ bool unicode_encoding_check(mp_encoding_t encoding, const byte *p, size_t len) {
+-    uint8_t need = 0;
+     const byte *end = p + len;
+-    for (; p < end; p++) {
+-        byte c = *p;
+-        if (need) {
+-            if (UTF8_IS_CONT(c)) {
+-                need--;
+-            } else {
+-                // mismatch
+-                return 0;
+-            }
++    while (p < end) {
++        byte c = *p++;
++        if (c < 0x80) {
++            continue;
++        }
++        if (encoding != MP_ENCODING_UTF8) {
++            // mismatch
++            return 0;
++        }
++        size_t need;
++        byte lo = 0x80, hi = 0xbf;
++        if (c >= 0xc2 && c <= 0xdf) {
++            need = 1;
++        } else if (c == 0xe0) {
++            need = 2;
++            lo = 0xa0;
++        } else if (c == 0xed) {
++            need = 2;
++            hi = 0x9f;
++        } else if (c >= 0xe1 && c <= 0xef) {
++            need = 2;
++        } else if (c == 0xf0) {
++            need = 3;
++            lo = 0x90;
++        } else if (c >= 0xf1 && c <= 0xf3) {
++            need = 3;
++        } else if (c == 0xf4) {
++            need = 3;
++            hi = 0x8f;
+         } else {
+-            if (encoding == MP_ENCODING_UTF8 && c >= 0xc0) {
+-                if (c >= 0xf8) {
+-                    // mismatch
+-                    return 0;
+-                }
+-                need = (0xe5 >> ((c >> 3) & 0x6)) & 3;
+-            } else if (c >= 0x80) {
+-                // mismatch
++            // C0, C1, F5-FF, or a continuation byte with no lead
++            return 0;
++        }
++        if ((size_t)(end - p) < need || p[0] < lo || p[0] > hi) {
++            // truncated, or the first continuation byte is out of range
++            return 0;
++        }
++        for (size_t i = 1; i < need; i++) {
++            if (!UTF8_IS_CONT(p[i])) {
+                 return 0;
+             }
+         }
++        p += need;
+     }
+-    return need == 0; // no pending fragments allowed
++    return 1;
+ }
+ 
+ #endif

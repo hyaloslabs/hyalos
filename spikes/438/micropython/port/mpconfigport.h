@@ -22,6 +22,9 @@
 #define MICROPY_PY_BUILTINS_BYTEARRAY           (1)
 #define MICROPY_CPYTHON_COMPAT                  (1)
 #define MICROPY_PY_BUILTINS_SLICE               (1)
+// Unicode `str`, so the SDK decodes a record once in C. Its UTF-8 check, made strict by
+// ../strict-utf8.patch, and `UnicodeError` follow by upstream default.
+#define MICROPY_PY_BUILTINS_STR_UNICODE         (1)
 
 // Nothing reaches outside the interpreter.
 #define MICROPY_PY_SYS                          (0)

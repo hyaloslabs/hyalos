@@ -7,9 +7,12 @@
 # 1. Fetches MicroPython's release tag from its repository and stops unless the tag is the pinned
 #    commit. A tree fetched before is reused when its commit is the pinned one, so a later run
 #    needs no network once the toolchain image exists.
-# 2. Builds the toolchain image (Containerfile): the host needs only docker (or CONTAINER=podman).
-# 3. Builds the port twice, each time from a clean copy of the pinned tree at the same path, with
-#    SOURCE_DATE_EPOCH=0, and stops unless the two guests are byte-identical.
+# 2. Builds the toolchain image (Containerfile): the host needs only docker (or CONTAINER=podman)
+#    and GNU patch.
+# 3. Builds the port twice, each time from a clean copy of the pinned tree at the same path with
+#    strict-utf8.patch applied (which makes MicroPython's UTF-8 check accept exactly what Rust's
+#    std::str::from_utf8 accepts), with SOURCE_DATE_EPOCH=0, and stops unless the two guests are
+#    byte-identical.
 # 4. Writes the guest and prints its size and SHA-256, which README.md records.
 #
 # The build is `make` in ports/hyalos (port/Makefile), then Binaryen's Asyncify pass, which gives
@@ -31,8 +34,11 @@ cache=${HYALOS_SPIKE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/hyalos-spike-438}
 src="$cache/micropython-src"
 work="$cache/micropython-build"
 out="$root/spikes/438/guests/micropython.wasm"
+patch_file="$here/strict-utf8.patch"
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
+
+command -v patch >/dev/null || fail "patch is not on PATH; it applies $patch_file"
 
 mkdir -p "$cache"
 if [ "$(git -C "$src" rev-parse -q --verify HEAD 2>/dev/null || true)" != "$SHA" ]; then
@@ -53,6 +59,9 @@ build() {
   rm -rf "$work"
   mkdir -p "$work"
   git -C "$src" archive "$SHA" | tar -x -C "$work"
+  # No fuzz: a patch whose context does not match the pinned tree exactly fails.
+  patch -s -p1 --fuzz=0 --no-backup-if-mismatch -d "$work" <"$patch_file" \
+    || fail "$patch_file does not apply to $SHA"
   cp -R "$here/port" "$work/ports/hyalos"
   "$container" run --rm -u "$(id -u):$(id -g)" -e SOURCE_DATE_EPOCH=0 \
     -v "$work:/micropython" -w /micropython/ports/hyalos "$image" sh -ec '
