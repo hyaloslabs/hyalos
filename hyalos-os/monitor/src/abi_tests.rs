@@ -765,6 +765,21 @@ fn capsules_s_02_4_e1_both_interface_sections_hold_their_pinned_digests() {
     );
 }
 
+#[test]
+fn connectors_s_05_6_e1_the_chat_kind_leaves_the_pinned_abi_2_section_as_it_was() {
+    // Written out, so a moved row of `PINNED` fails too.
+    assert_eq!(
+        digest(&section(&abi_md(), hyalos_audit::ABI_2)),
+        "804f8cb26d759120c8060383a2eb2af0c84a790d96f15af48fde1df3076f4f41",
+        "{GUIDE}"
+    );
+    // The kinds' meanings are in `EFFECTS.md`, outside every pinned section (ADR-006 of the pack).
+    let effects =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../EFFECTS.md")).unwrap();
+    assert!(effects.contains("| `1` | `task.chat.post(body)` |"));
+    assert!(!abi_md().contains("task.chat"));
+}
+
 /// 2.2: `ABI.md` holds the whole `hyalos.abi/2` section, pinned since Slice 11, and the section
 /// states every rule of the design: each call row and limit, each refusal value, the closed answer
 /// values and every reason where it arises, in order.

@@ -106,6 +106,8 @@ impl Source for Mode {
             Mode::Record { .. } => Ok(String::new()),
             #[cfg(all(test, feature = "test-trust"))]
             Mode::Forced(_) => Ok(String::new()),
+            // Only the notification has a program yet: no other kind's body goes anywhere.
+            Mode::Live(_) if kind != hyalos_audit::NOTIFY => Err(Reason::EffectFailed),
             Mode::Live(live) => live.notify(body),
             // A replay performs nothing: it only checks the task would have sent the same bytes.
             Mode::Replay { effects, .. } => ReplaySource::sent(effects, at, kind, body_hex),

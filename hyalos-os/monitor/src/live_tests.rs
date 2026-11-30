@@ -5,6 +5,7 @@
 use super::*;
 use crate::inputs_tests::fixture_lines;
 use crate::live::{Attest, Live};
+use hyalos_audit::Contract;
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -1105,6 +1106,78 @@ fn capsules_s_08_3_e2_two_hundred_slow_calls_end_before_the_deadline_unit() {
 #[test]
 fn capsules_s_08_3_e3_one_question_over_40_records_keeps_todays_deadline() {
     assert_eq!(crate::live::live_deadline(40, 1), 1460);
+}
+
+/// 1.1 of `docs/plans/hyalos-kernel-connectors`: one live run of a guest that sends `kind` once,
+/// under a contract granting exactly it. Gives the outcome, the result link's outcome and whether
+/// the program a notification is posted with was started. The guest asks nothing, so the attest
+/// tool, which does not exist, is never reached.
+fn live_effect(label: &str, kind: i32) -> (Result<Transcript, Reason>, serde_json::Value, bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = env::temp_dir().join(format!("hyalos-connectors-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (program, started) = (dir.join("post"), dir.join("started"));
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n: > '{}'\ncat > /dev/null\necho https://github.com/test.invalid/none/issues/0#issuecomment-1\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let contract = format!(
+        r#"{{"asks":[],"may_touch":[{kind}],"questions":0,"code":0,"accepts":{{"records":1,"record_bytes":64,"bytes":64}},"returns":{{"bytes":16}}}}"#
+    )
+    .into_bytes();
+    let parsed = Contract::parse(&contract).unwrap();
+    let attest = Attest {
+        tool: dir.join("no-attest").display().to_string(),
+        dir: dir.join("record.attest").display().to_string(),
+        settings: Vec::new(),
+    };
+    let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(parsed)).unwrap();
+    live.notify_program = Some(program);
+    let guest = wat::parse_str(with_run(&format!(
+        "(drop (call $effect (i32.const {kind}) (i32.const 0) (i32.const 4))) (call $ret (i32.const 0) (i32.const 1))"
+    )))
+    .unwrap();
+    let mut links = Vec::new();
+    let mut append = |link: serde_json::Value| {
+        let hash = sha(link.to_string().as_bytes());
+        links.push(link);
+        Ok((links.len() - 1, hash))
+    };
+    let (outcome, _) = declared_run_as(
+        5,
+        &mut append,
+        &Backend::Process,
+        &guest,
+        vec![contract],
+        Mode::Live(live),
+        &random_salt(),
+        dir.join("record").to_str().unwrap(),
+        &"ab".repeat(32),
+        &|_| Some(0),
+    )
+    .unwrap();
+    let ran = started.exists();
+    let _ = fs::remove_dir_all(&dir);
+    (outcome, links[1]["outcome"].clone(), ran)
+}
+
+#[test]
+fn connectors_1_1_a_live_chat_effect_is_effect_failed_and_starts_no_program() {
+    let (outcome, link, started) = live_effect("1-1-chat", hyalos_audit::CHAT);
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    assert_eq!(link, "refused:EffectFailed");
+    assert!(!started, "a chat body reached the notification's program");
+    // The same run with the notification does start it.
+    let (outcome, link, started) = live_effect("1-1-notify", hyalos_audit::NOTIFY);
+    assert_eq!(outcome.unwrap().effects.len(), 1);
+    assert_eq!(link, "ok");
+    assert!(started);
 }
 
 // Slice 9 of docs/plans/hyalos-kernel-capsules: version 5 runs under the committed stand-in key set

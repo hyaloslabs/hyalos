@@ -625,7 +625,7 @@ fn capsules_3_1_every_good_corpus_file_parses_and_every_bad_one_is_refused() {
 }
 
 /// Each corpus `<field>`'s path, as 3.1's pairing table states it.
-const PATHS: [(&str, &str); 17] = [
+const PATHS: [(&str, &str); 19] = [
     ("asks", "asks"),
     ("id", "asks[1].id"),
     ("name", "asks[1].name"),
@@ -643,6 +643,8 @@ const PATHS: [(&str, &str); 17] = [
     ("size", "asks"),
     ("prompt", "asks[1].prompt"),
     ("keyword", "asks"),
+    ("touch", "may_touch"),
+    ("kinds", "may_touch"),
 ];
 
 /// A corpus file's `<field>`: its name without its last `-` segment.
@@ -749,6 +751,84 @@ fn capsules_3_1_every_bad_corpus_file_has_a_good_twin() {
                 one_path_apart(twin, &bytes, &name);
             }
         }
+    }
+}
+
+// Slice 1 of `docs/plans/hyalos-kernel-connectors`: the chat kind's corpus files and S-02.3.
+
+#[test]
+fn connectors_1_4_the_chat_kinds_corpus_files_follow_the_twin_rule() {
+    let mine = |kind: &str| -> Vec<(String, Vec<i32>)> {
+        corpus(kind)
+            .into_iter()
+            .filter(|(name, _)| ["touch", "kinds"].contains(&field(name)))
+            .map(|(name, bytes)| {
+                let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+                (
+                    name,
+                    serde_json::from_value(parsed["may_touch"].clone()).unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        mine("good"),
+        [
+            ("kinds-both".to_string(), vec![0, 1]),
+            ("touch-one".to_string(), vec![1])
+        ]
+    );
+    assert_eq!(
+        mine("bad"),
+        [
+            ("touch-unknown".to_string(), vec![2]),
+            ("touch-unordered".to_string(), vec![1, 0])
+        ]
+    );
+    let rows: Vec<_> = PATHS.iter().filter(|(_, p)| *p == "may_touch").collect();
+    assert_eq!(rows, [&("touch", "may_touch"), &("kinds", "may_touch")]);
+    let base = committed("tasks/corpus/base");
+    for good in ["touch-one", "kinds-both"] {
+        one_path_apart(
+            &base,
+            &committed(&format!("tasks/corpus/good/{good}")),
+            good,
+        );
+    }
+    let one = committed("tasks/corpus/good/touch-one");
+    for bad in ["touch-unordered", "touch-unknown"] {
+        one_path_apart(&one, &committed(&format!("tasks/corpus/bad/{bad}")), bad);
+    }
+}
+
+/// S-02.3: a contract cannot name where an effect goes. On the process backend only, since the
+/// refusal is made before either backend loads a guest (`refused_before_loading`).
+#[test]
+fn connectors_s_02_3_e1_a_seventh_key_naming_a_destination_is_no_contract() {
+    let base = String::from_utf8(committed("tasks/corpus/good/touch-one")).unwrap();
+    let key = r#""destination":"discord""#;
+    // Before, after and in the middle of the six keys.
+    let seventh = [
+        base.replacen('{', &format!("{{{key},"), 1),
+        base.replace(r#","questions":"#, &format!(r#",{key},"questions":"#)),
+        format!("{},{key}}}", base.strip_suffix('}').unwrap()),
+    ];
+    for text in seventh {
+        let keys: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(keys.as_object().unwrap().len(), 7, "{text}");
+        assert_eq!(Contract::parse(text.as_bytes()), None, "{text}");
+        let run = |contract: &str| {
+            execute_as(
+                5,
+                &Backend::Process,
+                NOT_A_MODULE,
+                vec![contract.as_bytes().to_vec()],
+                Mode::Record { seed: 0 },
+            )
+            .err()
+        };
+        assert_eq!(run(&text), Some(Reason::BadContract), "{text}");
+        assert_eq!(run(&base), Some(Reason::InvalidModule), "the six keys load");
     }
 }
 

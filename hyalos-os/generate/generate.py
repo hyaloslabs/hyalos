@@ -25,8 +25,8 @@ MAX_DATA_BYTES = 16777216
 MAX_RESULT = 4096
 MAX_PROMPT = 512
 DEFAULT_INSTRUCTION = b"Answer the question with one value of the given type."
-# The effect kinds the host performs, and what each is called in the SDK.
-KINDS = {0: ("notify", "team")}
+# The effect kinds the host performs, and each one's group and method in the SDK (`EFFECTS.md`).
+KINDS = {0: ("notify", "team"), 1: ("chat", "post")}
 # CPython 3.12's `keyword.kwlist`, written here so the host's Python cannot change the SDK.
 KEYWORDS = (
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
@@ -242,12 +242,12 @@ ASK_CHOICE = """\
         return {choices}[_hyalos.infer({schema}, question.encode())]
 """
 
-NOTIFY = """
+GROUP = """
 
-class _Notify:
+class _{group}:
 """
 
-NOTIFY_METHOD = """\
+EFFECT_METHOD = """\
     def {name}(self, body):
         _hyalos.effect({kind}, bytes(body))
 """
@@ -292,15 +292,19 @@ def generate(data):
             else:
                 choices = "(" + "".join('"' + c + '", ' for c in answer[1]) + ")"
                 out.append(ASK_CHOICE.format(name=name, schema=schema, choices=choices))
-    if may_touch:
-        out.append(NOTIFY)
-        for kind in may_touch:
-            out.append(NOTIFY_METHOD.format(name=KINDS[kind][1], kind=kind))
+    groups = {}
+    for kind in may_touch:
+        group, method = KINDS[kind]
+        groups.setdefault(group, []).append((kind, method))
+    for group, methods in groups.items():
+        out.append(GROUP.format(group=group[0].upper() + group[1:]))
+        for kind, method in methods:
+            out.append(EFFECT_METHOD.format(name=method, kind=kind))
     out.append(TASK)
     if asks:
         out.append("task.ask = _Ask()\n")
-    if may_touch:
-        out.append("task.notify = _Notify()\n")
+    for group in groups:
+        out.append("task." + group + " = _" + group[0].upper() + group[1:] + "()\n")
     return "".join(out).encode("ascii")
 
 

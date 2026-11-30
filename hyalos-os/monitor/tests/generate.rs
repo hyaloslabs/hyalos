@@ -86,10 +86,10 @@ sys.modules["hyalos"] = sdk
 def public(value, prefix):
     return [prefix + n for n in dir(value) if not n.startswith("_")]
 names = public(sdk, "")
-for member in ("ask", "notify"):
+for member in ("ask", "notify", "chat"):
     if hasattr(sdk.task, member):
         names += public(getattr(sdk.task, member), member + ".")
-names += [n for n in public(sdk.task, "") if n not in ("ask", "notify")]
+names += [n for n in public(sdk.task, "") if n not in ("ask", "notify", "chat")]
 out = {}
 exec(script, {"task": sdk.task, "out": out})
 print(json.dumps({"out": out, "calls": calls, "public": sorted(names)}))
@@ -565,4 +565,113 @@ fn guest_utf8_s_02_1_e3_no_generated_sdk_walks_a_records_bytes() {
             "{name}: one decode per record"
         );
     }
+}
+
+// Slice 1 of `docs/plans/hyalos-kernel-connectors`: the chat kind in both parsers and the SDK.
+
+/// One corpus file.
+fn corpus_file(kind: &str, name: &str) -> Vec<u8> {
+    fs::read(root().join("tasks/corpus").join(kind).join(name)).unwrap()
+}
+
+#[test]
+fn connectors_s_05_1_e1_both_parsers_accept_the_chat_kind() {
+    let dir = scratch("s-05-1-e1");
+    for (name, granted) in [("touch-one", vec![1]), ("kinds-both", vec![0, 1])] {
+        let bytes = corpus_file("good", name);
+        let parsed = Contract::parse(&bytes).unwrap_or_else(|| panic!("good/{name}"));
+        assert_eq!(parsed.may_touch, granted, "good/{name}");
+        assert_eq!(generate(&dir, &bytes).0, Some(0), "good/{name}");
+    }
+}
+
+#[test]
+fn connectors_s_05_1_e2_both_parsers_refuse_unordered_and_unknown_kinds() {
+    let dir = scratch("s-05-1-e2");
+    for name in ["touch-unordered", "touch-unknown"] {
+        let bytes = corpus_file("bad", name);
+        assert!(Contract::parse(&bytes).is_none(), "bad/{name}");
+        assert_eq!(generate(&dir, &bytes), (Some(1), None), "bad/{name}");
+    }
+}
+
+#[test]
+fn connectors_s_05_2_a_chat_contract_gives_a_post_that_sends_kind_1_and_checks() {
+    let dir = scratch("s-05-2");
+    let contract = corpus_file("good", "touch-one");
+    let sdk = sdk_of(&dir, &contract);
+    let report = run_sdk(&dir, &sdk, &[], &[], "task.chat.post(bytearray(b'hello'))");
+    assert_eq!(report["calls"], json!([["effect", 1, "68656c6c6f"]]));
+    let (input, out) = (dir.join("contract"), dir.join("sdk.py"));
+    assert_eq!(fs::read(&out).unwrap(), sdk);
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        "--check",
+        input.to_str().unwrap(),
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(ran.status.code(), Some(0));
+}
+
+#[test]
+fn connectors_s_05_3_e1_the_triage_sdk_is_unchanged_and_checks() {
+    let sdk = triage("sdk.py");
+    let dir = scratch("s-05-3-e1");
+    assert_eq!(sdk_of(&dir, &triage("contract")), sdk);
+    assert_eq!(check_triage(&dir, &sdk), Some(0));
+}
+
+#[test]
+fn connectors_1_3_chat_is_a_public_member_beside_ask_and_notify() {
+    let dir = scratch("1-3");
+    let public = |name: &str| {
+        let sdk = sdk_of(&dir, &corpus_file("good", name));
+        let report = run_sdk(&dir, &sdk, &[], &[], "");
+        let text = String::from_utf8(sdk).unwrap();
+        let tail: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with("task"))
+            .map(str::to_string)
+            .collect();
+        (report["public"].clone(), tail)
+    };
+    let (names, tail) = public("touch-one");
+    assert_eq!(
+        names,
+        json!([
+            "ask.classify",
+            "ask.severity",
+            "chat.post",
+            "finish",
+            "read_inputs",
+            "task"
+        ])
+    );
+    assert_eq!(
+        tail,
+        ["task = _Task()", "task.ask = _Ask()", "task.chat = _Chat()"]
+    );
+    // Both kinds: one class a group, in kind order.
+    let (names, tail) = public("kinds-both");
+    assert_eq!(
+        names,
+        json!([
+            "ask.classify",
+            "ask.severity",
+            "chat.post",
+            "finish",
+            "notify.team",
+            "read_inputs",
+            "task"
+        ])
+    );
+    assert_eq!(
+        tail,
+        [
+            "task = _Task()",
+            "task.ask = _Ask()",
+            "task.notify = _Notify()",
+            "task.chat = _Chat()"
+        ]
+    );
 }

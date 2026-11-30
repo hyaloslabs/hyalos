@@ -15,6 +15,7 @@ pub const MAX_EFFECTS: usize = 1;
 /// Schema 0: 0 bug, 1 feature, 2 security, 3 other.
 pub const LABELS: i32 = 4;
 pub const NOTIFY: i32 = 0;
+pub const CHAT: i32 = 1;
 /// The record and link version new runs write.
 pub const CURRENT_VERSION: u32 = 5;
 /// How old a signed pass may be at its session. Pinned to the notary's by a test.

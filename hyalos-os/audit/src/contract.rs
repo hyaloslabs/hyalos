@@ -7,7 +7,7 @@
 //! byte form, even of the same grants, is no contract (`docs/plans/hyalos-kernel-capsules`,
 //! design.md §2.2).
 
-use crate::record::{MAX_RESULT, NOTIFY};
+use crate::record::{CHAT, MAX_RESULT, NOTIFY};
 
 /// The most bytes a contract may have.
 pub const MAX_CONTRACT: usize = 4096;
@@ -29,7 +29,7 @@ const MAX_ACCEPTED_RECORDS: u32 = 4_092;
 const MAX_DATA_BYTES: u32 = 16_777_216;
 const MAX_PROMPT: usize = 512;
 /// The effect kinds the host performs: a contract grants a subset.
-const KINDS: [i32; 1] = [NOTIFY];
+const KINDS: [i32; 2] = [NOTIFY, CHAT];
 
 /// A schema's closed answer type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,3 +316,7 @@ impl Cursor<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "effects_tests.rs"]
+mod effects_tests;
