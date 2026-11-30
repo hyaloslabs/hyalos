@@ -443,3 +443,94 @@ fn capsules_4_1_every_committed_version_1_to_4_record_replays_under_the_legacy_g
     versions.dedup();
     assert_eq!(versions, [1, 2, 3, 4]);
 }
+
+// Slice 1 of `docs/plans/hyalos-kernel-connectors`: the chat kind where it is not granted.
+
+/// A `hyalos.abi/2` guest that sends the chat kind with a four-byte body, then returns one byte.
+fn chat_guest() -> Vec<u8> {
+    let kind = hyalos_audit::CHAT;
+    wat::parse_str(with_run(&format!(
+        "(drop (call $effect (i32.const {kind}) (i32.const 0) (i32.const 4))) (call $ret (i32.const 0) (i32.const 1))"
+    )))
+    .unwrap()
+}
+
+/// The triage contract, its two code records and no data.
+fn triage_without_data() -> Vec<Vec<u8>> {
+    ["contract", "sdk.py", "script.py"]
+        .iter()
+        .map(|f| fs::read(root().join("tasks/triage").join(f)).unwrap())
+        .collect()
+}
+
+/// `chat_guest` over these inputs on one backend: how it ended, and the effects the source saw.
+fn chat_on(backend: &Backend, inputs: Vec<Vec<u8>>) -> (Result<Transcript, Reason>, usize) {
+    let tally = Tally::default();
+    let outcome = hyalos_audit::execute_with(
+        5,
+        Some(hyalos_profile::CURRENT.name),
+        &chat_guest(),
+        inputs,
+        tally.clone(),
+        |guest, host, profile| on_backend(backend, guest, host, profile),
+    );
+    (outcome, tally.effects.load(Ordering::SeqCst))
+}
+
+/// The chat kind under the triage contract is refused before its source, and the same guest under
+/// a contract that grants the kind reaches it, so the refusal is the grant's.
+fn assert_chat_refused_by_triage(backend: &Backend) {
+    let (outcome, effects) = chat_on(backend, triage_without_data());
+    assert_eq!((outcome.err(), effects), (Some(Reason::UnknownEffect), 0));
+    let granted = contract_of(CLASSIFY_5, "1", 0, (200, 16_384, 3_276_800), 4096);
+    let (outcome, effects) = chat_on(backend, vec![granted]);
+    let sent = outcome.unwrap().effects;
+    assert_eq!((sent.len(), sent[0].kind, effects), (1, 1, 1));
+}
+
+#[test]
+fn connectors_s_05_4_e1_process_an_ungranted_chat_kind_is_unknown_effect() {
+    assert_chat_refused_by_triage(&Backend::Process);
+}
+
+#[test]
+fn connectors_s_05_4_e1_an_ungranted_chat_kind_is_unknown_effect_kvm() {
+    if let Some(kvm) = kvm_backend("connectors_s_05_4_e1") {
+        assert_chat_refused_by_triage(&kvm);
+    }
+}
+
+#[test]
+fn connectors_s_05_4_e1_replay_an_ungranted_chat_kind_is_unknown_effect() {
+    let mut host = hyalos_audit::Host::new(
+        ReplaySource {
+            answers: Vec::new(),
+            effects: Vec::new(),
+        },
+        vec![],
+    );
+    host.grants = Grants::of(&Contract::parse(&triage_without_data()[0]).unwrap());
+    assert_eq!(host.grants.may_touch, [hyalos_audit::NOTIFY]);
+    assert_eq!(
+        host.pre_effect(hyalos_audit::CHAT),
+        Err(Reason::UnknownEffect)
+    );
+    assert_eq!(
+        host.pre_effect(hyalos_audit::NOTIFY),
+        Ok(hyalos_audit::MAX_BODY)
+    );
+}
+
+#[test]
+fn connectors_s_05_7_e1_a_legacy_host_refuses_the_chat_kind() {
+    let mut host = Host::new(Mode::Record { seed: 0 }, vec![]);
+    host.grants = Grants::legacy();
+    assert_eq!(
+        host.pre_effect(hyalos_audit::CHAT),
+        Err(Reason::UnknownEffect)
+    );
+    assert_eq!(
+        host.pre_effect(hyalos_audit::NOTIFY),
+        Ok(hyalos_audit::MAX_BODY)
+    );
+}
