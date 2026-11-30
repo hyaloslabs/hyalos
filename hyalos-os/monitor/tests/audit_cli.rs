@@ -342,6 +342,48 @@ fn local_3_1_the_monitors_audit_gives_every_golden_report() {
     }
 }
 
+/// S-07.1.e2, the monitor's side: `audit` gives each golden version 5 report, under the golden
+/// stand-in key set. It replays in its own process and opens no kernel file.
+#[test]
+fn connectors_s_07_1_e2_the_monitors_audit_gives_every_golden_v5_report() {
+    let golden = |name: &str| source(&format!("audit/tests/golden/v5/{name}"));
+    for (name, guest) in [
+        ("triage.record", "../spikes/438/guests/micropython.wasm"),
+        ("digest.record", "guest/digest-v5.wasm"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_task-kernel"))
+            .arg("audit")
+            .arg(golden(name))
+            .arg(golden("replies"))
+            .arg("--operator-public")
+            .arg(golden("operator.pub"))
+            .arg("--notary-public")
+            .arg(golden("notary.pub"))
+            .arg("--guest")
+            .arg(source(guest))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/nonexistent")
+            .env("HYALOS_TRUST_LOG_DIR", golden("replies"))
+            .env("HYALOS_TRUST_LOG_KEY", golden("log.pub"))
+            .env("HYALOS_TRUST_ROOT", golden("provider-root.der"))
+            .env("HYALOS_TRUST_SERVER_NAME", "provider.test")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            fs::read(golden(&format!("{name}.report"))).unwrap(),
+            "{name}"
+        );
+    }
+}
+
 /// With no links directory the monitor still reads `ledger`, which the verifier has no default for.
 #[test]
 fn local_3_1_the_monitors_links_directory_still_defaults_to_ledger() {

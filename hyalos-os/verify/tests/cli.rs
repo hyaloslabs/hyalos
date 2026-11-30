@@ -1,7 +1,10 @@
 //! `hyalos-verify` as a customer runs it. Tests that need the stand-in log say so and skip in a
 //! build without `test-trust`. CI runs them with it.
 
-use hyalos_audit::{AuditInputs, LogSource, PlainFiles, STAND_IN_BUILD, Verdict, Verifier, check};
+use hyalos_audit::{
+    AuditInputs, Audited, LogSource, PlainFiles, STAND_IN_BUILD, Verdict, Verifier, audit_report,
+    check, sha,
+};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -208,6 +211,9 @@ const V5_GOLDEN: [(&str, &str); 2] = [
 /// Python ADR-008's statement, copied from its source, both clauses (ADR-009 of the pack).
 const RUNTIME_LIMIT_LITERAL: &str = "the record proves what the runtime computed from these inputs under this contract; it does not prove the script ran as its source reads, since hostile data may, through the runtime or its limits, have chosen the labels asked, the notification's body or the result, within the contract's grants.";
 
+/// The last line of every version 5 report (ADR-007 of `docs/plans/hyalos-kernel-connectors`).
+const SOURCE_LIMIT_LITERAL: &str = "not proven: the record does not show that its inputs came from their source, or that its effect was delivered";
+
 fn v5_at(name: &str) -> String {
     at(&format!("audit/tests/golden/v5/{name}"))
 }
@@ -321,6 +327,116 @@ fn capsules_s_10_2_e1_older_reports_unchanged() {
             !text.contains("the record proves what the runtime computed"),
             "{dir}"
         );
+    }
+}
+
+#[test]
+fn connectors_s_07_1_e2_every_golden_v5_report_ends_with_the_source_limit_once() {
+    if !stand_in("connectors_s_07_1_e2") {
+        return;
+    }
+    for (name, _) in V5_GOLDEN {
+        let output = v5_golden(name);
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
+        assert_eq!(output.stdout, golden, "{name}");
+        let text = String::from_utf8(golden).unwrap();
+        // Last, right after `RUNTIME_LIMIT`, and nowhere else.
+        assert!(
+            text.ends_with(&format!(
+                "\n{RUNTIME_LIMIT_LITERAL}\n{SOURCE_LIMIT_LITERAL}\n"
+            )),
+            "{name}: {text}"
+        );
+        assert_eq!(text.matches(SOURCE_LIMIT_LITERAL).count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn connectors_s_07_2_e1_older_reports_are_the_committed_ones_without_the_source_limit() {
+    if !stand_in("connectors_s_07_2_e1") {
+        return;
+    }
+    let mut versions = Vec::new();
+    for (dir, notary, legacy) in [
+        ("two-machines", SLICE5, true),
+        ("two-machines-slice5", SLICE5, true),
+        (
+            "two-machines-record",
+            "evidence/out/two-machines-record",
+            false,
+        ),
+        ("two-machines-canary", CANARY, false),
+    ] {
+        let record = at(&format!("evidence/out/{dir}/record.json"));
+        let read: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        versions.push(read["version"].as_u64().unwrap_or(1));
+        let mut one = Check::of(record, at("evidence/ledger"));
+        one.notary = at(&format!("{notary}/notary.pub"));
+        one.legacy = legacy;
+        let output = one.run();
+        assert_eq!(output.status.code(), Some(0), "{dir}: {}", stderr(&output));
+        let golden = fs::read(at(&format!(
+            "audit/tests/golden/evidence-out-{dir}-record.json.report"
+        )))
+        .unwrap();
+        assert_eq!(output.stdout, golden, "{dir}");
+        let text = String::from_utf8(golden).unwrap();
+        assert!(!text.contains(SOURCE_LIMIT_LITERAL), "{dir}");
+    }
+    assert_eq!(versions, [1, 1, 2, 3]);
+}
+
+/// No version 4 record is committed, so the version gate is also held on the report itself.
+#[test]
+fn connectors_s_07_2_only_a_version_5_report_gains_the_source_limit() {
+    let report = |version| {
+        let audited = Audited {
+            link: 2,
+            links: 2,
+            runs: 1,
+            all_runs: 1,
+            stand_in: true,
+            intent: String::new(),
+            window: (0, 0),
+            version,
+        };
+        audit_report(&audited, 1, true, None, 0, None)
+    };
+    for version in 1..=4 {
+        let text = report(version);
+        assert!(!text.contains(RUNTIME_LIMIT_LITERAL), "{version}: {text}");
+        assert!(!text.contains(SOURCE_LIMIT_LITERAL), "{version}: {text}");
+    }
+    assert_eq!(
+        report(5),
+        format!(
+            "{}\n{RUNTIME_LIMIT_LITERAL}\n{SOURCE_LIMIT_LITERAL}",
+            report(4)
+        )
+    );
+}
+
+/// 2.1 (design risk R10): without its last line, each golden version 5 report is byte for byte the
+/// one committed before `SOURCE_LIMIT`, named by its SHA-256. A change that regenerates the golden
+/// records also replaces these digests, since a report states times and attempts of its record.
+#[test]
+fn connectors_2_1_each_golden_v5_report_gained_only_the_source_limit() {
+    for (name, before) in [
+        (
+            "triage.record",
+            "fa09ef62a3e023e8b8e016fe8bbaf7e0a6a8ebe2ad532c6776f88a49fdcf783e",
+        ),
+        (
+            "digest.record",
+            "8d6e55ae3a03ddd74a30287d73b3189d22c46f524db6a381969681f86cf1ab4d",
+        ),
+    ] {
+        let text = fs::read_to_string(format!("{}.report", v5_at(name))).unwrap();
+        let old = text
+            .strip_suffix(&format!("{SOURCE_LIMIT_LITERAL}\n"))
+            .unwrap_or_else(|| panic!("{name}: {text}"));
+        assert_eq!(sha(old.as_bytes()), before, "{name}");
     }
 }
 

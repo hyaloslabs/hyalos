@@ -10,6 +10,10 @@ pub const HIDDEN_BYTES_LIMIT: &str = "not proven: the request's hidden bytes are
 /// for every version 5 pass, whatever the guest (ADR-009 of `docs/plans/hyalos-kernel-capsules`).
 pub const RUNTIME_LIMIT: &str = "the record proves what the runtime computed from these inputs under this contract; it does not prove the script ran as its source reads, since hostile data may, through the runtime or its limits, have chosen the labels asked, the notification's body or the result, within the contract's grants.";
 
+/// What every version 5 report ends with (ADR-007 of `docs/plans/hyalos-kernel-connectors`): a record
+/// cannot tell fetched inputs from framed ones, and holds an effect's body but not its delivery.
+pub const SOURCE_LIMIT: &str = "not proven: the record does not show that its inputs came from their source, or that its effect was delivered";
+
 /// What a passing attestation check reports. The limit is part of it, so it cannot be left out.
 pub fn attested_report(answers: usize, test_settings: bool) -> String {
     // A check made against a stand-in says so, and so cannot be read as one about the real provider.
@@ -106,6 +110,7 @@ pub fn audit_report(
     }
     if audited.version >= 5 {
         lines.push(RUNTIME_LIMIT.to_string());
+        lines.push(SOURCE_LIMIT.to_string());
     }
     lines.join("\n")
 }
