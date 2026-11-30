@@ -173,7 +173,7 @@ struct Case {
     outcome: &'static str,
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
     Case {
         record: "seed-0",
         data: "seed-0.tsv",
@@ -221,6 +221,13 @@ const CASES: [Case; 8] = [
         data: "non-utf8.tsv",
         forced: None,
         outcome: "result ok 1 effects 1",
+    },
+    // The 4-byte fill at the declared limits (`docs/plans/hyalos-guest-utf8`, Slice 4).
+    Case {
+        record: "largest-wide",
+        data: "largest-wide.tsv",
+        forced: None,
+        outcome: "result ok 200 effects 1",
     },
 ];
 
@@ -295,13 +302,16 @@ fn committed_case(test: &str, record: &str) -> Transcript {
     t
 }
 
-/// Writes every committed record but `largest.record`, which `measure-accepts.sh declared`
-/// writes. Run once with `--ignored` in a `test-trust` build, then committed; the tests below
+/// Writes every committed record but `largest.record` and `largest-wide.record`, which
+/// `measure-accepts.sh declared` writes. Run once with `--ignored` in a `test-trust` build, then committed; the tests below
 /// read the committed bytes.
 #[test]
 #[ignore = "writes hyalos-os/evidence/contract/"]
 fn capsules_8_make_v5_records() {
-    for case in CASES.iter().filter(|c| c.record != "largest") {
+    for case in CASES
+        .iter()
+        .filter(|c| !matches!(c.record, "largest" | "largest-wide"))
+    {
         let run = run_case(&Backend::Process, case, 0);
         assert_eq!(outcome(&run), case.outcome, "{}", case.record);
         let path = repo()
@@ -392,6 +402,91 @@ fn capsules_s_05_2_e1_the_largest_accepted_input_ends_with_its_notification() {
             .all(|(i, r)| *r == padded(i + 1, r.len()))
     );
     committed_case("capsules_s_05_2_e1", "largest");
+}
+
+/// The triage task's committed contract, SDK and script over `data`, on `backend` at seed 0.
+fn declared_run(backend: &Backend, data: Vec<Vec<u8>>) -> Result<Transcript, Reason> {
+    execute_as(
+        5,
+        backend,
+        &committed(MICROPYTHON),
+        task_inputs(
+            committed("hyalos-os/tasks/triage/contract"),
+            committed("hyalos-os/tasks/triage/sdk.py"),
+            data,
+        ),
+        Mode::Record { seed: 0 },
+    )
+}
+
+/// S-04.3.e1 and 4.1 (`docs/plans/hyalos-guest-utf8`, Slice 4): `largest-wide.tsv` is the 4-byte
+/// fill at the declared limits, each record the Rust builder's, and its committed run ends
+/// `result ok 200 effects 1` on both backends, writes `largest-wide.record`'s bytes and replays.
+#[test]
+fn guest_utf8_s_04_3_e1_the_4_byte_fill_at_the_declared_limits_ends_with_its_notification() {
+    let declared = Contract::parse(&committed("hyalos-os/tasks/triage/contract")).unwrap();
+    let data = fixture_lines(&repo().join(EVIDENCE).join("data/largest-wide.tsv"));
+    assert_eq!(data.len() as u32, declared.records);
+    let size = declared.record_bytes as usize;
+    assert!(
+        data.iter()
+            .enumerate()
+            .all(|(i, r)| *r == filled(i + 1, size, Fill::Four))
+    );
+    let t = committed_case("guest_utf8_s_04_3_e1", "largest-wide");
+    assert_eq!(t.answers.len(), RECORDS);
+}
+
+/// S-04.3 (`docs/plans/hyalos-guest-utf8`, Slice 4): the 2- and 3-byte fills at the declared
+/// limits end `result ok 200 effects 1` on the process backend and, where KVM is usable, on KVM,
+/// which writes the same bytes. One run per fill and backend; neither is committed.
+#[test]
+fn guest_utf8_s_04_3_the_2_and_3_byte_fills_at_the_declared_limits_end_with_their_notification() {
+    let test = "guest_utf8_s_04_3";
+    let declared = Contract::parse(&committed("hyalos-os/tasks/triage/contract")).unwrap();
+    let size = declared.record_bytes as usize;
+    let kvm = kvm_backend(test);
+    for fill in [Fill::Two, Fill::Three] {
+        let data: Vec<_> = (1..=RECORDS).map(|n| filled(n, size, fill)).collect();
+        let process = declared_run(&Backend::Process, data.clone());
+        assert_eq!(
+            outcome(&process),
+            format!("result ok {RECORDS} effects 1"),
+            "{fill:?}"
+        );
+        if let Some(kvm) = &kvm {
+            let on_kvm = declared_run(kvm, data).unwrap_or_else(|r| panic!("{fill:?}: {r:?}"));
+            assert_eq!(
+                written(&on_kvm),
+                written(&process.unwrap()),
+                "{fill:?}: the backends differ"
+            );
+        }
+    }
+}
+
+/// S-04.3.e2 (`docs/plans/hyalos-guest-utf8`, Slice 4): a record one byte past `record_bytes`, in
+/// any fill, is refused `InputLimit` before the guest loads, on both backends.
+#[test]
+fn guest_utf8_s_04_3_e2_a_721_byte_record_in_any_fill_is_input_limit() {
+    let test = "guest_utf8_s_04_3_e2";
+    let declared = Contract::parse(&committed("hyalos-os/tasks/triage/contract")).unwrap();
+    let size = declared.record_bytes as usize + 1;
+    let kvm = kvm_backend(test);
+    for fill in [Fill::Ascii, Fill::Two, Fill::Three, Fill::Four] {
+        let record = filled(1, size, fill);
+        assert_eq!(record.len(), 721, "{fill:?}");
+        for backend in [Some(&Backend::Process), kvm.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(
+                declared_run(backend, vec![record.clone()]).map(|_| ()),
+                Err(Reason::InputLimit),
+                "{fill:?}"
+            );
+        }
+    }
 }
 
 /// S-05.2.e2: the spike's `heap` case with each record cut to `record_bytes` ends with a result and
