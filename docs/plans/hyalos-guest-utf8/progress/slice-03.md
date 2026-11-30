@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | done |
 | **Issue** | #553 |
-| **PR** | this PR |
+| **PR** | #558 |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
 | **Date** | 2026-11-29 |
 
