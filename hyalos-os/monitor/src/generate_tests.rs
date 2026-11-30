@@ -259,15 +259,128 @@ fn guest_utf8_s_01_4_unicode_str_is_the_only_feature_the_configuration_adds() {
     }
 }
 
-/// A 720-byte record: the prefix `<n>\tsecurity: `, then `\u{1F600}` while a whole one fits,
-/// then ASCII `a`.
-fn emoji_record(n: usize, size: usize) -> Vec<u8> {
+/// A searched record's fill (`docs/plans/hyalos-guest-utf8`, Shared contract, Fill): after the
+/// prefix `<n>\tsecurity: `, ASCII `a` (ADR-0139's record), or `é`, `一` or `😀` repeated while a
+/// whole one fits, then `a` up to the size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fill {
+    Ascii,
+    Two,
+    Three,
+    Four,
+}
+
+impl Fill {
+    /// The character repeated after the prefix, or none for `ascii`.
+    fn character(self) -> Option<&'static str> {
+        match self {
+            Fill::Ascii => None,
+            Fill::Two => Some("\u{e9}"),
+            Fill::Three => Some("\u{4e00}"),
+            Fill::Four => Some("\u{1f600}"),
+        }
+    }
+
+    /// The name `CAPSULES_FILL` and `measure-accepts.sh` give it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Fill::Ascii => "ascii",
+            Fill::Two => "2",
+            Fill::Three => "3",
+            Fill::Four => "4",
+        }
+    }
+}
+
+/// The fill `CAPSULES_FILL` names: `ascii` when unset, and a panic `CAPSULES_FILL <value>` on any
+/// value but `ascii`, `2`, `3` and `4`.
+pub(crate) fn fill_from(value: Option<&str>) -> Fill {
+    match value {
+        None | Some("ascii") => Fill::Ascii,
+        Some("2") => Fill::Two,
+        Some("3") => Fill::Three,
+        Some("4") => Fill::Four,
+        Some(other) => panic!("CAPSULES_FILL {other}"),
+    }
+}
+
+/// The `n`th searched record in `fill`, exactly `size` bytes. A size below the prefix cuts the
+/// prefix, which is ASCII, so the record is always UTF-8 and never cuts a character.
+pub(crate) fn filled(n: usize, size: usize, fill: Fill) -> Vec<u8> {
     let mut record = format!("{n}\tsecurity: ").into_bytes();
-    while record.len() + 4 <= size {
-        record.extend_from_slice("\u{1F600}".as_bytes());
+    if let Some(c) = fill.character() {
+        while record.len() + c.len() <= size {
+            record.extend_from_slice(c.as_bytes());
+        }
     }
     record.resize(size, b'a');
+    record.truncate(size);
     record
+}
+
+/// 3.1's oracle, written apart from `filled`: the prefix, then `floor((size - prefix) / k)` copies
+/// of the fill's `k`-byte character, then `a` for the remainder; a size below the prefix cuts it.
+fn expected_fill(n: usize, size: usize, fill: Fill) -> Vec<u8> {
+    let prefix = format!("{n}\tsecurity: ").into_bytes();
+    if size <= prefix.len() {
+        return prefix[..size].to_vec();
+    }
+    let (c, k) = match fill {
+        Fill::Ascii => (&b"a"[..], 1),
+        Fill::Two => (&b"\xc3\xa9"[..], 2),
+        Fill::Three => (&b"\xe4\xb8\x80"[..], 3),
+        Fill::Four => (&b"\xf0\x9f\x98\x80"[..], 4),
+    };
+    let copies = (size - prefix.len()) / k;
+    let mut record = prefix.clone();
+    record.extend(c.repeat(copies));
+    record.extend(std::iter::repeat_n(b'a', size - prefix.len() - copies * k));
+    record
+}
+
+/// 3.1: for each fill, record numbers of one, two and three digits, and sizes 1, 11, 12, 720, 721
+/// and 16384, the builder's record is exactly the size, valid UTF-8, and equals the oracle above.
+/// Among them, `n` = 10 at 720 leaves a remainder of 3 bytes in the 4-byte fill, 1 in the 2-byte
+/// fill and 2 in the 3-byte fill. The `ascii` case's equality with `padded` is
+/// `contract_evidence_tests::guest_utf8_3_1_the_ascii_fill_is_padded`.
+#[test]
+fn guest_utf8_3_1_the_fill_builder_gives_each_fill_exactly_its_size() {
+    let mut remainders = std::collections::BTreeSet::new();
+    for fill in [Fill::Ascii, Fill::Two, Fill::Three, Fill::Four] {
+        for n in [1, 10, 100] {
+            for size in [1, 11, 12, 13, 14, 720, 721, 16384] {
+                let record = filled(n, size, fill);
+                assert_eq!(record.len(), size, "{fill:?} {n} {size}");
+                assert!(std::str::from_utf8(&record).is_ok(), "{fill:?} {n} {size}");
+                assert_eq!(record, expected_fill(n, size, fill), "{fill:?} {n} {size}");
+                let prefix = format!("{n}\tsecurity: ").len();
+                if let (Some(c), true) = (fill.character(), size > prefix) {
+                    remainders.insert((size - prefix) % c.len());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        remainders,
+        [0, 1, 2, 3].into(),
+        "every remainder is covered"
+    );
+}
+
+/// 3.2: `CAPSULES_FILL` unset is `ascii`, as the search ran before; each named fill is itself.
+#[test]
+fn guest_utf8_3_2_no_fill_is_ascii() {
+    assert_eq!(fill_from(None), Fill::Ascii);
+    for fill in [Fill::Ascii, Fill::Two, Fill::Three, Fill::Four] {
+        assert_eq!(fill_from(Some(fill.name())), fill);
+    }
+}
+
+/// 3.2: an unknown fill panics in the form `CAPSULES_BACKEND` uses.
+#[test]
+#[should_panic(expected = "CAPSULES_FILL 5")]
+fn guest_utf8_3_2_an_unknown_fill_panics() {
+    fill_from(Some("5"));
 }
 
 /// Reads the records through the generated SDK, then asks one question about all of them joined,
@@ -295,7 +408,7 @@ fn guest_utf8_s_02_2_the_sdk_skips_exactly_what_the_guest_refuses() {
         "guest-utf8-s-02-2",
     );
     assert_eq!(sdk, committed("hyalos-os/tasks/triage/sdk.py"));
-    let wide = emoji_record(1, 720);
+    let wide = filled(1, 720, Fill::Four);
     assert_eq!(wide.len(), 720);
     let cases = [
         SkipCase {

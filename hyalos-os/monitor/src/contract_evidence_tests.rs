@@ -10,6 +10,7 @@
 #![cfg(feature = "test-trust")]
 
 use super::*;
+use crate::generate_tests::{Fill, fill_from, filled};
 use crate::inputs_tests::fixture_lines;
 use crate::profile_tests::kvm_backend;
 use hyalos_audit::Contract;
@@ -96,7 +97,8 @@ fn outcome(run: &Result<Transcript, Reason>) -> String {
 /// With `CAPSULES_RECORD_OUT` unset it is search mode, on the provisional contract. With it set it
 /// is declared mode: it runs the committed contract, whose `accepts.record_bytes` must equal the
 /// size, and writes the record there; the run must succeed. `CAPSULES_BACKEND` is `process` (the
-/// default) or `kvm`.
+/// default) or `kvm`. `CAPSULES_FILL` is the records' fill, `ascii` (the default), `2`, `3` or `4`
+/// (`docs/plans/hyalos-guest-utf8`, Slice 3).
 #[test]
 #[ignore = "a step of measure-accepts.sh"]
 fn capsules_make_accepts_search() {
@@ -109,6 +111,11 @@ fn capsules_make_accepts_search() {
         Ok("kvm") => kvm_backend("capsules_make_accepts_search").expect("no KVM backend"),
         Ok("process") | Err(_) => Backend::Process,
         Ok(other) => panic!("CAPSULES_BACKEND {other}"),
+    };
+    let fill = match env::var("CAPSULES_FILL") {
+        Ok(value) => fill_from(Some(&value)),
+        Err(env::VarError::NotPresent) => fill_from(None),
+        Err(env::VarError::NotUnicode(_)) => panic!("CAPSULES_FILL is not UTF-8"),
     };
     let (contract, sdk) = match &out {
         None => (PROVISIONAL.as_bytes().to_vec(), None),
@@ -123,7 +130,7 @@ fn capsules_make_accepts_search() {
         }
     };
     let sdk = sdk.unwrap_or_else(|| generated(&contract));
-    let data = (1..=RECORDS).map(|n| padded(n, size)).collect();
+    let data = (1..=RECORDS).map(|n| filled(n, size, fill)).collect();
     let run = execute_as(
         5,
         &backend,
@@ -144,6 +151,17 @@ fn capsules_make_accepts_search() {
             "the declared limits did not end with the effect: {said}"
         );
         fs::write(out, written(&run.unwrap())).unwrap();
+    }
+}
+
+/// 3.1 (`docs/plans/hyalos-guest-utf8`, Slice 3): the `ascii` fill is `padded`, the record ADR-0139
+/// measured.
+#[test]
+fn guest_utf8_3_1_the_ascii_fill_is_padded() {
+    for n in [1, 10, 100] {
+        for size in [1, 11, 12, 720, 721, 16384] {
+            assert_eq!(filled(n, size, Fill::Ascii), padded(n, size), "{n} {size}");
+        }
     }
 }
 
