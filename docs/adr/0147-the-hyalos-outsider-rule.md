@@ -1,6 +1,6 @@
 # ADR-0147: The hyalOS outsider rule governs the task's author, not who wrote its inputs
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

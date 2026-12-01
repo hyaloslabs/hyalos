@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | in-progress |
+| **Status** | done |
 | **Issue** | #562 |
 | **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
@@ -32,12 +32,15 @@ Each is a structural check or a recorded read of the ADR, as the slice's Verify 
 | S-08.2 | Decision: "ADR-0103's gate does not carry over", because input text reaches only closed answers and one templated effect body |
 | S-08.3, S-08.3.e1 | `git diff --stat` of `docs/adr/0103-*` against the merge base is empty |
 
+The slice's Verify block was run on the PR's last commit: every command gave its expected output.
+
 ## Deviations
 
 None.
 
 ## Decisions
 
+- The developer accepted ADR-0147 on 2026-11-30, before the last commit set it to Accepted.
 - The ADR says that until v1 admits hyalOS tasks, nothing in hyalOS checks a task's author, and that the bindings are built by this pack's later slices, so it claims no more than the tree holds.
 
 ## Discoveries
