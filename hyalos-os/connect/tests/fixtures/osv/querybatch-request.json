@@ -1,0 +1,1 @@
+{"queries":[{"package":{"ecosystem":"npm","name":"lodash"},"version":"4.17.20"},{"package":{"ecosystem":"npm","name":"minimist"},"version":"1.2.5"},{"package":{"ecosystem":"PyPI","name":"jinja2"},"version":"2.11.2"},{"package":{"ecosystem":"crates.io","name":"time"},"version":"0.1.43"}]}
