@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod discord;
+pub mod github;
 
 use std::{
     env::VarError,
@@ -144,4 +145,9 @@ pub fn post(
 }
 
 #[cfg(test)]
+mod github_tests;
+#[cfg(test)]
 mod lib_tests;
+#[cfg(test)]
+#[path = "../tests/responder/mod.rs"]
+mod responder;

@@ -12,6 +12,11 @@ name = "hyalos-effect-discord"
 path = "src/bin/hyalos-effect-discord.rs"
 doctest = false
 
+[[bin]]
+name = "hyalos-effect-github"
+path = "src/bin/hyalos-effect-github.rs"
+doctest = false
+
 [dependencies]
 # The monitor's and the audit's HTTPS client and JSON parser, with their review-scope rows.
 ureq = "2"
