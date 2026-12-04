@@ -388,3 +388,63 @@ fn capsules_2_3_bad_contract_takes_byte_29_and_bad_inputs_byte_30() {
     }
     assert_eq!(ReadError::BadInputs.to_string(), "BadInputs");
 }
+
+/// The OSV connector's committed output (`connect/tests/fixtures/osv/expected.input`, Slice 9 of
+/// `docs/plans/hyalos-kernel-connectors`). `hyalos-connect` writes the framing itself, so this
+/// cross-checks that the monitor reads what the connector writes.
+fn connector_output() -> PathBuf {
+    root().join("connect/tests/fixtures/osv/expected.input")
+}
+
+/// S-06.1.e1, monitor side: `read_inputs` takes the connector's file, the triage task's three whole
+/// files first, then one six-field data record per (entry, advisory) pair.
+#[test]
+fn connectors_s_06_1_e1_monitor_the_connectors_file_reads_as_framed_inputs() {
+    let records = read_inputs(connector_output().to_str().unwrap()).unwrap();
+    assert_eq!(records.len(), 20);
+    for (record, file) in records.iter().zip(["contract", "sdk.py", "script.py"]) {
+        assert_eq!(
+            record,
+            &fs::read(root().join("tasks/triage").join(file)).unwrap()
+        );
+    }
+    for record in &records[3..] {
+        let text = str::from_utf8(record).unwrap();
+        assert_eq!(text.split('\t').count(), 6, "{text}");
+        assert!(!text.contains('\n'));
+    }
+    let minimist: &[u8] =
+        b"GHSA-xvch-5gv4-984h\tnpm\tminimist\t1.2.5\tCRITICAL\tPrototype Pollution in minimist";
+    assert_eq!(records[7], minimist);
+}
+
+/// S-06.5.e1, monitor side: `task` gives the connector's file an identity, and the same file with
+/// one byte of a data record changed another. `task` reads files and hashes; it starts no machine.
+#[test]
+fn connectors_s_06_5_e1_monitor_one_changed_byte_is_another_identity() {
+    let dir = scratch("s-06-5-e1");
+    fs::write(dir.join("guest"), b"any guest bytes").unwrap();
+    let held = fs::read(connector_output()).unwrap();
+    let mut changed = held.clone();
+    *changed.last_mut().unwrap() ^= 0x20;
+    fs::write(dir.join("fetched"), &held).unwrap();
+    fs::write(dir.join("changed"), &changed).unwrap();
+    let identity = |inputs: &str| {
+        let output = monitor(
+            &[Path::new("task"), &dir.join("guest"), &dir.join(inputs)],
+            None,
+            &dir,
+        );
+        assert!(output.status.success(), "{inputs}");
+        let out = String::from_utf8(output.stdout).unwrap();
+        out.lines().next().unwrap().to_string()
+    };
+    let (fetched, again, other) = (
+        identity("fetched"),
+        identity("fetched"),
+        identity("changed"),
+    );
+    assert_eq!(fetched, again);
+    assert_ne!(fetched, other);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -23,6 +23,9 @@ pub enum Answer {
     Huge,
     /// Nothing, ever.
     Never,
+    /// The answer of the first route whose prefix starts the request line, such as
+    /// `"GET /v1/vulns/<id> "`, or a `404` when none does.
+    Routes(Vec<(String, Answer)>),
 }
 
 pub struct Responder {
@@ -74,6 +77,14 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, answer: &Answer) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     head.push_str(&String::from_utf8_lossy(&body));
+    let missing = Answer::Status("404 Not Found", "{}".into());
+    let answer = match answer {
+        Answer::Routes(routes) => routes
+            .iter()
+            .find(|(prefix, _)| head.starts_with(prefix.as_str()))
+            .map_or(&missing, |(_, answer)| answer),
+        answer => answer,
+    };
     log.lock().unwrap().push(head);
     let reply = match answer {
         Answer::Status(status, body) => reply(status, body),
@@ -85,7 +96,7 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<String>>, answer: &Answer) {
             "200 OK",
             &format!(r#"{{"id":"1234","pad":"{}"}}"#, "x".repeat(1 << 20)),
         ),
-        Answer::Never => {
+        Answer::Never | Answer::Routes(_) => {
             thread::sleep(Duration::from_secs(3600));
             return;
         }
