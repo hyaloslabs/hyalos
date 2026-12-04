@@ -594,20 +594,20 @@ mod hostile {
             crate::inputs::frame(&crate::contract_tests::digest_inputs()),
         )
         .unwrap();
-        let live = Command::new(&monitor)
-            .arg("live")
-            .arg(root().join("guest/digest-v5.wasm"))
-            .arg(&inputs)
-            .arg(dir.join("record.json"))
-            .arg("0")
-            .current_dir(&dir)
-            .env_clear()
-            .env("HOME", dir.join("home"))
-            .env("HYALOS_KERNEL", dir.join("kernel"))
-            .env("HYALOS_TEST_NO_CONFINEMENT", confinement)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let live = crate::live_tests::output_retrying(
+            Command::new(&monitor)
+                .arg("live")
+                .arg(root().join("guest/digest-v5.wasm"))
+                .arg(&inputs)
+                .arg(dir.join("record.json"))
+                .arg("0")
+                .current_dir(&dir)
+                .env_clear()
+                .env("HOME", dir.join("home"))
+                .env("HYALOS_KERNEL", dir.join("kernel"))
+                .env("HYALOS_TEST_NO_CONFINEMENT", confinement)
+                .stdin(Stdio::null()),
+        );
         let run = Command::new(program())
             .arg("run")
             .arg(root().join("guest/digest-v5.wasm"))

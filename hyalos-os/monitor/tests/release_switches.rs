@@ -177,6 +177,21 @@ fn ended(child: &mut Child, limit: Duration) -> Option<Output> {
     None
 }
 
+/// Runs `command` to its end. A program the test has just copied or written can be busy for a
+/// moment (`ETXTBSY`): another test's child, forked but not yet past `exec`, still holds the
+/// descriptor that wrote it. So a start refused as busy is tried again, briefly.
+fn output_retrying(command: &mut Command) -> Output {
+    for _ in 0..100 {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                thread::sleep(Duration::from_millis(20))
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the copied program stayed busy");
+}
+
 fn child_output(child: &mut Child) -> Output {
     let status = child.wait().unwrap();
     let mut stdout = Vec::new();
@@ -519,7 +534,7 @@ fn connectors_7_6_monitor_a_monitor_alone_refuses_a_run_granting_kind_0() {
             .env("HYALOS_TEST_EFFECT_DIR", &elsewhere)
             .env("HYALOS_TEST_TOOLS", &elsewhere)
             .env("HYALOS_CONNECT", &elsewhere);
-        command.output().unwrap()
+        output_retrying(&mut command)
     };
     let refused = "refused: effect kind 0's tool is not installed beside the monitor\n";
     let output = live();
