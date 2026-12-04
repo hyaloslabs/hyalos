@@ -273,7 +273,7 @@ jobs:
           cargo fmt --manifest-path hyalos-os/Cargo.toml --all --check
           (cd hyalos-os/kernel-image && cargo fmt --check)
           (cd hyalos-os/guest && cargo fmt --check)
-          cargo clippy --locked --manifest-path hyalos-os/Cargo.toml --workspace --all-targets --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches -- -D warnings
+          cargo clippy --locked --manifest-path hyalos-os/Cargo.toml --workspace --all-targets --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches,hyalos-connect/test-switches -- -D warnings
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary -- -D warnings
           cargo clippy --locked --manifest-path hyalos-os/Cargo.toml -p attest --features free-text --bin free-text-ask -- -D warnings
@@ -291,7 +291,7 @@ jobs:
       # frame fuzzer, 100,000 frames from a fixed seed, is one of these tests
       # (`core_s_05_5_frame_fuzzer`, S-05.5).
       - name: Test the workspace
-        run: ulimit -c unlimited && cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches
+        run: ulimit -c unlimited && cargo test --release --locked --manifest-path hyalos-os/Cargo.toml --workspace --features task-kernel/test-trust,hyalos-audit/test-trust,task-kernel/test-switches,hyalos-connect/test-switches
         env:
           HYALOS_REQUIRE_KVM: "1"
           HYALOS_REQUIRE_LANDLOCK: "1"
@@ -303,6 +303,10 @@ jobs:
         env:
           HYALOS_REQUIRE_KVM: "1"
           HYALOS_REQUIRE_LANDLOCK: "1"
+      # The connector tools' default build: no base-URL override reaches a connector built without
+      # hyalos-connect's test-switches feature (5.9 of docs/plans/hyalos-kernel-connectors).
+      - name: Test the connectors' release build
+        run: cargo test --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-connect --test release
       # The audit's tests that only a build without test-trust compiles (Slice 9 of
       # docs/plans/hyalos-kernel-capsules): no stand-in setting is trusted, no version 5 record is
       # read before the pin, and no spike profile is known.
