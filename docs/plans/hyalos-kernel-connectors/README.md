@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | executing |
+| **Status** | done |
 | **Type** | Feature |
 | **Size** | L — 7–12 slices |
 | **Modifiers** | security, integration, data, public-api |
@@ -137,3 +137,14 @@ diverged, using the deviations in every progress file._
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| Line citations, now with a symbol beside each (dQ16), would let preflight find moved code | Slices 7, 8, 10 and 11 found cited lines moved by the slices before them (`main.rs` arms, `live_tests.rs`, `cli.rs`), none a contract; the symbols made each a one-search fix | 7, 8, 10, 11 | Keep the symbol beside every line number; a line number alone is stale by the third slice that edits the file |
+| Success paths that drive `live` past preflight need KVM and run only in CI | Most ran in process (`Backend::Process` with a stand-in tool); one family, `connectors_8_2_…`, reaches `runner::check` and stayed CI-only, skipped by name on the workstation in Slices 8 and 10 | 7, 8, 10 | Say in each slice which tests reach the machine runner, so the local skip list is in the plan, not found by reading code |
+| The probes would fix the wire shapes before the tools were written (capsules Retro) | They did: OSV's batch reply carries a `modified` field beside each id, which Slice 4 judged metadata, not "more than ids", and Slice 9's exact shape check accepts | 4, 9 | Probe first, as planned, and write the reply's exact shape into the next slice's contract |
+| Nothing; tests that copy the built monitor beside a stand-in tool were not discussed | In a multithreaded test process another test's forked child could still hold the descriptor that wrote the copy, so its start failed with `ETXTBSY`; `connectors_7_6` failed this way twice in CI on #584, and #585, apart from the slices, starts each copy through `output_retrying` | 7, 9 | When a test runs a binary it has just written, retry a start refused as busy, from the first slice that does it |
+| The stub `live` run of 10.8 is an executor step | A stub run still writes the operator's chain to the public log and asks for a timestamp, so the executor left it to the developer; on `bot1` it then failed on a fresh `HOME` without `.config/hyalos-spike` (`Ledger::open` makes no such directory) until the script made it | 10, 11 | Mark every step that reaches a public log as the developer's, and give a fresh home the directories the monitor writes into |
+| The live second job is the developer's slice of its own (Open questions) | It was; its first attempt stopped at the canary on a rejected provider key, before any authorisation, ticket, link or message was spent, and the second passed every step; the record replays on the process backend and its real links audit offline as their own stand-in log | 11 | Run the canary before authorising, as the setup does; commit a live run's links with their log replies, and its tests need no separate log or KVM |
+| Credential searches over every committed file and saved output would find nothing (M3) | They found nothing in Slices 4 and 11 | 4, 11 | Keep searching the whole URL and each of its segments, and print file names only |
+
+What shipped: the effect and source connector tools (`hyalos-os/connect/`: `hyalos-effect-discord`, `hyalos-effect-github`, `hyalos-source-osv`), each effect tool reading its one credential from a file descriptor and the OSV connector needing none; operator bindings, with kind `0` moved onto the same handoff; effect kind `1`, a Discord message in a fixed template, through the audit, the record, the generator and the SDK (`hyalos-os/EFFECTS.md`); the source and delivery limit on every version 5 report; the hyalOS outsider rule (ADR-0147); the dependency-advisory triage task; and its live record on KVM in `hyalos-os/evidence/advisories/`, which replays and audits. hyalOS stays at 11,141 of 12,000 lines.
+
+To carry forward: attested source reads remain open, so a record still does not show that its inputs came from their source; kind `0`'s real tool has not posted to the real GitHub; the probe scripts were not run again after Slice 7; and the engine-side credential store and handoff belong to `hyalos-kernel-engine`.
