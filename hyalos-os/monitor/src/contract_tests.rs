@@ -55,7 +55,7 @@ fn issues() -> Vec<Vec<u8>> {
 }
 
 /// The digest contract with one field's text replaced.
-fn digest_contract_with(from: &str, to: &str) -> Vec<u8> {
+pub(crate) fn digest_contract_with(from: &str, to: &str) -> Vec<u8> {
     let text = String::from_utf8(digest_contract()).unwrap();
     assert_eq!(text.matches(from).count(), 1, "{from}");
     text.replace(from, to).into_bytes()

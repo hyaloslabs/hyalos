@@ -29,7 +29,7 @@ const MAX_ACCEPTED_RECORDS: u32 = 4_092;
 const MAX_DATA_BYTES: u32 = 16_777_216;
 const MAX_PROMPT: usize = 512;
 /// The effect kinds the host performs: a contract grants a subset.
-const KINDS: [i32; 2] = [NOTIFY, CHAT];
+pub const KINDS: [i32; 2] = [NOTIFY, CHAT];
 
 /// A schema's closed answer type.
 #[derive(Clone, Debug, PartialEq, Eq)]

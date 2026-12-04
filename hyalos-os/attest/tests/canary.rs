@@ -620,7 +620,6 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool, check_exit: u8) -> Op
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     };
     write(stubs.join("git"), format!("echo '{}'", root.display()));
-    write(stubs.join("gh"), "exit 0".to_string());
     write(stubs.join("openssl"), "exit 0".to_string());
     write(
         stubs.join("ssh"),
@@ -675,6 +674,11 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool, check_exit: u8) -> Op
         fs::write(image.join("hyalos-kernel"), "a-kernel").unwrap();
     }
     fs::write(config.join("anthropic.key"), "made-up").unwrap();
+    // The operator's bindings (Slice 7 of docs/plans/hyalos-kernel-connectors): the script checks
+    // only that the file is there, and the stub monitor reads nothing.
+    fs::write(config.join("bindings"), "0 owner/repo#1 /made-up\n").unwrap();
+    // The stub cargo copies the effect tools' package as it copies the monitor's.
+    write(bins.join("hyalos-connect"), "exit 0".to_string());
     fs::write(config.join("operator-transport.key"), "made-up").unwrap();
     let key = scratch.0.join("notary.pub");
     fs::write(&key, format!("02{}\n", "0".repeat(64))).unwrap();
@@ -683,7 +687,7 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool, check_exit: u8) -> Op
     let mut command = Command::new("bash");
     command
         .arg(script)
-        .args(["a-host", "owner/repo", "1"])
+        .arg("a-host")
         .arg(&key)
         .current_dir(root.join("hyalos-os"))
         .env("PATH", path)

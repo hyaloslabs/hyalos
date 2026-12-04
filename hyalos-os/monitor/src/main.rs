@@ -8,6 +8,7 @@
 //! kernel booted on KVM (`kvm.rs`, chosen by setting `HYALOS_KERNEL` to the kernel image). A KVM
 //! run's machine is owned by a separate process, the machine runner (`runner.rs`).
 
+mod bindings;
 mod inputs;
 mod kvm;
 mod ledger;
@@ -29,6 +30,7 @@ pub(crate) use inputs::read_v4_inputs;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
+    path::Path,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -36,9 +38,9 @@ use std::{
 /// A run's host, with this program's sources of answers.
 pub(crate) type Host = hyalos_audit::Host<Mode>;
 
-// A test build's `Live` carries the program it notifies with (`notify_program`), which takes it
-// past the lint's size limit; a default build's does not.
-#[cfg_attr(test, allow(clippy::large_enum_variant))]
+// A live run's `Live` holds its contract, its notary's settings and its effect tool, which takes it
+// past the lint's size limit. A run has one `Mode`, so boxing it would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Mode {
     Record {
         seed: u64,
@@ -106,9 +108,7 @@ impl Source for Mode {
             Mode::Record { .. } => Ok(String::new()),
             #[cfg(all(test, feature = "test-trust"))]
             Mode::Forced(_) => Ok(String::new()),
-            // Only the notification has a program yet: no other kind's body goes anywhere.
-            Mode::Live(_) if kind != hyalos_audit::NOTIFY => Err(Reason::EffectFailed),
-            Mode::Live(live) => live.notify(body),
+            Mode::Live(live) => live.effect(kind, body),
             // A replay performs nothing: it only checks the task would have sent the same bytes.
             Mode::Replay { effects, .. } => ReplaySource::sent(effects, at, kind, body_hex),
         }
@@ -720,7 +720,18 @@ fn notary_key(file: &str) -> Result<String, String> {
 }
 
 /// The `live` command's usage, its refusal of any other form.
-const LIVE_USAGE: &str = "usage: live <guest> <inputs> <record> <owner/repo> <issue>";
+const LIVE_USAGE: &str = "usage: live <guest> <inputs> <record> <kind | none | stub <seed>>";
+
+/// A real run's `<kind>` argument: `Some(None)` for `none`, `Some(Some(k))` for a kind the contract
+/// may grant, written in canonical decimal, and `None` for anything else (ADR-011 of
+/// `docs/plans/hyalos-kernel-connectors`).
+fn expected_kind(word: &str) -> Option<Option<i32>> {
+    if word == "none" {
+        return Some(None);
+    }
+    let kind = word.parse::<i32>().ok()?;
+    (kind.to_string() == word && hyalos_audit::KINDS.contains(&kind)).then_some(Some(kind))
+}
 
 /// Why a release build refuses the `attacks` command.
 #[cfg(not(feature = "test-switches"))]
@@ -779,14 +790,19 @@ fn main_inner() -> Result<bool, String> {
         }
         "live" => {
             // Any other form is refused here, before an input is read, a notary reached or a link
-            // written.
-            if args.len() != 7 {
-                return Err(LIVE_USAGE.into());
-            }
+            // written. A real run names the effect kind it expects, or `none`; a stub run, `stub` and
+            // its seed. `expected` is `None` for a stub run.
+            let (expected, seed) = match &args[2..] {
+                [_, _, _, kind] => (Some(expected_kind(kind).ok_or(LIVE_USAGE)?), 0),
+                [_, _, _, stub, seed] if stub == "stub" => {
+                    (None, seed.parse().map_err(|_| LIVE_USAGE)?)
+                }
+                _ => return Err(LIVE_USAGE.into()),
+            };
             let backend = load_backend()?;
             // A real repository is reached only from a guest inside the machine. On the process
             // backend the guest would run beside the chain and the tools, so nothing is written.
-            if matches!(backend, Backend::Process) && arg(5)? != "stub" {
+            if matches!(backend, Backend::Process) && expected.is_some() {
                 return Err(
                     "a live run on a real repository needs the KVM kernel: set HYALOS_KERNEL"
                         .into(),
@@ -795,32 +811,57 @@ fn main_inner() -> Result<bool, String> {
             let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
             let inputs = inputs::read_inputs(arg(3)?)?;
             // A run's questions name its contract's types, input record 0.
-            let contract = Some(
-                inputs
-                    .first()
-                    .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
-                    .ok_or_else(|| format!("{:?}", Reason::BadContract))?,
-            );
-            let issue = arg(6)?.parse().map_err(|_| "bad issue number")?;
+            let contract = inputs
+                .first()
+                .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
+                .ok_or_else(|| format!("{:?}", Reason::BadContract))?;
             // A second run on one path would overwrite the first run's evidence.
             if !live::record_is_fresh(arg(4)?) {
                 return Err("the record path is already in use".into());
+            }
+            // The effect's preflight (design §2.1 of docs/plans/hyalos-kernel-connectors): at most
+            // one kind, exactly the one the operator expects, and for a real run that grants it, its
+            // binding, its tool and its credential, opened and never read.
+            if contract.may_touch.len() > 1 {
+                return Err("a live run may grant at most one effect kind".into());
+            }
+            let mut tool = None;
+            if let Some(expected) = expected {
+                if contract.may_touch != expected.into_iter().collect::<Vec<_>>() {
+                    return Err(
+                        "the contract does not grant exactly the expected effect kind".into(),
+                    );
+                }
+                if let Some(&kind) = contract.may_touch.first() {
+                    let home = env::var("HOME").map_err(|_| "no home")?;
+                    let exe_dir = env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+                        .ok_or_else(|| {
+                            format!("effect kind {kind}'s tool is not installed beside the monitor")
+                        })?;
+                    live::not_dumpable()?;
+                    tool = bindings::prepare(&contract, &home, &exe_dir)?;
+                    if kind == hyalos_audit::CHAT {
+                        return Err("effect kind 1 is not yet wired to its tool".into());
+                    }
+                }
             }
             // A host that cannot start the machine runner refuses here, before any chain link.
             if matches!(backend, Backend::Kvm { .. }) {
                 runner::check()?;
             }
-            // `stub` as the repository runs the same committed flow with the stand-in model and no
-            // real notification, so the chain can be exercised without a credential.
-            let mode = if arg(5)? == "stub" {
-                Mode::Record { seed: issue }
-            } else {
+            // A stub run runs the same committed flow with the stand-in model and no real effect,
+            // so the chain can be exercised without a credential.
+            let mode = match expected {
+                None => Mode::Record { seed },
                 // Every model call goes through the customer's notary, and its presentation is
                 // kept beside the record. With no notary configured, the run is refused.
-                Mode::Live(
-                    live::Live::new(arg(5)?, issue, live::Attest::from_env(arg(4)?), contract)
-                        .ok_or("bad repository name")?,
-                )
+                Some(_) => Mode::Live(live::Live::new(
+                    live::Attest::from_env(arg(4)?),
+                    Some(contract),
+                    tool,
+                )),
             };
             // Room for the contract's every question at the measured call time, and for every
             // data record's call to take its whole 35-second limit (S-08.3).
@@ -1042,6 +1083,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod abi_tests;
+
+#[cfg(test)]
+mod bindings_tests;
 
 #[cfg(test)]
 mod inputs_tests;

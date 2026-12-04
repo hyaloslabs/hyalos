@@ -19,7 +19,9 @@ pub mod report;
 pub use answers::{Attempt, Verifier, Witnessed, check_answer, record_contract, witnessed};
 pub use audit::{AuditInputs, Verdict, audit_record, check, claim_of, notary_key_text};
 pub use chain::{Audited, Auditor, Claim, LogSource, REKOR_KEY, public_der, signature_verifies};
-pub use contract::{AnswerType, Contract, MAX_CONTRACT, QUESTION_CEILING, SOURCE_CAP, Schema};
+pub use contract::{
+    AnswerType, Contract, KINDS, MAX_CONTRACT, QUESTION_CEILING, SOURCE_CAP, Schema,
+};
 pub use failure::{Failure, FailureKind};
 pub use files::{FileError, FileKind, Files, PlainFiles};
 pub use record::*;

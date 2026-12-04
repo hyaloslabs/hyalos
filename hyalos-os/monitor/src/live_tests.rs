@@ -243,7 +243,7 @@ impl Rig {
         let inputs = fixture_lines(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/fixtures/issues.tsv"),
         );
-        let mode = Mode::Live(Live::new("test.invalid/none", 0, attest, None).unwrap());
+        let mode = Mode::Live(Live::new(attest, None, None));
         let mut links = Vec::new();
         let mut append = |link: serde_json::Value| {
             let hash = sha(link.to_string().as_bytes());
@@ -318,7 +318,7 @@ fn s_02_1_e1_an_attested_answer_names_a_presentation_hash_that_matches_the_file(
     rig.notary();
     let attest = rig.attest();
     let file = format!("{}/000.presentation", attest.dir);
-    let mut live = Live::new("test.invalid/none", 0, Some(attest), None).unwrap();
+    let mut live = Live::new(Some(attest), None, None);
     live.bind(INTENT, Some(0));
     let (label, model, response, presentation) = live
         .infer(b"The build fails on a clean checkout", 0)
@@ -363,7 +363,7 @@ fn attested(label: &str, schema: &str, answer: &str) -> Attested {
     let bytes = contract_granting(schema);
     let contract = hyalos_audit::Contract::parse(&bytes).unwrap();
     let canonical = String::from_utf8(contract.canonical_type(0).unwrap()).unwrap();
-    let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(contract)).unwrap();
+    let mut live = Live::new(Some(attest), Some(contract), None);
     live.bind(INTENT, Some(0));
     let guest = wat::parse_str(with_run(
         "(i32.store (i32.const 100) (call $infer (i32.const 0) (i32.const 0) (i32.const 4)))
@@ -604,7 +604,7 @@ fn t_3_3_with_no_notary_a_task_that_asks_nothing_does_not_run() {
     let rig = Rig::new("t-3-3-silent");
     let guest =
         fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm")).unwrap();
-    let mode = Mode::Live(Live::new("test.invalid/none", 0, None, None).unwrap());
+    let mode = Mode::Live(Live::new(None, None, None));
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
         let hash = sha(link.to_string().as_bytes());
@@ -686,12 +686,10 @@ fn now() -> u64 {
 fn t_5_the_first_call_waits_until_two_seconds_past_the_intents_signed_time() {
     let rig = Rig::new("t-5-wait");
     let mut live = Live::new(
-        "test.invalid/none",
-        0,
         Some(script(&rig, "cat >/dev/null; echo provider; exit 1")),
         None,
-    )
-    .unwrap();
+        None,
+    );
     let signed = now();
     live.bind(INTENT, Some(signed));
     assert_eq!(
@@ -707,7 +705,7 @@ fn t_5_with_no_signed_time_or_one_far_ahead_no_call_is_made() {
         let rig = Rig::new(&format!("t-5-no-time-{label}"));
         let called = rig.dir.join("called");
         let body = format!("touch '{}'; exit 1", called.display());
-        let mut live = Live::new("test.invalid/none", 0, Some(script(&rig, &body)), None).unwrap();
+        let mut live = Live::new(Some(script(&rig, &body)), None, None);
         live.bind(INTENT, signed);
         assert_eq!(
             live.infer(b"A question", 0).unwrap_err(),
@@ -933,12 +931,13 @@ fn record_s_04_8_e3_an_unknown_word_is_model_unavailable() {
     );
 }
 
-/// The built monitor's `live` command on the committed guest and fixture inputs, from a fresh
-/// directory with an empty environment. No home is given, so a run that got past the checks this
-/// tests would stop before the ledger opens and never reach the public log.
+/// The built monitor's `live` command on the committed guest and fixture inputs, with `form` (a
+/// kind, `none`, or `stub` and a seed) after the record, from a fresh directory with an empty
+/// environment. No home is given, so a run that got past the checks this tests would stop before
+/// the ledger opens and never reach the public log.
 fn live_command(
     label: &str,
-    repo: &str,
+    form: &[&str],
     kernel: Option<&Path>,
     record_in_use: bool,
 ) -> (std::process::Output, PathBuf) {
@@ -974,8 +973,7 @@ fn live_command(
         .arg(root.join("guest/digest-v5.wasm"))
         .arg(&inputs)
         .arg(&record)
-        .arg(repo)
-        .arg("1")
+        .args(form)
         .current_dir(&dir)
         .env_clear()
         .stdin(Stdio::null());
@@ -995,7 +993,7 @@ fn refusal_of(output: &std::process::Output) -> String {
 
 #[test]
 fn core_s_04_5_e1_a_real_repository_without_a_kernel_is_refused_with_no_chain_link() {
-    let (output, dir) = live_command("e1", "octo/real", None, false);
+    let (output, dir) = live_command("e1", &["0"], None, false);
     assert!(!output.status.success(), "the run is refused");
     assert!(
         refusal_of(&output) == NEEDS_KERNEL,
@@ -1016,7 +1014,7 @@ fn core_s_04_5_e1_a_real_repository_without_a_kernel_is_refused_with_no_chain_li
 
 #[test]
 fn core_s_04_5_e1_the_refusal_comes_before_the_record_path_is_checked() {
-    let (output, dir) = live_command("e1-order", "octo/real", None, true);
+    let (output, dir) = live_command("e1-order", &["0"], None, true);
     assert!(!output.status.success(), "the run is refused");
     assert!(
         refusal_of(&output) == NEEDS_KERNEL,
@@ -1031,7 +1029,7 @@ fn core_s_04_5_e2_stub_as_the_repository_runs_without_a_kernel() {
     // The record path in use stops the run at the next check, so passing the guard is shown
     // without writing to the public log. The whole stub flow on the process backend is
     // `declared_run` with `Mode::Record`, which the tests above run.
-    let (output, dir) = live_command("e2", "stub", None, true);
+    let (output, dir) = live_command("e2", &["stub", "1"], None, true);
     assert!(!output.status.success());
     assert!(
         refusal_of(&output) == IN_USE,
@@ -1045,7 +1043,7 @@ fn core_s_04_5_e2_stub_as_the_repository_runs_without_a_kernel() {
 fn core_s_04_5_a_configured_kernel_lets_a_real_repository_through() {
     // Any readable file makes the KVM backend; the run stops at the record path before it boots.
     let kernel = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm");
-    let (output, dir) = live_command("kvm", "octo/real", Some(&kernel), true);
+    let (output, dir) = live_command("kvm", &["0"], Some(&kernel), true);
     assert!(!output.status.success());
     assert!(
         refusal_of(&output) == IN_USE,
@@ -1108,41 +1106,51 @@ fn capsules_s_08_3_e3_one_question_over_40_records_keeps_todays_deadline() {
     assert_eq!(crate::live::live_deadline(40, 1), 1460);
 }
 
-/// 1.1 of `docs/plans/hyalos-kernel-connectors`: one live run of a guest that sends `kind` once,
-/// under a contract granting exactly it. Gives the outcome, the result link's outcome and whether
-/// the program a notification is posted with was started. The guest asks nothing, so the attest
-/// tool, which does not exist, is never reached.
-fn live_effect(label: &str, kind: i32) -> (Result<Transcript, Reason>, serde_json::Value, bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = env::temp_dir().join(format!("hyalos-connectors-{label}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let (program, started) = (dir.join("post"), dir.join("started"));
-    fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\n: > '{}'\ncat > /dev/null\necho https://github.com/test.invalid/none/issues/0#issuecomment-1\n",
-            started.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let contract = format!(
-        r#"{{"asks":[],"may_touch":[{kind}],"questions":0,"code":0,"accepts":{{"records":1,"record_bytes":64,"bytes":64}},"returns":{{"bytes":16}}}}"#
-    )
-    .into_bytes();
-    let parsed = Contract::parse(&contract).unwrap();
+// Slices 1 and 7 of docs/plans/hyalos-kernel-connectors: the effect through its kind's tool, its
+// credential handed over on descriptor 3 (design §2.1 to §2.5). Each run here is on the process
+// backend, or is refused before the runner check with `HYALOS_KERNEL` naming a readable stand-in, so
+// none needs KVM, except S-01.9.e1's, which ends `_kvm` and takes its backend from `kvm_backend`.
+
+use crate::bindings::EffectTool;
+use crate::bindings_tests::{Bound, TOKEN, UNUSABLE, credential_unusable, granting, write_mode};
+
+/// The receipt kind `0`'s stand-in answers for `owner/repo#7`.
+const RECEIPT: &str = "https://github.com/owner/repo/issues/7#issuecomment-1";
+/// A distinctive part of the made-up token, searched for besides the whole.
+const TOKEN_PART: &str = "madeUpToken";
+
+/// A guest that sends `body` once as `kind`, then returns one byte.
+fn sending(kind: i32, body: &[u8]) -> Vec<u8> {
+    let data: String = body.iter().map(|b| format!("\\{b:02x}")).collect();
+    wat::parse_str(format!(
+        r#"(module {IMPORTS} (memory (export "memory") 1) (data (i32.const 16) "{data}")
+           (func (export "run") (drop (call $effect (i32.const {kind}) (i32.const 16) (i32.const {len})))
+           (call $ret (i32.const 0) (i32.const 1))))"#,
+        len = body.len()
+    ))
+    .unwrap()
+}
+
+/// One version 5 live run on the process backend of a guest that sends `body` once as `kind`,
+/// under a contract granting `kinds`, with `tool` prepared. The guest asks nothing, so the attest
+/// tool, which does not exist, is never started. Gives the outcome, the two links and whether the
+/// record was written.
+fn effect_run(
+    bound: &Bound,
+    kinds: &str,
+    kind: i32,
+    body: &[u8],
+    tool: Option<EffectTool>,
+) -> (Result<Transcript, Reason>, Vec<serde_json::Value>, bool) {
+    let contract = granting(kinds);
     let attest = Attest {
-        tool: dir.join("no-attest").display().to_string(),
-        dir: dir.join("record.attest").display().to_string(),
+        tool: bound.dir.join("no-attest").display().to_string(),
+        dir: bound.seen("record.attest").display().to_string(),
         settings: Vec::new(),
     };
-    let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(parsed)).unwrap();
-    live.notify_program = Some(program);
-    let guest = wat::parse_str(with_run(&format!(
-        "(drop (call $effect (i32.const {kind}) (i32.const 0) (i32.const 4))) (call $ret (i32.const 0) (i32.const 1))"
-    )))
-    .unwrap();
+    let live = Live::new(Some(attest), Contract::parse(&contract), tool);
+    let record = bound.seen("record");
+    let _ = fs::remove_file(&record);
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
         let hash = sha(link.to_string().as_bytes());
@@ -1153,31 +1161,834 @@ fn live_effect(label: &str, kind: i32) -> (Result<Transcript, Reason>, serde_jso
         5,
         &mut append,
         &Backend::Process,
-        &guest,
+        &sending(kind, body),
         vec![contract],
         Mode::Live(live),
         &random_salt(),
-        dir.join("record").to_str().unwrap(),
+        record.to_str().unwrap(),
         &"ab".repeat(32),
         &|_| Some(0),
     )
     .unwrap();
-    let ran = started.exists();
-    let _ = fs::remove_dir_all(&dir);
-    (outcome, links[1]["outcome"].clone(), ran)
+    (outcome, links, record.exists())
 }
 
+/// The same run of kind `0`, bound to `owner/repo#7`, its stand-in answering `receipt`, through the
+/// bindings preflight.
+fn github_run(
+    bound: &Bound,
+    receipt: &str,
+    body: &[u8],
+) -> (Result<Transcript, Reason>, Vec<serde_json::Value>, bool) {
+    bound.bind_github();
+    bound.github_tool(receipt);
+    let tool = bound.prepare("[0]").unwrap();
+    assert!(tool.is_some());
+    effect_run(bound, "[0]", hyalos_audit::NOTIFY, body, tool)
+}
+
+/// The built monitor, copied into `bound`'s tool directory so that its own directory is the one
+/// its tools are taken from, run as `live` from `bound`'s run directory on the digest guest and
+/// framed inputs whose contract grants `kinds`, with `form` after the record. Its environment holds
+/// `HOME`, `HYALOS_KERNEL`, `HYALOS_TEST_NO_CONFINEMENT` and `vars` only, a variable given empty
+/// being left out. The kernel is a readable stand-in, so a real run reaches the effect's preflight
+/// on a host without KVM; and in a `test-switches` build a runner check, which no run here should
+/// reach, fails its confinement, so a run that got past its refusal would still stop there, before
+/// any link.
+fn bound_live(
+    bound: &Bound,
+    kinds: &str,
+    form: &[&str],
+    vars: &[(&str, &str)],
+) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    let monitor = bound.tools().join("task-kernel");
+    if !monitor.exists() {
+        let built = env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("task-kernel");
+        assert!(built.exists(), "the monitor is not built");
+        fs::copy(&built, &monitor).unwrap();
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let inputs = bound.dir.join("inputs");
+    fs::write(&inputs, crate::inputs::frame(&[granting(kinds)])).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut command = Command::new(&monitor);
+    command
+        .arg("live")
+        .arg(root.join("guest/digest-v5.wasm"))
+        .arg(&inputs)
+        .arg(bound.dir.join("run/record.json"))
+        .args(form)
+        .current_dir(bound.dir.join("run"))
+        .env_clear()
+        .env("HOME", bound.home())
+        .env("HYALOS_KERNEL", root.join("guest/digest.wasm"))
+        .env("HYALOS_TEST_NO_CONFINEMENT", "landlock")
+        .stdin(Stdio::null());
+    for (name, value) in vars {
+        if value.is_empty() {
+            command.env_remove(name);
+        } else {
+            command.env(name, value);
+        }
+    }
+    command.output().unwrap()
+}
+
+/// The run directory is empty: no chain link, record, salt or pending file was written.
+fn nothing_written(bound: &Bound) {
+    let left = fs::read_dir(bound.dir.join("run")).unwrap().count();
+    assert_eq!(left, 0, "the refused run wrote into its directory");
+}
+
+/// Neither output of the built monitor holds any of `secret`.
+fn silent_about(output: &std::process::Output, secrets: &[&str]) {
+    for secret in secrets {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(secret));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    }
+}
+
+/// 1.1, moved to `Live::effect` by 7.8: a chat effect with no kind `1` tool prepared ends
+/// `EffectFailed` and starts no program, even with kind `0`'s tool prepared; the same run of kind
+/// `0` with its tool prepared starts it.
 #[test]
 fn connectors_1_1_a_live_chat_effect_is_effect_failed_and_starts_no_program() {
-    let (outcome, link, started) = live_effect("1-1-chat", hyalos_audit::CHAT);
+    let bound = Bound::new("1-1");
+    bound.bind_github();
+    bound.github_tool(RECEIPT);
+    let (outcome, links, _) = effect_run(&bound, "[1]", hyalos_audit::CHAT, b"body", None);
     assert_eq!(outcome.err(), Some(Reason::EffectFailed));
-    assert_eq!(link, "refused:EffectFailed");
-    assert!(!started, "a chat body reached the notification's program");
-    // The same run with the notification does start it.
-    let (outcome, link, started) = live_effect("1-1-notify", hyalos_audit::NOTIFY);
+    assert_eq!(links[1]["outcome"], "refused:EffectFailed");
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, _, _) = effect_run(&bound, "[1]", hyalos_audit::CHAT, b"body", tool);
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    assert_eq!(
+        bound.read_seen("started"),
+        "",
+        "a chat body reached a program"
+    );
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, links, _) = effect_run(&bound, "[0]", hyalos_audit::NOTIFY, b"body", tool);
     assert_eq!(outcome.unwrap().effects.len(), 1);
-    assert_eq!(link, "ok");
-    assert!(started);
+    assert_eq!(links[1]["outcome"], "ok");
+    assert_eq!(bound.read_seen("started"), "started\n");
+}
+
+/// S-01.1.e1: the token reaches the tool on its descriptor 3, whole, and its arguments, its
+/// environment and its standard input hold no byte of it. The environment is cleared.
+#[test]
+fn connectors_s_01_1_e1_monitor_the_token_reaches_the_tool_on_descriptor_3_only() {
+    let bound = Bound::new("s-01-1-e1");
+    let (outcome, _, written) = github_run(&bound, RECEIPT, b"3 security");
+    assert_eq!(outcome.unwrap().effects[0].receipt, RECEIPT);
+    assert!(written);
+    assert_eq!(bound.read_seen("fd3"), format!("{TOKEN}\n"));
+    for name in ["args", "env", "stdin"] {
+        let seen = bound.read_seen(name);
+        assert!(
+            !seen.contains(TOKEN) && !seen.contains(TOKEN_PART),
+            "the token is in the tool's {name}"
+        );
+    }
+    let env = bound.read_seen("env");
+    assert!(
+        !env.lines()
+            .any(|line| line.starts_with("HOME=") || line.starts_with("HYALOS_")),
+        "the tool's environment was not cleared"
+    );
+}
+
+/// S-01.2, the first proof (design §2.16 B4): the stand-in reads its descriptor 3's offset before
+/// it reads the descriptor, and fails unless it is `0`. A `dup2`'d descriptor shares its offset with
+/// the monitor's, so a read by the monitor would show. The second proof is in `bindings_tests.rs`.
+#[test]
+fn connectors_s_01_2_monitor_the_descriptor_is_unread_when_the_tool_gets_it() {
+    let bound = Bound::new("s-01-2");
+    let (outcome, _, _) = github_run(&bound, RECEIPT, b"body");
+    assert_eq!(bound.read_seen("pos"), "0\n");
+    assert!(outcome.is_ok(), "the stand-in found its descriptor read");
+    assert_eq!(bound.read_seen("fd3"), format!("{TOKEN}\n"));
+}
+
+/// S-01.3.e1: a failing tool ends the run `EffectFailed`, and no link, no record, no reason and no
+/// output of the built monitor's refusals holds a byte of the token.
+#[test]
+fn connectors_s_01_3_e1_monitor_a_failing_tool_leaves_no_byte_of_the_token() {
+    let bound = Bound::new("s-01-3-e1");
+    bound.bind_github();
+    bound.tool(
+        "hyalos-effect-github",
+        "cat <&3 > /dev/null; cat > /dev/null; exit 1",
+    );
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, links, written) = effect_run(&bound, "[0]", 0, b"3 security", tool);
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    assert!(!written, "a refused run wrote a record");
+    assert_eq!(links.len(), 2);
+    for link in &links {
+        let text = link.to_string();
+        assert!(!text.contains(TOKEN) && !text.contains(TOKEN_PART));
+    }
+    // The built monitor's refusal of a token file open to others prints none of it.
+    let token = bound.config().join("github.token");
+    write_mode(&token, format!("{TOKEN}\n").as_bytes(), 0o644);
+    let output = bound_live(&bound, "[0]", &["0"], &[]);
+    assert_eq!(
+        refusal_of(&output),
+        format!("refused: {}", credential_unusable(0))
+    );
+    silent_about(&output, &[TOKEN, TOKEN_PART]);
+    nothing_written(&bound);
+}
+
+/// S-01.4: a contract granting two kinds is refused before the guest loads, on a real run whatever
+/// kind is expected and on a stub run. `[0,1]` is still a contract (ADR-003).
+#[test]
+fn connectors_s_01_4_monitor_a_contract_granting_two_kinds_is_refused() {
+    let bound = Bound::new("s-01-4");
+    bound.bind_github();
+    bound.github_tool(RECEIPT);
+    assert!(Contract::parse(&granting("[0,1]")).is_some());
+    for form in [&["0"][..], &["1"], &["none"], &["stub", "1"]] {
+        let output = bound_live(&bound, "[0,1]", form, &[]);
+        assert_eq!(
+            refusal_of(&output),
+            "refused: a live run may grant at most one effect kind",
+            "{form:?}"
+        );
+        nothing_written(&bound);
+    }
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// S-01.5.e1: kind `0`'s binding names a credential file that does not exist. The run is refused
+/// before the guest loads and before any link, naming kind `0` only.
+#[test]
+fn connectors_s_01_5_e1_monitor_a_missing_credential_file_is_refused_before_any_link() {
+    let bound = Bound::new("s-01-5-e1");
+    bound.github_tool(RECEIPT);
+    let missing = bound.config().join("missing.token");
+    bound.bind(&format!("0 owner/repo#7 {}\n", missing.display()));
+    let output = bound_live(&bound, "[0]", &["0"], &[]);
+    assert_eq!(
+        refusal_of(&output),
+        format!("refused: {}", credential_unusable(0))
+    );
+    assert!(output.stdout.is_empty());
+    silent_about(&output, &["missing.token"]);
+    nothing_written(&bound);
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// S-01.8.e1, through the `live` command: kind `1`'s credential file of mode `0644` is refused
+/// before the guest loads, before 7.8's refusal, naming kind `1` and none of the file's bytes.
+#[test]
+fn connectors_s_01_8_e1_monitor_kind_1s_credential_open_to_others_is_refused() {
+    let bound = Bound::new("s-01-8-e1-live");
+    let webhook = "https://discord.com/api/webhooks/123/madeUpWebhook";
+    let path = bound.credential("discord.webhook", format!("{webhook}\n").as_bytes(), 0o644);
+    bound.bind(&format!("1 discord {}\n", path.display()));
+    bound.tool("hyalos-effect-discord", "exit 0");
+    let output = bound_live(&bound, "[1]", &["1"], &[]);
+    assert_eq!(
+        refusal_of(&output),
+        format!("refused: {}", credential_unusable(1))
+    );
+    silent_about(&output, &[webhook, "madeUpWebhook", "discord.webhook"]);
+    nothing_written(&bound);
+}
+
+/// S-02.1 (kind `0`'s side): the effect goes to the binding's destination, the tool taking it as
+/// its two arguments, split at `#`.
+#[test]
+fn connectors_s_02_1_monitor_the_tool_gets_the_bound_destination_split_at_the_hash() {
+    let bound = Bound::new("s-02-1");
+    bound.bind(&format!(
+        "0 Octo-Org/my.repo#42 {}\n",
+        bound.token().display()
+    ));
+    let receipt = "https://github.com/octo-org/My.Repo/pull/42#issuecomment-99";
+    bound.github_tool(receipt);
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, _, _) = effect_run(&bound, "[0]", 0, b"body", tool);
+    assert_eq!(outcome.unwrap().effects[0].receipt, receipt);
+    assert_eq!(bound.read_seen("args"), "Octo-Org/my.repo\n42\n");
+}
+
+/// S-02.2.e1: a contract granting the chat kind with no binding for it is refused before the
+/// guest loads and before any link, with a message naming `1` and nothing else.
+#[test]
+fn connectors_s_02_2_e1_monitor_an_unbound_kind_is_refused_naming_only_its_number() {
+    let bound = Bound::new("s-02-2-e1");
+    bound.bind_github();
+    bound.tool("hyalos-effect-discord", "exit 0");
+    let output = bound_live(&bound, "[1]", &["1"], &[]);
+    assert_eq!(refusal_of(&output), "refused: effect kind 1 has no binding");
+    silent_about(&output, &[TOKEN, "owner/repo", "github.token"]);
+    nothing_written(&bound);
+}
+
+/// S-02.6: a stub run reads no bindings and needs none: a bindings file that is not usable stops
+/// it nowhere, so it reaches the chain, here stopped because its ledger directory is taken by a
+/// file; with no home it stops where it always has. Its effect is the stand-in's empty receipt.
+#[test]
+fn connectors_s_02_6_monitor_a_stub_run_reads_no_bindings() {
+    let bound = Bound::new("s-02-6");
+    bound.bind("not a bindings file\n");
+    bound.github_tool(RECEIPT);
+    let no_kernel = [("HYALOS_KERNEL", "")];
+    let ledger = bound.dir.join("run/ledger");
+    fs::write(&ledger, b"").unwrap();
+    let output = bound_live(&bound, "[0]", &["stub", "1"], &no_kernel);
+    assert_eq!(refusal_of(&output), "refused: cannot open the ledger");
+    fs::remove_file(&ledger).unwrap();
+    let output = bound_live(
+        &bound,
+        "[0]",
+        &["stub", "1"],
+        &[("HYALOS_KERNEL", ""), ("HOME", "")],
+    );
+    assert_eq!(refusal_of(&output), "refused: no home");
+    nothing_written(&bound);
+    assert_eq!(bound.read_seen("started"), "");
+    let mut stub = Mode::Record { seed: 1 };
+    assert_eq!(
+        Source::effect(&mut stub, 0, 0, b"body", "626f6479"),
+        Ok(String::new())
+    );
+}
+
+/// S-02.8.e1: with both kinds bound, a run whose contract grants another kind than the operator
+/// names, or a kind where the operator names `none`, or none where they name a kind, is refused
+/// before the guest loads, and nothing reaches either binding's tool.
+#[test]
+fn connectors_s_02_8_e1_monitor_a_contract_granting_another_kind_than_expected_is_refused() {
+    let bound = Bound::new("s-02-8-e1");
+    let webhook = bound.credential("discord.webhook", b"https://x\n", 0o600);
+    bound.bind(&format!(
+        "0 owner/repo#7 {}\n1 discord {}\n",
+        bound.token().display(),
+        webhook.display()
+    ));
+    bound.github_tool(RECEIPT);
+    let started = bound.seen("started").display().to_string();
+    bound.tool(
+        "hyalos-effect-discord",
+        &format!("echo started >> '{started}'"),
+    );
+    for (kinds, kind) in [
+        ("[0]", "1"),
+        ("[0]", "none"),
+        ("[1]", "0"),
+        ("[]", "0"),
+        ("[]", "1"),
+    ] {
+        let output = bound_live(&bound, kinds, &[kind], &[]);
+        assert_eq!(
+            refusal_of(&output),
+            "refused: the contract does not grant exactly the expected effect kind",
+            "{kinds} {kind}"
+        );
+        nothing_written(&bound);
+    }
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// S-03.1.e1 (the monitor's side): kind `0` bound to `owner/repo`, issue 7 and a token; the guest
+/// sends `3 security`. The tool gets exactly the body on its standard input, and the record keeps
+/// the body and the comment's address. The template is the tool's (Slice 6).
+#[test]
+fn connectors_s_03_1_e1_monitor_kind_0_posts_the_body_through_its_tool() {
+    let bound = Bound::new("s-03-1-e1");
+    let (outcome, links, written) = github_run(&bound, RECEIPT, b"3 security");
+    let t = outcome.unwrap();
+    assert!(written);
+    assert_eq!(links[1]["outcome"], "ok");
+    assert_eq!(bound.read_seen("stdin"), "3 security");
+    assert_eq!(bound.read_seen("args"), "owner/repo\n7\n");
+    assert_eq!(t.effects.len(), 1);
+    assert_eq!(t.effects[0].kind, hyalos_audit::NOTIFY);
+    assert_eq!(t.effects[0].body_hex, hex(b"3 security"));
+    assert!(t.effects[0].receipt.starts_with("https://github.com/"));
+}
+
+/// S-03.2.e1: with a `gh` that would answer as signed in on `PATH` and no kind `0` binding, a run
+/// granting kind `0` is refused as S-02.2.e1 is, and `gh` is never started; with no bindings file
+/// at all, it is refused too.
+#[test]
+fn connectors_s_03_2_e1_monitor_a_signed_in_gh_is_never_started() {
+    let bound = Bound::new("s-03-2-e1");
+    let path = bound.dir.join("path");
+    fs::create_dir(&path).unwrap();
+    let ran = bound.seen("gh");
+    write_mode(
+        &path.join("gh"),
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", ran.display()).as_bytes(),
+        0o755,
+    );
+    let webhook = bound.credential("discord.webhook", b"https://x\n", 0o600);
+    bound.bind(&format!("1 discord {}\n", webhook.display()));
+    bound.github_tool(RECEIPT);
+    let on_path = [("PATH", path.to_str().unwrap())];
+    let output = bound_live(&bound, "[0]", &["0"], &on_path);
+    assert_eq!(refusal_of(&output), "refused: effect kind 0 has no binding");
+    fs::remove_file(bound.bindings()).unwrap();
+    let output = bound_live(&bound, "[0]", &["0"], &on_path);
+    assert_eq!(refusal_of(&output), format!("refused: {UNUSABLE}"));
+    nothing_written(&bound);
+    assert!(!ran.exists(), "gh was started");
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// S-03.3 (the monitor's side): the tool's exit 1, as the real tool exits on a body holding the
+/// fence, ends the run `EffectFailed`. The monitor passes the body on unchanged.
+#[test]
+fn connectors_s_03_3_monitor_the_tools_exit_1_ends_the_run_effect_failed() {
+    let bound = Bound::new("s-03-3");
+    bound.bind_github();
+    let stdin = bound.seen("stdin").display().to_string();
+    bound.tool("hyalos-effect-github", &format!("cat > '{stdin}'\nexit 1"));
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, links, written) = effect_run(&bound, "[0]", 0, b"a ~~~~ fence", tool);
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    assert_eq!(links[1]["outcome"], "refused:EffectFailed");
+    assert!(!written);
+    assert_eq!(bound.read_seen("stdin"), "a ~~~~ fence");
+}
+
+/// S-03.4.e1: every committed record of the triage contract replays, and audits, with the outcome
+/// it had before this pack: the built monitor's `replay` is identical on the process backend, and
+/// its `audit` is refused for the missing salt, as on the pack's base.
+#[test]
+fn connectors_s_03_4_e1_monitor_every_committed_triage_record_replays_and_audits_as_before() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let monitor = env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("task-kernel");
+    let guest = root.join("../spikes/438/guests/micropython.wasm");
+    let mut records: Vec<_> = fs::read_dir(root.join("evidence/contract"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "record"))
+        .collect();
+    records.sort();
+    assert_eq!(records.len(), 9);
+    assert!(
+        records
+            .iter()
+            .any(|p| p.ends_with("choice-security.record"))
+    );
+    let bound = Bound::new("s-03-4-e1");
+    let notary = root.join("audit/tests/golden/v5/notary.pub");
+    for record in &records {
+        let run = |args: &[&std::ffi::OsStr]| {
+            Command::new(&monitor)
+                .args(args)
+                .current_dir(bound.dir.join("run"))
+                .env_clear()
+                .env("HOME", "/nonexistent")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let replayed = run(&["replay".as_ref(), guest.as_ref(), record.as_ref()]);
+        assert_eq!(
+            replayed.stdout,
+            b"replay identical\n",
+            "{}",
+            record.display()
+        );
+        let audited = run(&[
+            "audit".as_ref(),
+            record.as_ref(),
+            "--notary-public".as_ref(),
+            notary.as_ref(),
+            "--guest".as_ref(),
+            guest.as_ref(),
+        ]);
+        assert_eq!(
+            refusal_of(&audited),
+            "refused: no salt for this record",
+            "{}",
+            record.display()
+        );
+    }
+}
+
+/// S-03.6 (the monitor's side): a tool that fails, answers nothing or answers something that is not
+/// a receipt ends the run `EffectFailed`, and is started exactly once.
+#[test]
+fn connectors_s_03_6_monitor_a_failing_tool_is_started_once() {
+    let bound = Bound::new("s-03-6");
+    bound.bind_github();
+    let started = bound.seen("started");
+    for body in [
+        "exit 1".to_string(),
+        format!("echo '{RECEIPT}'; exit 1"),
+        "exit 0".to_string(),
+        "echo 'https://example.com/owner/repo/issues/7#issuecomment-1'".to_string(),
+    ] {
+        let _ = fs::remove_file(&started);
+        bound.tool(
+            "hyalos-effect-github",
+            &format!(
+                "cat > /dev/null\necho started >> '{}'\n{body}",
+                started.display()
+            ),
+        );
+        let tool = bound.prepare("[0]").unwrap();
+        let (outcome, _, written) = effect_run(&bound, "[0]", 0, b"body", tool);
+        assert_eq!(outcome.err(), Some(Reason::EffectFailed), "{body}");
+        assert!(!written);
+        assert_eq!(bound.read_seen("started"), "started\n", "{body}");
+    }
+}
+
+/// 7.1 (design §2.16 A3, A13): the tool runs with a core-file limit of zero and no descriptor
+/// above 3 that the monitor held without close-on-exec, and when the step before `exec` fails, the
+/// spawn fails, nothing runs and the run ends `EffectFailed`.
+#[test]
+fn connectors_7_1_monitor_the_tool_has_no_core_file_and_a_failed_step_starts_nothing() {
+    let bound = Bound::new("7-1");
+    let (outcome, _, _) = github_run(&bound, RECEIPT, b"body");
+    assert!(outcome.is_ok());
+    assert_eq!(bound.read_seen("core"), "0\n");
+    // A descriptor this process holds open across `exec`, as a careless library might: the tool
+    // must not have it. Its target is compared, since the tool's shell may reuse the number.
+    let leaked = bound.credential("leaked-file", b"x", 0o600);
+    let file = fs::File::open(&leaked).unwrap();
+    let copy = crate::live::switch::inheritable(&file);
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&copy);
+    assert!(fd > 3);
+    bound.tool(
+        "hyalos-effect-github",
+        &format!(
+            "readlink /proc/$$/fd/{fd} > '{held}'\nreadlink /proc/$$/fd/3 > '{three}'\necho '{RECEIPT}'",
+            held = bound.seen("held").display(),
+            three = bound.seen("three").display(),
+        ),
+    );
+    let tool = bound.prepare("[0]").unwrap();
+    let (outcome, _, _) = effect_run(&bound, "[0]", 0, b"body", tool);
+    drop(copy);
+    assert!(outcome.is_ok());
+    assert!(!bound.read_seen("held").contains("leaked-file"));
+    assert!(bound.read_seen("three").contains("github.token"));
+    bound.github_tool(RECEIPT);
+    fs::remove_file(bound.seen("started")).unwrap();
+    let tool = bound.prepare("[0]").unwrap();
+    crate::live::switch::BREAK_HANDOVER.with(|broken| broken.set(true));
+    let (outcome, links, written) = effect_run(&bound, "[0]", 0, b"body", tool);
+    crate::live::switch::BREAK_HANDOVER.with(|broken| broken.set(false));
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    assert_eq!(links[1]["outcome"], "refused:EffectFailed");
+    assert!(!written);
+    assert_eq!(bound.read_seen("started"), "", "the tool started");
+}
+
+/// 7.4 (design §2.16 A9): only the two forms for the bound destination are receipts, owner and
+/// repository compared ASCII case-insensitively and the issue number exactly; any other answer ends
+/// the run `EffectFailed`. Kind `0`'s row in `EFFECTS.md` says the monitor checks it too.
+#[test]
+fn connectors_7_4_monitor_only_a9s_two_forms_for_the_bound_destination_are_receipts() {
+    use crate::live::github_receipt;
+    let prefix = "https://github.com/owner/repo/issues/7#issuecomment-";
+    let longest = format!("{prefix}{}", "1".repeat(512 - prefix.len()));
+    for good in [
+        RECEIPT,
+        "https://github.com/owner/repo/pull/7#issuecomment-123",
+        "https://github.com/OWNER/Repo/issues/7#issuecomment-1",
+        longest.as_str(),
+    ] {
+        assert!(github_receipt(good, "owner/repo", "7"), "{good}");
+    }
+    let too_long = format!("{longest}1");
+    for bad in [
+        "https://github.com/owner/repo/issues/77#issuecomment-1",
+        "https://github.com/owner/repo/issues/07#issuecomment-1",
+        "https://github.com/owner/repo/issues/8#issuecomment-1",
+        "https://github.com/other/repo/issues/7#issuecomment-1",
+        "https://github.com/owner/repo2/issues/7#issuecomment-1",
+        "https://github.com/owner/repo/discussions/7#issuecomment-1",
+        "https://github.com/owner/repo/issues/7#issuecomment-",
+        "https://github.com/owner/repo/issues/7#issuecomment-1a",
+        "https://github.com/owner/repo/issues/7#issuecomment-1?x",
+        "https://github.com/owner/repo/issues/7/x#issuecomment-1",
+        "https://github.com/owner/repo/issues/7#issue-1",
+        "https://github.com/owner/repo/issues/7",
+        "http://github.com/owner/repo/issues/7#issuecomment-1",
+        "https://gitlab.com/owner/repo/issues/7#issuecomment-1",
+        "https://github.com/owner/repo/issues/7#issuecomment-1\n",
+        "https://github.com/owner/repo/issues/7#issuecomment-1 ",
+        " https://github.com/owner/repo/issues/7#issuecomment-1",
+        "https://github.com/owner/repó/issues/7#issuecomment-1",
+        too_long.as_str(),
+        "",
+    ] {
+        assert!(!github_receipt(bad, "owner/repo", "7"), "{bad}");
+    }
+    let bound = Bound::new("7-4");
+    for bad in [
+        "https://github.com/owner/repo/issues/8#issuecomment-1",
+        "https://github.com/other/repo/issues/7#issuecomment-1",
+        "something else\nhttps://github.com/owner/repo/issues/7#issuecomment-1",
+        too_long.as_str(),
+    ] {
+        let (outcome, _, written) = github_run(&bound, bad, b"body");
+        assert_eq!(outcome.err(), Some(Reason::EffectFailed), "{bad}");
+        assert!(!written);
+    }
+    let effects =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../EFFECTS.md")).unwrap();
+    let row = effects.lines().find(|l| l.starts_with("| `0` |")).unwrap();
+    assert!(row.contains("The monitor applies the same check"));
+}
+
+/// 7.7 (design §2.1): a real run has six arguments and a stub run seven. Any other count, or a
+/// kind that is neither `none` nor a canonical number of a kind a contract may grant, is refused
+/// with the usage before any file is read: here the guest is missing and so is the kernel file
+/// `HYALOS_KERNEL` names, which `load_backend` would read first.
+#[test]
+fn connectors_7_7_monitor_a_real_run_has_six_arguments_and_a_stub_run_seven() {
+    let monitor = env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("task-kernel");
+    let bound = Bound::new("7-7");
+    let run = |form: &[&str]| {
+        Command::new(&monitor)
+            .arg("live")
+            .args(form)
+            .current_dir(bound.dir.join("run"))
+            .env_clear()
+            .env("HYALOS_KERNEL", bound.dir.join("no-kernel"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    const USAGE: &str =
+        "refused: usage: live <guest> <inputs> <record> <kind | none | stub <seed>>";
+    let (g, i, r) = ("absent.wasm", "absent.inputs", "record.json");
+    for form in [
+        &[][..],
+        &[g],
+        &[g, i],
+        &[g, i, r],
+        &[g, i, r, "00"],
+        &[g, i, r, "+0"],
+        &[g, i, r, "2"],
+        &[g, i, r, "-1"],
+        &[g, i, r, " 0"],
+        &[g, i, r, "None"],
+        &[g, i, r, "stub"],
+        &[g, i, r, "0", "1"],
+        &[g, i, r, "stub", "x"],
+        &[g, i, r, "stub", "1", "x"],
+        &[g, i, r, "owner/repo", "1"],
+    ] {
+        let output = run(form);
+        assert_eq!(refusal_of(&output), USAGE, "{form:?}");
+    }
+    for form in [
+        &[g, i, r, "0"][..],
+        &[g, i, r, "1"],
+        &[g, i, r, "none"],
+        &[g, i, r, "stub", "7"],
+    ] {
+        let output = run(form);
+        assert_eq!(
+            refusal_of(&output),
+            "refused: cannot read kernel",
+            "{form:?}"
+        );
+    }
+    nothing_written(&bound);
+}
+
+/// 7.8: until kind `1`'s tool is wired (Slice 8), a real run granting kind `1` is refused in
+/// preflight, after its binding, tool and credential pass, and before the runner check. No tool is
+/// started.
+#[test]
+fn connectors_7_8_monitor_a_run_granting_kind_1_is_refused_until_its_tool_is_wired() {
+    let bound = Bound::new("7-8");
+    let webhook = "https://discord.com/api/webhooks/123/madeUpWebhook";
+    let path = bound.credential("discord.webhook", format!("{webhook}\n").as_bytes(), 0o600);
+    bound.bind(&format!("1 discord {}\n", path.display()));
+    let started = bound.seen("started").display().to_string();
+    bound.tool(
+        "hyalos-effect-discord",
+        &format!("echo started >> '{started}'"),
+    );
+    let output = bound_live(&bound, "[1]", &["1"], &[]);
+    assert_eq!(
+        refusal_of(&output),
+        "refused: effect kind 1 is not yet wired to its tool"
+    );
+    silent_about(&output, &[webhook, "madeUpWebhook"]);
+    nothing_written(&bound);
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// 7.10 (design §2.1): a real run whose contract grants a kind, with no `HOME`, is refused `no home`
+/// at the bindings preflight, before the runner check. The runner is set to fail its confinement
+/// (in a `test-switches` build), so a refusal from the runner check would name Landlock instead.
+#[test]
+fn connectors_7_10_monitor_a_granting_run_with_no_home_is_refused_at_the_bindings_preflight() {
+    let bound = Bound::new("7-10");
+    bound.bind_github();
+    bound.github_tool(RECEIPT);
+    let output = bound_live(
+        &bound,
+        "[0]",
+        &["0"],
+        &[("HOME", ""), ("HYALOS_TEST_NO_CONFINEMENT", "landlock")],
+    );
+    assert_eq!(refusal_of(&output), "refused: no home");
+    nothing_written(&bound);
+    assert_eq!(bound.read_seen("started"), "");
+}
+
+/// S-01.9.e1 (design §2.16 A1): during a granting run, the stand-in `attest`, a child of the
+/// monitor, tries every descriptor of the monitor through `/proc/$PPID/fd`, the credential's by
+/// number first, and opens none, so it finds no byte of the token. Its positive control: the same
+/// stand-in reads a descriptor that a same-user helper, which did not make itself non-dumpable,
+/// holds open on purpose, so the probe can read a descriptor. The run is in this test's process,
+/// which makes itself non-dumpable before it opens the credential, as `live` does.
+#[test]
+fn connectors_s_01_9_e1_monitor_no_child_opens_the_credential_descriptor_kvm() {
+    use std::os::fd::AsRawFd;
+    let Some(backend) = crate::profile_tests::kvm_backend("connectors_s_01_9_e1") else {
+        return;
+    };
+    let bound = Bound::new("s-01-9-e1");
+    bound.bind_github();
+    bound.github_tool(RECEIPT);
+    let known = bound.seen("known");
+    fs::write(&known, "the helper holds this file open").unwrap();
+    let mut helper = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("exec 7<\"$0\"; exec sleep 60")
+        .arg(&known)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = format!("/proc/{}/fd/7", helper.id());
+    for _ in 0..500 {
+        if fs::read_link(&held).is_ok_and(|target| target == known) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    crate::live::not_dumpable().unwrap();
+    let schema = r#"{"id":0,"name":"flag","type":"bool"}"#;
+    let contract = format!(
+        r#"{{"asks":[{schema}],"may_touch":[0],"questions":1,"code":0,"accepts":{{"records":1,"record_bytes":64,"bytes":64}},"returns":{{"bytes":16}}}}"#
+    )
+    .into_bytes();
+    let parsed = Contract::parse(&contract).unwrap();
+    let tool = crate::bindings::prepare(&parsed, bound.home().to_str().unwrap(), &bound.tools())
+        .unwrap()
+        .unwrap();
+    let fd = tool.credential.as_raw_fd();
+    let seen = |name: &str| bound.seen(name).display().to_string();
+    let script = bound.seen("attest");
+    write_mode(
+        &script,
+        format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\ncat > /dev/null\n\
+             cat '{held}' > '{control}' 2> /dev/null\n\
+             cat /proc/$PPID/fd/{fd} > '{direct}' 2> /dev/null && echo {fd} >> '{opened}'\n\
+             for f in /proc/$PPID/fd/*; do timeout 2 cat \"$f\" >> '{swept}' 2> /dev/null && echo \"$f\" >> '{opened}'; done\n\
+             for f in /proc/$$/fd/*; do readlink \"$f\"; done > '{own}'\n\
+             echo unreachable\nexit 1\n",
+            control = seen("control"),
+            direct = seen("direct"),
+            opened = seen("opened"),
+            swept = seen("swept"),
+            own = seen("own"),
+        )
+        .as_bytes(),
+        0o700,
+    );
+    let attest = Attest {
+        tool: script.display().to_string(),
+        dir: seen("record.attest"),
+        settings: Vec::new(),
+    };
+    let live = Live::new(Some(attest), Some(parsed), Some(tool));
+    let guest = wat::parse_str(format!(
+        r#"(module {IMPORTS} (memory (export "memory") 1) (data (i32.const 16) "Q")
+           (func (export "run") (drop (call $infer (i32.const 0) (i32.const 16) (i32.const 1)))
+           (drop (call $effect (i32.const 0) (i32.const 16) (i32.const 1)))
+           (call $ret (i32.const 0) (i32.const 1))))"#
+    ))
+    .unwrap();
+    let mut links = Vec::new();
+    let mut append = |link: serde_json::Value| {
+        let hash = sha(link.to_string().as_bytes());
+        links.push(link);
+        Ok((links.len() - 1, hash))
+    };
+    let (outcome, _) = declared_run_as(
+        5,
+        &mut append,
+        &backend,
+        &guest,
+        vec![contract],
+        Mode::Live(live),
+        &random_salt(),
+        &seen("record"),
+        &"ab".repeat(32),
+        &|_| Some(0),
+    )
+    .unwrap();
+    let _ = helper.kill();
+    let _ = helper.wait();
+    assert_eq!(
+        outcome.err(),
+        Some(Reason::NotaryUnreachable),
+        "the question was not asked"
+    );
+    assert_eq!(
+        bound.read_seen("control"),
+        "the helper holds this file open",
+        "the positive control: the probe could not read the helper's descriptor"
+    );
+    assert_eq!(
+        bound.read_seen("opened"),
+        "",
+        "a descriptor of the monitor was opened"
+    );
+    for name in ["direct", "swept"] {
+        let read = bound.read_seen(name);
+        assert!(!read.contains(TOKEN) && !read.contains(TOKEN_PART));
+    }
+    let token = bound.config().join("github.token");
+    assert!(
+        !bound.read_seen("own").contains(token.to_str().unwrap()),
+        "the attest tool inherited the credential's descriptor"
+    );
+    assert_eq!(
+        bound.read_seen("started"),
+        "",
+        "the effect ran after a refusal"
+    );
 }
 
 // Slice 9 of docs/plans/hyalos-kernel-capsules: version 5 runs under the committed stand-in key set
@@ -1438,17 +2249,26 @@ pub(crate) mod golden_v5 {
             }
         }
 
-        /// A program that takes a notification and prints a comment's address, in place of `gh`.
-        fn poster(&self) -> PathBuf {
+        /// A stand-in for kind `0`'s tool that takes the body and prints a comment's address, with
+        /// a made-up credential. Its destination is built here, not parsed from a binding, so the
+        /// golden records keep the receipt they were made with.
+        fn poster(&self) -> crate::bindings::EffectTool {
             use std::os::unix::fs::PermissionsExt;
             let path = self.live.dir.join("post");
             fs::write(
-            &path,
-            "#!/bin/sh\ncat > /dev/null\necho https://github.com/test.invalid/none/issues/0#issuecomment-1\n",
-        )
-        .unwrap();
+                &path,
+                "#!/bin/sh\nPATH=/usr/bin:/bin\ncat > /dev/null\necho https://github.com/test.invalid/none/issues/0#issuecomment-1\n",
+            )
+            .unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            path
+            let credential = self.live.dir.join("post.credential");
+            fs::write(&credential, "made-up\n").unwrap();
+            crate::bindings::EffectTool {
+                kind: hyalos_audit::NOTIFY,
+                program: path,
+                args: vec!["test.invalid/none".to_string(), "0".to_string()],
+                credential: fs::File::open(credential).unwrap(),
+            }
         }
 
         /// One version 5 live run through the monitor's own path, `declared_run_as`, its two links
@@ -1467,8 +2287,8 @@ pub(crate) mod golden_v5 {
                 dir: format!("{record}.attest"),
                 settings: self.live.settings.clone(),
             };
-            let mut live = Live::new("test.invalid/none", 0, Some(attest), Some(contract)).unwrap();
-            live.notify_program = Some(self.poster());
+            let effect = (!contract.may_touch.is_empty()).then(|| self.poster());
+            let live = Live::new(Some(attest), Some(contract), effect);
             let (intent_time, first) = (now_secs() - 1, self.links);
             let (log, operator) = (self.log(), self.operator());
             let mut count = first;

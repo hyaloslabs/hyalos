@@ -4,11 +4,12 @@
 # executor never runs it: it sends real requests through the operator's provider credential, writes a
 # public log link and posts one public issue comment.
 #
-#   bash attest/probes/two_machines.sh <ssh host> <owner/repo> <issue> <notary public key file>
+#   bash attest/probes/two_machines.sh <ssh host> <notary public key file>
 #   bash attest/probes/two_machines.sh --print-task
 #
 # Run from hyalos-os, as the developer's setup gives it: HOME is a fresh measurement home outside the
-# repository, and XDG_STATE_HOME is set. The customer's setup has already put this slice's notary and
+# repository, its bindings file binds kind 0 to the issue and the token's file, and XDG_STATE_HOME is
+# set. The customer's setup has already put this slice's notary and
 # canary in the host's .hyalos-notary with the commit they came from, made its signing key, run a
 # fresh canary check and written .hyalos-notary/state/authorisation; this script copies and authorises
 # nothing. The notary's signing key is the file given, from `notary public` on the host, never the
@@ -17,11 +18,11 @@
 set -euo pipefail
 # Verify counts every ssh word followed by a space outside a comment as an invocation that must pin
 # the host key, so the two messages that name ssh in prose spell it in two halves.
-usage="usage: two_machines.sh <ss""h host> <owner/repo> <issue> <notary public key file> | two_machines.sh --print-task"
+usage="usage: two_machines.sh <ss""h host> <notary public key file> | two_machines.sh --print-task"
 print_task=false
 if [ $# -eq 1 ] && [ "$1" = --print-task ]; then
     print_task=true
-elif [ $# -ne 4 ]; then
+elif [ $# -ne 2 ]; then
     echo "$usage"
     exit 2
 fi
@@ -64,7 +65,7 @@ QUESTION='The build fails on a clean checkout'
 
 # Step 2: every check before any session, each refusal one fixed line and exit 2.
 if ! $print_task; then
-    host=$1 repo=$2 issue=$3 key_file=$4
+    host=$1 key_file=$2
     state=$remote/state
     [ -n "${XDG_STATE_HOME:-}" ] || refuse "refused: XDG_STATE_HOME is not set"
     [ -f "$key_file" ] && [ -r "$key_file" ] || refuse "refused: cannot read the notary key file"
@@ -80,7 +81,8 @@ if ! $print_task; then
     authorisation=$(ssh -o StrictHostKeyChecking=yes "$host" "cat $state/authorisation" < /dev/null) \
         || refuse "refused: no authorisation file"
     [ -n "$authorisation" ] || refuse "refused: no authorisation file"
-    gh auth status > /dev/null 2>&1 || refuse "refused: gh is not signed in"
+    # The operator's binding of kind 0, the issue comment, to its issue and its token's file.
+    [ -f "$config/bindings" ] || refuse "refused: no bindings file"
     [ -r /dev/kvm ] && [ -w /dev/kvm ] || refuse "refused: /dev/kvm is not usable"
     [ -f "$kernel" ] && [ -s "$kernel" ] || refuse "refused: no kernel image"
     [ -s "$operator_key" ] || refuse "refused: no operator transport key"
@@ -117,11 +119,15 @@ mkdir -p "${out%/*}"
 mkdir -m 700 "$out"
 build_monitor="cargo build --release --locked -p task-kernel --features test-trust --target-dir $out/target"
 build_attest="cargo build --release --locked -p attest --bin attest --target-dir $out/target"
+build_connect="cargo build --release --locked -p hyalos-connect --bins --target-dir $out/target"
 say "output: $out"
 say "build: $build_monitor"
 (cd "$os" && cargo build --release --locked -p task-kernel --features test-trust --target-dir "$out/target") >&2
 say "build: $build_attest"
 (cd "$os" && cargo build --release --locked -p attest --bin attest --target-dir "$out/target") >&2
+# The effect tools, beside the monitor, the only place it takes them from.
+say "build: $build_connect"
+(cd "$os" && cargo build --release --locked -p hyalos-connect --bins --target-dir "$out/target") >&2
 monitor=$out/target/release/task-kernel
 attest=$out/target/release/attest
 (cd "$root" && bash hyalos-os/tasks/triage/measure-accepts.sh input 200 "$record_bytes" "$out/input") >&2
@@ -283,7 +289,7 @@ EOF
 chmod 700 "$out/attest-timed"
 live_started=true
 (cd "$out" && HYALOS_ATTEST=$out/attest-timed /usr/bin/time -o "$out/timing-wall" -f '%e' \
-    "$monitor" live "$guest" "$out/input" "$out/live.record" "$repo" "$issue") \
+    "$monitor" live "$guest" "$out/input" "$out/live.record" 0) \
     > "$out/live.out"
 while IFS= read -r line; do
     say "live: $line"

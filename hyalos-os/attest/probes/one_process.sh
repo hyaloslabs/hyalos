@@ -3,20 +3,21 @@
 # ADR-023, ADR-025, ADR-026 of that pack). An executor never runs it: it sends real requests through
 # the operator's provider credential, writes a public log link and posts one public issue comment.
 #
-#   bash attest/probes/one_process.sh <notary state dir> <owner/repo> <issue> <notary public key file>
+#   bash attest/probes/one_process.sh <notary state dir> <notary public key file>
 #   bash attest/probes/one_process.sh --print-task
 #
 # Run from hyalos-os, as the developer's setup gives it: HOME is a fresh measurement home outside the
-# repository, and XDG_STATE_HOME is set. The notary runs on this machine, on the state directory the
+# repository, its bindings file binds kind 0 to the issue and the token's file, and XDG_STATE_HOME is
+# set. The notary runs on this machine, on the state directory the
 # customer set up (its signing key, a fresh canary pass and `<state>/authorisation`); its signing key
 # is the file given, from `notary public`, never the notary's own output. `--print-task` prints the
 # task identity the customer authorises, and reads no key and opens no session.
 set -euo pipefail
-usage="usage: one_process.sh <notary state dir> <owner/repo> <issue> <notary public key file> | one_process.sh --print-task"
+usage="usage: one_process.sh <notary state dir> <notary public key file> | one_process.sh --print-task"
 print_task=false
 if [ $# -eq 1 ] && [ "$1" = --print-task ]; then
     print_task=true
-elif [ $# -ne 4 ]; then
+elif [ $# -ne 2 ]; then
     echo "$usage"
     exit 2
 fi
@@ -61,7 +62,7 @@ QUESTION='The build fails on a clean checkout'
 
 # Step 2: every check before any session, each refusal one fixed line and exit 2.
 if ! $print_task; then
-    state=$1 repo=$2 issue=$3 key_file=$4
+    state=$1 key_file=$2
     [ -n "${XDG_STATE_HOME:-}" ] || refuse "refused: XDG_STATE_HOME is not set"
     [ -f "$key_file" ] && [ -r "$key_file" ] || refuse "refused: cannot read the notary key file"
     mapfile -t key_lines < "$key_file"
@@ -71,7 +72,8 @@ if ! $print_task; then
     signer=${key_lines[0]}
     [ -s "$config/anthropic.key" ] || refuse "refused: no provider credential"
     [ -s "$state/authorisation" ] || refuse "refused: no authorisation file"
-    gh auth status > /dev/null 2>&1 || refuse "refused: gh is not signed in"
+    # The operator's binding of kind 0, the issue comment, to its issue and its token's file.
+    [ -f "$config/bindings" ] || refuse "refused: no bindings file"
     [ -r /dev/kvm ] && [ -w /dev/kvm ] || refuse "refused: /dev/kvm is not usable"
     [ -f "$kernel" ] && [ -s "$kernel" ] || refuse "refused: no kernel image"
     [ -s "$operator_key" ] || refuse "refused: no operator transport key"
@@ -95,11 +97,15 @@ mkdir -p "${out%/*}"
 mkdir -m 700 "$out"
 build_monitor="cargo build --release --locked -p task-kernel --features test-trust --target-dir $out/target"
 build_attest="cargo build --release --locked -p attest --bin attest --target-dir $out/target"
+build_connect="cargo build --release --locked -p hyalos-connect --bins --target-dir $out/target"
 say "output: $out"
 say "build: $build_monitor"
 (cd "$os" && cargo build --release --locked -p task-kernel --features test-trust --target-dir "$out/target") >&2
 say "build: $build_attest"
 (cd "$os" && cargo build --release --locked -p attest --bin attest --target-dir "$out/target") >&2
+# The effect tools, beside the monitor, the only place it takes them from.
+say "build: $build_connect"
+(cd "$os" && cargo build --release --locked -p hyalos-connect --bins --target-dir "$out/target") >&2
 monitor=$out/target/release/task-kernel
 attest=$out/target/release/attest
 (cd "$root" && bash hyalos-os/tasks/triage/measure-accepts.sh input 200 "$record_bytes" "$out/input") >&2
@@ -244,7 +250,7 @@ EOF
 chmod 700 "$out/attest-timed"
 live_started=true
 (cd "$out" && HYALOS_ATTEST=$out/attest-timed /usr/bin/time -o "$out/timing-wall" -f '%e' \
-    "$monitor" live "$guest" "$out/input" "$out/live.record" "$repo" "$issue") \
+    "$monitor" live "$guest" "$out/input" "$out/live.record" 0) \
     > "$out/live.out"
 while IFS= read -r line; do
     say "live: $line"
