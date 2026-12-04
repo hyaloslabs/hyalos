@@ -1,11 +1,8 @@
 //! The library's units against a `127.0.0.1` responder (design.md §6 of
 //! `docs/plans/hyalos-kernel-connectors`, unit level for `connect`). No test reaches a real host.
 
-#[path = "../tests/responder/mod.rs"]
-mod responder;
-
 use super::*;
-use responder::{Answer, Responder};
+use crate::responder::{Answer, Responder};
 use std::{env, os::unix::net::UnixListener, path::PathBuf, time::Instant};
 
 const URL: &str = "https://discord.com/api/webhooks/123456789012345678/aB_c-D9";
