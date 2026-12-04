@@ -10,12 +10,13 @@
 
 pub mod discord;
 pub mod github;
+pub mod osv;
 
 use std::{
     env::VarError,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -27,6 +28,10 @@ pub const MAX_CREDENTIAL: usize = 4_096;
 pub const MAX_REPLY: usize = 1 << 20;
 /// The one request's limit, under the monitor's 35-second `TOOL_LIMIT` (design §2.6).
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// The most records a framed inputs file holds (`MAX_RECORDS` in `monitor/src/inputs.rs`).
+pub const MAX_RECORDS: usize = 4096;
+/// The longest record (`RECORD_MAX` in `monitor/src/kvm.rs`, the guest heap's size).
+pub const RECORD_MAX: usize = 0x100_0000;
 
 /// A failure. It holds nothing, so nothing can be echoed from it.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,17 +123,44 @@ pub fn post(
     status: u16,
     timeout: Duration,
 ) -> Result<Vec<u8>, Failed> {
+    exchange(origin, path, headers, Some(json), status, timeout)
+}
+
+/// Makes one `GET` of `origin` and `path`, as [`post`] makes its `POST`.
+pub fn get(
+    origin: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    status: u16,
+    timeout: Duration,
+) -> Result<Vec<u8>, Failed> {
+    exchange(origin, path, headers, None, status, timeout)
+}
+
+fn exchange(
+    origin: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    json: Option<&str>,
+    status: u16,
+    timeout: Duration,
+) -> Result<Vec<u8>, Failed> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(timeout)
         .build();
-    let mut request = agent
-        .post(&format!("{origin}{path}"))
-        .set("Content-Type", "application/json");
+    let method = if json.is_some() { "POST" } else { "GET" };
+    let mut request = agent.request(method, &format!("{origin}{path}"));
     for (name, value) in headers {
         request = request.set(name, value);
     }
-    let reply = request.send_string(json).map_err(|_| Failed)?;
+    let reply = match json {
+        Some(json) => request
+            .set("Content-Type", "application/json")
+            .send_string(json),
+        None => request.call(),
+    };
+    let reply = reply.map_err(|_| Failed)?;
     if reply.status() != status {
         return Err(Failed);
     }
@@ -141,6 +173,51 @@ pub fn post(
     match raw.len() > MAX_REPLY {
         true => Err(Failed),
         false => Ok(raw),
+    }
+}
+
+/// The `hyalos.inputs/2` bytes of `records`, as the monitor's `frame` writes them (`frame` in
+/// `monitor/src/inputs.rs`), or a failure past [`MAX_RECORDS`] or [`RECORD_MAX`].
+pub fn frame(records: &[Vec<u8>]) -> Result<Vec<u8>, Failed> {
+    if records.len() > MAX_RECORDS || records.iter().any(|r| r.len() > RECORD_MAX) {
+        return Err(Failed);
+    }
+    let mut out = b"hyalos.inputs/2\n".to_vec();
+    out.extend_from_slice(&(records.len() as u32).to_be_bytes());
+    for record in records {
+        out.extend_from_slice(&(record.len() as u32).to_be_bytes());
+        out.extend_from_slice(record);
+    }
+    Ok(out)
+}
+
+/// `<out>.pending`, where [`publish`] writes before it publishes.
+pub fn pending(out: &Path) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(".pending");
+    PathBuf::from(name)
+}
+
+/// Publishes `bytes` at `out` without replacing anything (design §2.16 A14): `<out>.pending` is
+/// created new, written and synced, hard-linked to `out`, which fails if `out` exists, and removed.
+/// A pending file this call did not create is left alone; one it created never survives it.
+pub fn publish(out: &Path, bytes: &[u8]) -> Result<(), Failed> {
+    let pending = pending(out);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&pending)
+        .map_err(|_| Failed)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let linked = written.and_then(|()| fs::hard_link(&pending, out));
+    let removed = fs::remove_file(&pending);
+    match (linked, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(_)) => {
+            let _ = fs::remove_file(out);
+            Err(Failed)
+        }
+        _ => Err(Failed),
     }
 }
 

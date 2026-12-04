@@ -17,6 +17,13 @@ name = "hyalos-effect-github"
 path = "src/bin/hyalos-effect-github.rs"
 doctest = false
 
+# The OSV source connector (design §2.9): no credential, run before the run; it writes the framed
+# inputs or nothing.
+[[bin]]
+name = "hyalos-source-osv"
+path = "src/bin/hyalos-source-osv.rs"
+doctest = false
+
 [dependencies]
 # The monitor's and the audit's HTTPS client and JSON parser, with their review-scope rows.
 ureq = "2"
