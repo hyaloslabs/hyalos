@@ -266,7 +266,7 @@ version = "1.0.12"
 part = "use"
 position = "covered"
 upstream_audit = "none found (searched 2026-11-24)"
-reason = "The Mozilla trust anchors RootCertStore::mozilla gives tlsn-core and tlsn (the mozilla-certs feature), so the set of roots a presentation's server certificate may chain to: what we accept. A new version changes that set, so it is read again"
+reason = "The Mozilla trust anchors RootCertStore::mozilla gives tlsn-core and tlsn (the mozilla-certs feature), so the set of roots a presentation's server certificate may chain to: what we accept. A new version changes that set, so it is read again. Through ureq (the 0.26.11 row) these roots also decide where the connector tools in connect/ send their credentials and whether the OSV inputs they fetch come from OSV (ADR-010 of docs/plans/hyalos-kernel-connectors)"
 
 [[component]]
 name = "webpki-roots"
@@ -274,7 +274,7 @@ version = "0.26.11"
 part = "use"
 position = "covered"
 upstream_audit = "none found (searched 2026-11-24)"
-reason = "The trust anchors ureq's default TLS config uses to reach the public log; 0.26.11 re-exports webpki-roots 1.x's roots. The log's answers are checked by signature, so these roots decide only which server is reached"
+reason = "The trust anchors ureq's default TLS config uses to reach the public log; 0.26.11 re-exports webpki-roots 1.x's roots. The log's answers are checked by signature, so for the log these roots decide only which server is reached. The connector tools in connect/ reach Discord, GitHub and OSV through the same config, so for them these roots decide where a credential is sent and whether the OSV inputs are authentic (ADR-010 of docs/plans/hyalos-kernel-connectors)"
 
 [[component]]
 name = "tokio-rustls"
@@ -407,6 +407,14 @@ part = "internals"
 position = "excluded"
 upstream_audit = "not searched (utility, 2026-11-24)"
 reason = "Derive and data model; the records' shapes are our code and reviewed there"
+
+[[component]]
+name = "serde_json"
+version = "1.0.149"
+part = "use"
+position = "covered"
+upstream_audit = "none found (searched 2026-12-03)"
+reason = "The connector tools (connect/src/discord.rs) build each request body with serde_json::json! and read a reply's id from a parsed Value: which bytes reach the channel and which receipt is printed rest on it. ureq 2.12.1's default features (tls, gzip) leave out its json feature, so this is our use, not ureq's (5.1 of docs/plans/hyalos-kernel-connectors)"
 
 [[component]]
 name = "serde_json"

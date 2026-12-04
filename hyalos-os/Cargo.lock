@@ -1099,6 +1099,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyalos-connect"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "hyalos-profile"
 version = "0.1.0"
 

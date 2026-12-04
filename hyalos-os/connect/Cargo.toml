@@ -1,0 +1,27 @@
+[package]
+name = "hyalos-connect"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The connector tools (docs/plans/hyalos-kernel-connectors, design.md §1): each reads its one
+# credential from descriptor 3, makes one fixed-shape request and prints one receipt line, or exits 1
+# with nothing printed.
+[[bin]]
+name = "hyalos-effect-discord"
+path = "src/bin/hyalos-effect-discord.rs"
+doctest = false
+
+[dependencies]
+# The monitor's and the audit's HTTPS client and JSON parser, with their review-scope rows.
+ureq = "2"
+serde_json = "1"
+
+[features]
+# Test-only behaviour, off by default (design §2.16 B2): the base-URL override that sends a tool's
+# one request to a 127.0.0.1 responder, and a panic trigger. A build without it holds neither
+# variable's name, and `tests/release.rs` checks that the override is ignored.
+test-switches = []
+
+[lints]
+workspace = true
