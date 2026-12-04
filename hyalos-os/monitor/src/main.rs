@@ -842,9 +842,6 @@ fn main_inner() -> Result<bool, String> {
                         })?;
                     live::not_dumpable()?;
                     tool = bindings::prepare(&contract, &home, &exe_dir)?;
-                    if kind == hyalos_audit::CHAT {
-                        return Err("effect kind 1 is not yet wired to its tool".into());
-                    }
                 }
             }
             // A host that cannot start the machine runner refuses here, before any chain link.

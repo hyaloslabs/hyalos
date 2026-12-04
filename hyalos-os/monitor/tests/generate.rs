@@ -675,3 +675,51 @@ fn connectors_1_3_chat_is_a_public_member_beside_ask_and_notify() {
         ]
     );
 }
+
+// Slice 8 of `docs/plans/hyalos-kernel-connectors`: the test-only chat task, which the stand-in chat
+// runs and the chat golden record use.
+
+/// 8.3: the chat task has exactly its three files. Its contract is canonical, with no trailing
+/// newline, asks one `bool` named `ready` and grants `[1]`; `--check` passes its SDK; its script
+/// asks `ready` once, then posts once, then finishes; and its guest is the MicroPython guest.
+#[test]
+fn connectors_8_3_monitor_the_chat_task_is_its_contract_generated_sdk_and_script() {
+    let task = root().join("monitor/tests/fixtures/chat");
+    let mut names: Vec<String> = fs::read_dir(&task)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["contract", "script.py", "sdk.py"]);
+    let contract = fs::read(task.join("contract")).unwrap();
+    assert_eq!(
+        contract,
+        br#"{"asks":[{"id":0,"name":"ready","type":"bool"}],"may_touch":[1],"questions":1,"code":2,"accepts":{"records":0,"record_bytes":0,"bytes":0},"returns":{"bytes":4096}}"#
+    );
+    let parsed = Contract::parse(&contract).unwrap();
+    assert_eq!(parsed.may_touch, [hyalos_audit::CHAT]);
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        "--check",
+        task.join("contract").to_str().unwrap(),
+        task.join("sdk.py").to_str().unwrap(),
+    ]);
+    assert_eq!(ran.status.code(), Some(0));
+    let dir = scratch("8-3");
+    assert_eq!(
+        sdk_of(&dir, &contract),
+        fs::read(task.join("sdk.py")).unwrap()
+    );
+    let script = fs::read_to_string(task.join("script.py")).unwrap();
+    let at = |call: &str| {
+        assert_eq!(script.matches(call).count(), 1, "{call}");
+        script.find(call).unwrap()
+    };
+    assert!(at("task.ask.ready(") < at("task.chat.post("));
+    assert!(at("task.chat.post(") < at("task.finish("));
+    assert!(
+        root()
+            .join("../spikes/438/guests/micropython.wasm")
+            .is_file()
+    );
+}

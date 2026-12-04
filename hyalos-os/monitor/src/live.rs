@@ -418,6 +418,10 @@ impl Live {
         let receipt = said.strip_suffix('\n').unwrap_or(&said);
         let holds = match (kind, &tool.args[..]) {
             (hyalos_audit::NOTIFY, [repo, issue]) => github_receipt(receipt, repo, issue),
+            // Kind `1`: `discord:` then the message's id, 1 to 20 ASCII digits (design §2.4).
+            (hyalos_audit::CHAT, []) => receipt.strip_prefix("discord:").is_some_and(|id| {
+                (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+            }),
             _ => false,
         };
         (succeeded && holds)
