@@ -1238,7 +1238,22 @@ fn bound_live(
             command.env(name, value);
         }
     }
-    command.output().unwrap()
+    output_retrying(&mut command)
+}
+
+/// Runs `command` to its end. A program the test has just copied or written can be busy for a
+/// moment (`ETXTBSY`): another test's child, forked but not yet past `exec`, still holds the
+/// descriptor that wrote it. So a start refused as busy is tried again, briefly.
+pub(crate) fn output_retrying(command: &mut Command) -> std::process::Output {
+    for _ in 0..100 {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the copied program stayed busy");
 }
 
 /// The run directory is empty: no chain link, record, salt or pending file was written.
