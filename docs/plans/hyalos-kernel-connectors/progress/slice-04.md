@@ -98,7 +98,7 @@ The Verify's OSV commands were run as given: `list`, the request-count check, th
 
 Before the commit, run by the developer on 2026-12-03 over this file and `hyalos-os/connect/tests/fixtures/osv/`: no match (`clean`).
 
-After the merge, run by the developer over the committed tree: recorded by a follow-up commit.
+After the merge, run by the developer on 2026-12-03 over every tracked file of `main` at `339dc67`, the merge of #576: no match (`clean`).
 
 ## Deviations
 
