@@ -559,10 +559,34 @@ mod hostile {
     }
 
     /// The `live` and `run` commands on a host whose runner fails `confinement`, injected through
-    /// the holder: what each printed, and whether the chain or the transcript appeared.
+    /// the holder: what each printed, and whether the chain or the transcript appeared. `live`
+    /// expects kind `0`, so it runs a copy of the monitor with a stand-in tool beside it and a home
+    /// holding a bindings file and a mode-`0600` credential, and passes the effect's preflight
+    /// (7.9 of docs/plans/hyalos-kernel-connectors).
     fn refused_commands(confinement: &str, kernel: &[u8]) -> (String, bool, String, bool) {
+        use std::os::unix::fs::PermissionsExt;
         let dir = scratch(&format!("refused-{confinement}"));
         fs::write(dir.join("kernel"), kernel).unwrap();
+        let (bin, config) = (dir.join("bin"), dir.join("home/.config/hyalos-spike"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let mode = |path: &std::path::Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(&bin, 0o755);
+        mode(&config, 0o700);
+        let monitor = bin.join("task-kernel");
+        fs::copy(program(), &monitor).unwrap();
+        mode(&monitor, 0o755);
+        let tool = bin.join("hyalos-effect-github");
+        fs::write(&tool, "#!/bin/sh\nexit 1\n").unwrap();
+        mode(&tool, 0o755);
+        let token = config.join("github.token");
+        fs::write(&token, "made-up\n").unwrap();
+        mode(&token, 0o600);
+        let bindings = config.join("bindings");
+        fs::write(&bindings, format!("0 owner/repo#1 {}\n", token.display())).unwrap();
+        mode(&bindings, 0o600);
         // `live` and `run` write version 5: the version 5 digest guest under its contract.
         let inputs = dir.join("digest.inputs");
         fs::write(
@@ -570,15 +594,15 @@ mod hostile {
             crate::inputs::frame(&crate::contract_tests::digest_inputs()),
         )
         .unwrap();
-        let live = Command::new(program())
+        let live = Command::new(&monitor)
             .arg("live")
             .arg(root().join("guest/digest-v5.wasm"))
             .arg(&inputs)
             .arg(dir.join("record.json"))
-            .arg("octo/real")
-            .arg("1")
+            .arg("0")
             .current_dir(&dir)
             .env_clear()
+            .env("HOME", dir.join("home"))
             .env("HYALOS_KERNEL", dir.join("kernel"))
             .env("HYALOS_TEST_NO_CONFINEMENT", confinement)
             .stdin(Stdio::null())

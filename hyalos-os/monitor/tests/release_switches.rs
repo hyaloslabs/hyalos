@@ -452,3 +452,89 @@ fn capsules_s_02_7_e2_a_default_build_reads_a_version_5_record() {
     assert_eq!(t.version, 5);
     assert_eq!(t.abi.as_deref(), Some(hyalos_audit::ABI_2));
 }
+
+/// 7.6 of `docs/plans/hyalos-kernel-connectors` (design §2.16 A4, A19): the monitor copied alone
+/// into a directory of its own refuses a run granting kind `0`, whatever the environment names, as
+/// a tool that fails the mode rule beside it is refused: no variable, setting or `PATH` chooses
+/// the program that receives a credential, in this build or any other. The bindings, the token's
+/// file and every stand-in tool are made up here, and the stand-ins note any start. The run's
+/// `ledger` is taken by a file, so a run that got past the refusal could open no chain.
+#[test]
+fn connectors_7_6_monitor_a_monitor_alone_refuses_a_run_granting_kind_0() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("connectors-7-6");
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let (alone, config, elsewhere, run) = (
+        scratch.0.join("alone"),
+        scratch.0.join("home/.config/hyalos-spike"),
+        scratch.0.join("elsewhere"),
+        scratch.0.join("run"),
+    );
+    for dir in [&alone, &config, &elsewhere, &run] {
+        fs::create_dir_all(dir).unwrap();
+        mode(dir, 0o755);
+    }
+    mode(&config, 0o700);
+    let monitor = alone.join("task-kernel");
+    fs::copy(env!("CARGO_BIN_EXE_task-kernel"), &monitor).unwrap();
+    mode(&monitor, 0o755);
+    let token = config.join("github.token");
+    fs::write(&token, "made-up\n").unwrap();
+    mode(&token, 0o600);
+    let bindings = config.join("bindings");
+    fs::write(&bindings, format!("0 owner/repo#7 {}\n", token.display())).unwrap();
+    mode(&bindings, 0o600);
+    let started = scratch.0.join("started");
+    for name in ["hyalos-effect-github", "gh", "tool"] {
+        let tool = elsewhere.join(name);
+        fs::write(
+            &tool,
+            format!("#!/bin/sh\necho started >> '{}'\n", started.display()),
+        )
+        .unwrap();
+        mode(&tool, 0o755);
+    }
+    let named = elsewhere.join("hyalos-effect-github");
+    fs::write(run.join("ledger"), b"").unwrap();
+    let live = || {
+        let mut command = Command::new(&monitor);
+        command
+            .env_clear()
+            .stdin(Stdio::null())
+            .arg("live")
+            .arg(root().join("guest/digest-v5.wasm"))
+            .arg(issues())
+            .arg(run.join("record.json"))
+            .arg("0")
+            .current_dir(&run)
+            .env("HOME", scratch.0.join("home"))
+            .env("HYALOS_KERNEL", root().join("guest/digest.wasm"))
+            .env("PATH", &elsewhere)
+            .env("HYALOS_EFFECT_TOOL", &named)
+            .env("HYALOS_EFFECT_GITHUB", &named)
+            .env("HYALOS_EFFECT_DIR", &elsewhere)
+            .env("HYALOS_TOOL_DIR", &elsewhere)
+            .env("HYALOS_TEST_EFFECT_DIR", &elsewhere)
+            .env("HYALOS_TEST_TOOLS", &elsewhere)
+            .env("HYALOS_CONNECT", &elsewhere);
+        command.output().unwrap()
+    };
+    let refused = "refused: effect kind 0's tool is not installed beside the monitor\n";
+    let output = live();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refused);
+    assert!(output.stdout.is_empty());
+    // A tool beside it that another user may write is refused with the same message.
+    let beside = alone.join("hyalos-effect-github");
+    fs::copy(&named, &beside).unwrap();
+    mode(&beside, 0o777);
+    let output = live();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refused);
+    assert!(!started.exists(), "a stand-in tool was started");
+    assert_eq!(
+        fs::read_dir(&run).unwrap().count(),
+        1,
+        "the run wrote a file beside its ledger's"
+    );
+}

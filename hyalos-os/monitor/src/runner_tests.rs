@@ -1202,20 +1202,20 @@ fn core_s_04_1_a_live_run_checks_the_runner_before_its_chain() {
         .parent()
         .unwrap()
         .join("task-kernel");
-    // `live` runs version 5: the version 5 digest guest under its contract.
+    // `live` runs version 5: the version 5 digest guest, under its contract granting no effect
+    // kind, so a run expecting `none` reads no bindings and no home before the runner check
+    // (7.9 of docs/plans/hyalos-kernel-connectors).
     let inputs = dir.join("digest.inputs");
-    fs::write(
-        &inputs,
-        crate::inputs::frame(&crate::contract_tests::digest_inputs()),
-    )
-    .unwrap();
+    let mut framed = crate::contract_tests::digest_inputs();
+    framed[0] =
+        crate::contract_tests::digest_contract_with(r#""may_touch":[0]"#, r#""may_touch":[]"#);
+    fs::write(&inputs, crate::inputs::frame(&framed)).unwrap();
     let output = Command::new(&program)
         .arg("live")
         .arg(root().join("guest/digest-v5.wasm"))
         .arg(&inputs)
         .arg(dir.join("record.json"))
-        .arg("octo/real")
-        .arg("1")
+        .arg("none")
         .current_dir(&dir)
         .env_clear()
         .env("HYALOS_KERNEL", root().join("guest/digest.wasm"))
