@@ -13,7 +13,7 @@ use super::*;
 use crate::generate_tests::{Fill, fill_from, filled};
 use crate::inputs_tests::fixture_lines;
 use crate::profile_tests::kvm_backend;
-use hyalos_audit::Contract;
+use hyalos_audit::{Contract, QUESTION_CEILING};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -733,4 +733,351 @@ fn capsules_12_5_a_micropython_guest_with_one_more_import_is_refused() {
         let ran = execute_as(5, backend, &guest, case_inputs(seed_0), mode(seed_0, 0));
         assert_eq!(ran.map(|_| ()), Err(Reason::BadImport));
     }
+}
+
+// Slice 10 of `docs/plans/hyalos-kernel-connectors`: the dependency-advisory triage task
+// (`hyalos-os/tasks/advisories/`). Every run here is on the process backend.
+
+const ADVISORIES: &str = "hyalos-os/tasks/advisories";
+/// `QUESTION_CEILING`'s 200 and `MAX_DATA_BYTES` (16,777,216, `hyalos-os/audit/src/contract.rs:29`),
+/// the measuring contract's `accepts`, as `Contract::accepts` allows them (`contract.rs:162-173`).
+const CEILING_BYTES: u32 = 16_777_216;
+
+fn advisories(file: &str) -> Vec<u8> {
+    committed(&format!("{ADVISORIES}/{file}"))
+}
+
+/// The committed `fetched.input`'s records: the contract, the SDK, the script, then the data.
+fn fetched() -> Vec<Vec<u8>> {
+    let path = repo().join(ADVISORIES).join("fetched.input");
+    inputs::read_inputs(path.to_str().unwrap())
+        .unwrap_or_else(|_| panic!("fetched.input is not framed inputs"))
+}
+
+/// The committed advisories contract with `questions` and `accepts` replaced: the rest, its prompt
+/// included, is the committed bytes.
+fn advisories_with(questions: u32, records: u32, record_bytes: u32, bytes: u32) -> Vec<u8> {
+    let text = String::from_utf8(advisories("contract")).unwrap();
+    let start = text.find(r#","questions":"#).unwrap();
+    let end = text.find(r#","returns":"#).unwrap();
+    let changed = format!(
+        r#"{},"questions":{questions},"code":2,"accepts":{{"records":{records},"record_bytes":{record_bytes},"bytes":{bytes}}}{}"#,
+        &text[..start],
+        &text[end..]
+    );
+    let parsed = Contract::parse(changed.as_bytes()).expect("the changed contract parses");
+    assert_eq!(
+        (parsed.records, parsed.record_bytes, parsed.bytes),
+        (records, record_bytes, bytes)
+    );
+    changed.into_bytes()
+}
+
+/// The measuring contract (design §2.16 B7): `accepts` at the ceiling and `questions` 200.
+fn measuring() -> Vec<u8> {
+    advisories_with(
+        QUESTION_CEILING,
+        QUESTION_CEILING,
+        CEILING_BYTES,
+        CEILING_BYTES,
+    )
+}
+
+/// One advisories run on the process backend: `contract`, `sdk`, the committed script, `data`.
+fn advisories_run(
+    contract: Vec<u8>,
+    sdk: Vec<u8>,
+    data: Vec<Vec<u8>>,
+    mode: Mode,
+) -> Result<Transcript, Reason> {
+    execute_as(
+        5,
+        &Backend::Process,
+        &committed(MICROPYTHON),
+        [vec![contract, sdk, advisories("script.py")], data].concat(),
+        mode,
+    )
+}
+
+/// The one effect's body, as text.
+fn body(t: &Transcript) -> String {
+    assert_eq!(t.effects.len(), 1, "not exactly one effect");
+    assert_eq!(t.effects[0].kind, hyalos_audit::CHAT);
+    String::from_utf8(unhex(&t.effects[0].body_hex).unwrap()).unwrap()
+}
+
+/// 10.4: one full run of the advisories guest on `CONNECTORS_MEASURE_INPUT`'s data records under
+/// the measuring contract, run by `hyalos-os/tasks/advisories/measure-accepts.sh`. It prints the
+/// outcome, then the three values `accepts` takes, measured as `Contract::accepts` measures them,
+/// and whether a run that ended was within `hyalos.profile/2`. It asserts nothing: the script is the
+/// oracle.
+#[test]
+#[ignore = "the run of measure-accepts.sh"]
+fn connectors_10_4_monitor_make_accepts_run() {
+    let input = env::var("CONNECTORS_MEASURE_INPUT").expect("CONNECTORS_MEASURE_INPUT");
+    let records = inputs::read_inputs(&input).unwrap_or_else(|_| panic!("cannot read the input"));
+    let data = records.get(3..).unwrap_or_default().to_vec();
+    let contract = measuring();
+    let sdk = generated(&contract);
+    let run = advisories_run(contract, sdk, data.clone(), Mode::Record { seed: 0 });
+    println!("outcome {}", outcome(&run));
+    println!("records {}", data.len());
+    println!(
+        "record_bytes {}",
+        data.iter().map(Vec::len).max().unwrap_or(0)
+    );
+    println!("bytes {}", data.iter().map(Vec::len).sum::<usize>());
+    let within = run.as_ref().is_ok_and(|t| {
+        t.profile.as_deref() == Some(hyalos_profile::PROFILE_2.name)
+            && hyalos_profile::CURRENT == &hyalos_profile::PROFILE_2
+            && t.fuel_used <= hyalos_profile::PROFILE_2.fuel
+            && hyalos_profile::PROFILE_2.fuel == 200_000_000
+            && hyalos_profile::PROFILE_2.max_memory == 4 * 1024 * 1024
+    });
+    println!(
+        "within hyalos.profile/2 {}",
+        if within { "yes" } else { "no" }
+    );
+}
+
+/// S-09.1.e1: the advisories contract grants the chat kind only, and asks each data record one
+/// `choice` question, `priority`: `patch-now`, `patch-this-week` or `track`.
+#[test]
+fn connectors_s_09_1_e1_monitor_the_advisories_contract_grants_the_chat_kind_only() {
+    let contract = advisories("contract");
+    assert_ne!(contract.last(), Some(&b'\n'), "a trailing newline");
+    let parsed = Contract::parse(&contract).expect("the committed contract parses");
+    assert_eq!(parsed.may_touch, [hyalos_audit::CHAT]);
+    assert_eq!(parsed.asks.len(), 1);
+    let priority = &parsed.asks[0];
+    assert_eq!((priority.id, priority.name.as_str()), (0, "priority"));
+    assert_eq!(
+        priority.answer,
+        AnswerType::Choice(
+            ["patch-now", "patch-this-week", "track"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+    assert_eq!(parsed.code, 2);
+    assert_eq!(parsed.returns, 4096);
+    // One question per data record: the script asks each record once.
+    let script = String::from_utf8(advisories("script.py")).unwrap();
+    assert_eq!(script.matches("task.ask.priority(").count(), 1);
+    assert_eq!(script.matches("task.chat.post(").count(), 1);
+}
+
+/// 10.5, the independent oracle: `fetched.input` is accepted under the committed contract and its
+/// run ends with a result and one chat effect; the same input with one data record more than
+/// `accepts.records` is refused `InputLimit` before the guest loads; `questions` equals
+/// `accepts.records`; and `accepts.records` is at most `QUESTION_CEILING`.
+#[test]
+fn connectors_s_09_1_monitor_oracle_fetched_input_is_inside_accepts_and_one_more_is_not() {
+    let records = fetched();
+    let contract = Contract::parse(&records[0]).unwrap();
+    assert_eq!(
+        records[0],
+        advisories("contract"),
+        "not the committed contract"
+    );
+    assert_eq!(records[1], advisories("sdk.py"), "not the committed SDK");
+    assert_eq!(
+        records[2],
+        advisories("script.py"),
+        "not the committed script"
+    );
+    assert!(
+        contract.accepts(&records[1..]),
+        "fetched.input is outside accepts"
+    );
+    let data = records[3..].to_vec();
+    assert_eq!(
+        data.len() as u32,
+        contract.records,
+        "accepts.records is not the measured count"
+    );
+    let ran = advisories_run(
+        records[0].clone(),
+        records[1].clone(),
+        data.clone(),
+        Mode::Record { seed: 0 },
+    );
+    assert_eq!(outcome(&ran), format!("result ok {} effects 1", data.len()));
+    let mut more = records.clone();
+    more.push(data[0].clone());
+    assert_eq!(more.len() - 3, contract.records as usize + 1);
+    assert!(!contract.accepts(&more[1..]));
+    // Refused before the guest loads: a guest that is not a module is never read.
+    for guest in [committed(MICROPYTHON), b"not a guest".to_vec()] {
+        let refused = execute_as(
+            5,
+            &Backend::Process,
+            &guest,
+            more.clone(),
+            Mode::Record { seed: 0 },
+        );
+        assert_eq!(refused.map(|_| ()), Err(Reason::InputLimit));
+    }
+    assert_eq!(contract.questions, contract.records);
+    assert!(contract.records <= QUESTION_CEILING);
+    assert!(contract.records >= 1);
+}
+
+/// S-09.4.e1: inputs with one data record more than `accepts.records` allows, each record and the
+/// total within their own limits, are refused `InputLimit` before the guest loads.
+#[test]
+fn connectors_s_09_4_e1_monitor_one_record_past_accepts_is_input_limit() {
+    let records = fetched();
+    let contract = Contract::parse(&records[0]).unwrap();
+    let data = &records[3..];
+    // The smallest record, again, keeps the record and byte limits if any record can.
+    let smallest = data.iter().min_by_key(|r| r.len()).unwrap().clone();
+    let mut more = records.clone();
+    more.push(smallest);
+    let total: usize = more[3..].iter().map(Vec::len).sum();
+    assert_eq!(more.len() - 3, contract.records as usize + 1);
+    if total <= contract.bytes as usize {
+        // Only the record count is past `accepts`.
+        assert!(
+            more[3..]
+                .iter()
+                .all(|r| r.len() <= contract.record_bytes as usize)
+        );
+    }
+    let refused = advisories_run(
+        more[0].clone(),
+        more[1].clone(),
+        more[3..].to_vec(),
+        Mode::Record { seed: 0 },
+    );
+    assert_eq!(refused.map(|_| ()), Err(Reason::InputLimit));
+    let at_the_limit = advisories_run(
+        records[0].clone(),
+        records[1].clone(),
+        data.to_vec(),
+        Mode::Record { seed: 0 },
+    );
+    assert!(at_the_limit.is_ok(), "the input at the limit was refused");
+}
+
+/// A data record as `hyalos-source-osv` writes it.
+fn advisory(id: &str, name: &str, severity: &str) -> Vec<u8> {
+    format!("{id}\tnpm\t{name}\t1.0.0\t{severity}\tA summary of {id}").into_bytes()
+}
+
+/// S-09.3.e1 (the summary's form, plan addition): the counts are of data records, that is of
+/// (entry, advisory) pairs, in the order `patch-now`, `patch-this-week`, `track`; then
+/// `patch-now ids:` and each `patch-now` id once, even when it matched two entries. Each record is
+/// asked one question whose text is its id and severity only.
+#[test]
+fn connectors_s_09_3_e1_monitor_the_summary_counts_pairs_and_lists_each_patch_now_id_once() {
+    let data = vec![
+        advisory("GHSA-aaaa-0001", "left", "HIGH"),
+        advisory("GHSA-aaaa-0001", "right", "HIGH"),
+        advisory("GHSA-bbbb-0002", "left", "MODERATE"),
+        advisory("GHSA-cccc-0003", "left", "-"),
+        advisory("GHSA-dddd-0004", "right", "CRITICAL"),
+    ];
+    let contract = advisories("contract");
+    let parsed = Contract::parse(&contract).unwrap();
+    assert!(
+        parsed.records >= 5,
+        "the committed accepts takes fewer than five records"
+    );
+    let run = advisories_run(
+        contract,
+        advisories("sdk.py"),
+        data.clone(),
+        Mode::Forced(vec![0, 0, 1, 2, 0]),
+    )
+    .unwrap();
+    assert_eq!(run.answers.len(), 5, "each record was asked once");
+    for (answer, record) in run.answers.iter().zip(&data) {
+        let text = String::from_utf8(record.clone()).unwrap();
+        let fields: Vec<&str> = text.split('\t').collect();
+        let question = format!("{} {}", fields[0], fields[4]);
+        assert_eq!(answer.question_sha256, sha(question.as_bytes()), "{text}");
+    }
+    assert_eq!(
+        body(&run),
+        "patch-now: 3\npatch-this-week: 1\ntrack: 1\npatch-now ids:\nGHSA-aaaa-0001\nGHSA-dddd-0004\n"
+    );
+    assert_eq!(unhex(&run.result_hex).unwrap(), b"ok 5");
+}
+
+/// 10.2: a summary that would pass 1,800 characters is cut at a line boundary and ends with the
+/// fixed `...truncated` line; one that fits is whole. Run under the measuring contract, since the
+/// committed `accepts` takes too few records to pass the limit.
+#[test]
+fn connectors_10_2_monitor_a_long_summary_is_cut_at_a_line_and_ends_truncated() {
+    let contract = measuring();
+    let sdk = generated(&contract);
+    let ids: Vec<String> = (0..200).map(|n| format!("GHSA-long-{n:04}-xxxx")).collect();
+    let data: Vec<Vec<u8>> = ids.iter().map(|id| advisory(id, "many", "HIGH")).collect();
+    let run = advisories_run(
+        contract.clone(),
+        sdk.clone(),
+        data,
+        Mode::Forced(vec![0; 200]),
+    )
+    .unwrap();
+    let summary = body(&run);
+    let head = "patch-now: 200\npatch-this-week: 0\ntrack: 0\npatch-now ids:\n";
+    let full: String =
+        head.to_string() + &ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    assert!(full.chars().count() > 1800);
+    assert!(summary.chars().count() <= 1800, "{}", summary.len());
+    let kept = summary
+        .strip_suffix("...truncated\n")
+        .expect("no truncation line");
+    assert!(kept.ends_with('\n'), "not cut at a line boundary");
+    assert!(
+        full.starts_with(kept),
+        "the kept lines are not the summary's first lines"
+    );
+    // Cut as late as the truncation line allows: one more id would not have fit.
+    let next = &full[kept.len()..full[kept.len()..].find('\n').unwrap() + kept.len() + 1];
+    assert!(kept.len() + next.len() + "...truncated\n".len() > 1800);
+    // A summary that fits is sent whole, with no truncation line.
+    let few: Vec<Vec<u8>> = ids[..3]
+        .iter()
+        .map(|id| advisory(id, "few", "HIGH"))
+        .collect();
+    let run = advisories_run(contract, sdk, few, Mode::Forced(vec![0; 3])).unwrap();
+    let whole = body(&run);
+    assert!(!whole.contains("...truncated"));
+    assert!(whole.ends_with(&format!("{}\n", ids[2])));
+}
+
+/// 10.6: the `priority` schema's prompt fits `MAX_PROMPT`, says what each choice means from the
+/// severity alone, holds no `:` or `;`, and is not the default instruction.
+#[test]
+fn connectors_10_6_monitor_the_priority_prompt_fits_and_names_each_choice() {
+    // `MAX_PROMPT` is 512 bytes (`hyalos-os/audit/src/contract.rs:28-30`, private to the audit).
+    const MAX_PROMPT: usize = 512;
+    let parsed = Contract::parse(&advisories("contract")).unwrap();
+    let prompt = parsed.asks[0].prompt.clone().expect("no prompt");
+    assert!(prompt.len() <= MAX_PROMPT, "{}", prompt.len());
+    assert_ne!(prompt, hyalos_audit::contract::DEFAULT_INSTRUCTION);
+    assert!(!prompt.contains(':') && !prompt.contains(';'));
+    for meaning in [
+        "patch-now means the severity is high or critical",
+        "patch-this-week means the severity is moderate",
+        "track means any other severity",
+    ] {
+        assert_eq!(prompt.matches(meaning).count(), 1, "{meaning}");
+    }
+    assert!(
+        !prompt.contains("summary"),
+        "a meaning reads more than the severity"
+    );
+}
+
+/// The advisories `packages` is Slice 4's declared list, byte for byte (10.7).
+#[test]
+fn connectors_10_7_monitor_the_packages_are_slice_4s_list() {
+    assert_eq!(
+        advisories("packages"),
+        committed("hyalos-os/connect/tests/fixtures/osv/packages")
+    );
 }
