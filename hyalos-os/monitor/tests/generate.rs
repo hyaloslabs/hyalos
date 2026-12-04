@@ -723,3 +723,65 @@ fn connectors_8_3_monitor_the_chat_task_is_its_contract_generated_sdk_and_script
             .is_file()
     );
 }
+
+// Slice 10 of `docs/plans/hyalos-kernel-connectors`: the advisories task's contract and SDK.
+
+fn advisories(file: &str) -> Vec<u8> {
+    fs::read(root().join("tasks/advisories").join(file)).unwrap()
+}
+
+/// `--check` of the advisories contract against the committed advisories SDK.
+fn check_advisories() -> Option<i32> {
+    let ran = python(&[
+        generator().to_str().unwrap(),
+        "--check",
+        root().join("tasks/advisories/contract").to_str().unwrap(),
+        root().join("tasks/advisories/sdk.py").to_str().unwrap(),
+    ]);
+    ran.status.code()
+}
+
+/// S-09.2: the committed advisories SDK is the generator's output for its contract, and `--check`
+/// passes against it.
+#[test]
+fn connectors_s_09_2_monitor_check_passes_the_committed_advisories_sdk() {
+    assert_eq!(check_advisories(), Some(0));
+    let dir = scratch("s-09-2");
+    assert_eq!(sdk_of(&dir, &advisories("contract")), advisories("sdk.py"));
+}
+
+/// S-05.2.e1 (the second job's side): the advisories contract gives an SDK whose
+/// `task.chat.post` calls `effect(1, …)`, and `--check` passes against it.
+#[test]
+fn connectors_s_05_2_e1_monitor_the_advisories_sdk_posts_kind_1_and_checks() {
+    let dir = scratch("s-05-2-e1-advisories");
+    let sdk = advisories("sdk.py");
+    let report = run_sdk(&dir, &sdk, &[], &[], "task.chat.post(b'summary')");
+    assert_eq!(report["calls"], json!([["effect", 1, "73756d6d617279"]]));
+    assert_eq!(check_advisories(), Some(0));
+}
+
+/// 10.1: the advisories SDK's public members are `task.ask.priority` and `task.chat.post` only,
+/// beside the SDK's own `finish` and `read_inputs`, and `priority` gives each choice by its index.
+#[test]
+fn connectors_10_1_monitor_the_advisories_sdk_holds_priority_and_post_only() {
+    let dir = scratch("10-1");
+    let sdk = advisories("sdk.py");
+    let report = run_sdk(
+        &dir,
+        &sdk,
+        &[0, 1, 2],
+        &[],
+        "out['a'] = [task.ask.priority('x'), task.ask.priority('y'), task.ask.priority('z')]",
+    );
+    assert_eq!(
+        report["public"],
+        json!(["ask.priority", "chat.post", "finish", "read_inputs", "task"])
+    );
+    assert_eq!(
+        report["out"]["a"],
+        json!(["patch-now", "patch-this-week", "track"])
+    );
+    let text = String::from_utf8(sdk).unwrap();
+    assert!(!text.contains("_Notify"), "the SDK has a notify group");
+}

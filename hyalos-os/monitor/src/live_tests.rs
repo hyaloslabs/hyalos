@@ -3114,4 +3114,102 @@ pub(crate) mod golden_v5 {
             }
         }
     }
+
+    // Slice 10: the advisories task on the stand-in model and the stand-in Discord tool.
+
+    /// The committed `fetched.input`'s whole files, then its first `n` data records.
+    fn advisories_inputs(n: usize) -> Vec<Vec<u8>> {
+        let path = hyalos_os("tasks/advisories/fetched.input");
+        let records = crate::inputs::read_inputs(path.to_str().unwrap())
+            .unwrap_or_else(|_| panic!("fetched.input is not framed inputs"));
+        records[..3 + n].to_vec()
+    }
+
+    /// A world for the advisories task, whose stand-in provider answers every question `patch-now`.
+    fn advisories_world(label: &str) -> GoldenWorld {
+        let discarded = env::temp_dir().join(format!(
+            "hyalos-golden-root-{label}-{}.der",
+            std::process::id()
+        ));
+        let world = GoldenWorld::with_controls(label, &discarded, &["--answer", r#""patch-now""#]);
+        let _ = fs::remove_file(&discarded);
+        world
+    }
+
+    /// S-09.3.e1: the connector's inputs with three data records, the stand-in model and the
+    /// stand-in Discord tool. Each record's question is asked, the tool is started once with the
+    /// summary, the record holds exactly one chat effect, and the run finishes.
+    #[test]
+    fn connectors_s_09_3_e1_monitor_three_records_three_questions_one_summary_posted() {
+        let _one = locked();
+        let mut world = advisories_world("s-09-3-e1");
+        let bound = Bound::new("s-09-3-e1-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let inputs = advisories_inputs(3);
+        let ids: Vec<String> = inputs[3..]
+            .iter()
+            .map(|r| String::from_utf8(r.clone()).unwrap())
+            .map(|r| r.split('\t').next().unwrap().to_string())
+            .collect();
+        let mut distinct: Vec<String> = Vec::new();
+        for id in ids {
+            if !distinct.contains(&id) {
+                distinct.push(id);
+            }
+        }
+        let tool = bound.prepare("[1]").unwrap();
+        assert!(tool.is_some(), "kind 1 was not prepared");
+        let record = world.chain.path("record");
+        let guest = fs::read(micropython()).unwrap();
+        let t = world
+            .run_live_with(&guest, inputs.clone(), &record, tool)
+            .unwrap();
+        assert_eq!(t.answers.len(), 3, "each record was asked once");
+        assert!(t.answers.iter().all(|a| a.label == 0), "not patch-now");
+        for (answer, data) in t.answers.iter().zip(&inputs[3..]) {
+            let text = String::from_utf8(data.clone()).unwrap();
+            let fields: Vec<&str> = text.split('\t').collect();
+            let question = format!("{} {}", fields[0], fields[4]);
+            assert_eq!(answer.question_sha256, sha(question.as_bytes()));
+        }
+        let summary = format!(
+            "patch-now: 3\npatch-this-week: 0\ntrack: 0\npatch-now ids:\n{}",
+            distinct
+                .iter()
+                .map(|id| format!("{id}\n"))
+                .collect::<String>()
+        );
+        assert_eq!(t.effects.len(), 1);
+        assert_eq!(t.effects[0].kind, hyalos_audit::CHAT);
+        assert_eq!(t.effects[0].body_hex, hex(summary.as_bytes()));
+        assert_eq!(t.effects[0].receipt, "discord:1234");
+        assert_eq!(bound.read_seen("started"), "started\n");
+        assert_eq!(bound.read_seen("stdin"), summary);
+        assert_eq!(unhex(&t.result_hex).unwrap(), b"ok 3");
+        assert_eq!(read_transcript(&fs::read(&record).unwrap()).unwrap(), t);
+    }
+
+    /// S-09.4.e1 (a live run): the committed `fetched.input` with one data record more than
+    /// `accepts.records` is refused `InputLimit` before the guest loads: no question, no tool
+    /// start, no record.
+    #[test]
+    fn connectors_s_09_4_e1_monitor_a_live_run_past_accepts_is_input_limit_and_posts_nothing() {
+        let _one = locked();
+        let mut world = advisories_world("s-09-4-e1");
+        let bound = Bound::new("s-09-4-e1-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let contract = hyalos_audit::Contract::parse(
+            &fs::read(hyalos_os("tasks/advisories/contract")).unwrap(),
+        )
+        .unwrap();
+        let mut inputs = advisories_inputs(contract.records as usize);
+        inputs.push(inputs[3].clone());
+        let tool = bound.prepare("[1]").unwrap();
+        let record = world.chain.path("record");
+        let guest = fs::read(micropython()).unwrap();
+        let outcome = world.run_live_with(&guest, inputs, &record, tool);
+        assert_eq!(outcome.err(), Some(Reason::InputLimit));
+        assert!(!Path::new(&record).exists(), "a record was written");
+        assert_eq!(bound.read_seen("started"), "", "the tool was started");
+    }
 }
