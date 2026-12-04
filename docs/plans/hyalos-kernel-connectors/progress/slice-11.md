@@ -126,6 +126,7 @@ That is 10.8's expected output: 20 inputs, 17 inferences, and `sent: ` with an e
 
 ## Decisions
 
+- `hyalos-verify`'s differential tests pin how many presentations and log replies are committed under `evidence/`. The new evidence adds 17 presentations and 2 log replies, so this PR moves those counts from 171 to 188 and from 400 to 402 (`verify/tests/differential.rs`). The first CI run failed on the old counts, and the whole `hyalos-verify` package passes locally with the new ones. The plan's Files list did not name this file.
 - **The tampered byte.** The first byte of the one effect's body, `p` (`0x70`) of `patch-now`, becomes `P` (`0x50`); every other field is as recorded. The tampered record is written to a scratch directory with copies of the salt and the presentations, so the audit fails on the change and not on a missing file.
 - **The untampered audit checks more than success.** It compares the offline report with the committed networked one, line for line, after the stand-in's two wording differences (`the public log's` becomes `the stand-in log's` on the two `proven:` lines that name the log; `test trust settings: the log here is a stand-in` is the second line). So the committed report is shown to be the record's, offline.
 - **The untampered test also replays** the record (`replay identical`), the control for the tampered replay.
