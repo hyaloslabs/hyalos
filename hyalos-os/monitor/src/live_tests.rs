@@ -1388,7 +1388,7 @@ fn connectors_s_01_5_e1_monitor_a_missing_credential_file_is_refused_before_any_
 }
 
 /// S-01.8.e1, through the `live` command: kind `1`'s credential file of mode `0644` is refused
-/// before the guest loads, before 7.8's refusal, naming kind `1` and none of the file's bytes.
+/// before the guest loads, naming kind `1` and none of the file's bytes.
 #[test]
 fn connectors_s_01_8_e1_monitor_kind_1s_credential_open_to_others_is_refused() {
     let bound = Bound::new("s-01-8-e1-live");
@@ -1819,30 +1819,6 @@ fn connectors_7_7_monitor_a_real_run_has_six_arguments_and_a_stub_run_seven() {
     nothing_written(&bound);
 }
 
-/// 7.8: until kind `1`'s tool is wired (Slice 8), a real run granting kind `1` is refused in
-/// preflight, after its binding, tool and credential pass, and before the runner check. No tool is
-/// started.
-#[test]
-fn connectors_7_8_monitor_a_run_granting_kind_1_is_refused_until_its_tool_is_wired() {
-    let bound = Bound::new("7-8");
-    let webhook = "https://discord.com/api/webhooks/123/madeUpWebhook";
-    let path = bound.credential("discord.webhook", format!("{webhook}\n").as_bytes(), 0o600);
-    bound.bind(&format!("1 discord {}\n", path.display()));
-    let started = bound.seen("started").display().to_string();
-    bound.tool(
-        "hyalos-effect-discord",
-        &format!("echo started >> '{started}'"),
-    );
-    let output = bound_live(&bound, "[1]", &["1"], &[]);
-    assert_eq!(
-        refusal_of(&output),
-        "refused: effect kind 1 is not yet wired to its tool"
-    );
-    silent_about(&output, &[webhook, "madeUpWebhook"]);
-    nothing_written(&bound);
-    assert_eq!(bound.read_seen("started"), "");
-}
-
 /// 7.10 (design §2.1): a real run whose contract grants a kind, with no `HOME`, is refused `no home`
 /// at the bindings preflight, before the runner check. The runner is set to fail its confinement
 /// (in a `test-switches` build), so a refusal from the runner check would name Landlock instead.
@@ -1991,6 +1967,155 @@ fn connectors_s_01_9_e1_monitor_no_child_opens_the_credential_descriptor_kvm() {
     );
 }
 
+// Slice 8 of docs/plans/hyalos-kernel-connectors: kind `1` through the handoff (design §2.4). The
+// stand-in chat runs of the chat task are in `golden_v5`, beside the world they run in.
+
+/// A made-up webhook URL of the form kind `1`'s tool takes. No test sends anything to it.
+pub(crate) const WEBHOOK: &str =
+    "https://discord.com/api/webhooks/123456789012345678/madeUpWebhookToken_A-0123456789";
+/// Distinctive parts of the made-up webhook, searched for besides the whole.
+pub(crate) const WEBHOOK_PARTS: [&str; 3] = [
+    "madeUpWebhookToken",
+    "123456789012345678",
+    "discord.com/api",
+];
+
+/// Kind `1` bound in `bound` to a webhook file holding `webhook`, mode `0600`, and its stand-in
+/// tool: it notes each start, its arguments, its environment, its descriptor 3 and its standard
+/// input, then runs `tail`.
+pub(crate) fn chat_bound(bound: &Bound, webhook: &str, tail: &str) {
+    let path = bound.credential("discord.webhook", format!("{webhook}\n").as_bytes(), 0o600);
+    bound.bind(&format!("1 discord {}\n", path.display()));
+    let seen = |name: &str| bound.seen(name).display().to_string();
+    bound.tool(
+        "hyalos-effect-discord",
+        &format!(
+            "echo started >> '{started}'\n\
+             printf '%s\\n' \"$@\" > '{args}'\n\
+             env > '{env}'\n\
+             cat <&3 > '{fd3}'\n\
+             cat > '{stdin}'\n\
+             {tail}",
+            started = seen("started"),
+            args = seen("args"),
+            env = seen("env"),
+            fd3 = seen("fd3"),
+            stdin = seen("stdin"),
+        ),
+    );
+}
+
+/// 8.1 (design §2.4): a kind `1` receipt is `discord:` and 1 to 20 ASCII digits, and nothing else;
+/// any other answer ends the run `EffectFailed` and writes no record. Kind `1`'s row in
+/// `EFFECTS.md` says the monitor checks it.
+#[test]
+fn connectors_8_1_monitor_only_discord_and_1_to_20_digits_is_a_chat_receipt() {
+    let bound = Bound::new("8-1");
+    let twenty = format!("discord:{}", "9".repeat(20));
+    for good in ["discord:1234", "discord:1", twenty.as_str()] {
+        chat_bound(&bound, WEBHOOK, &format!("printf '%s\\n' '{good}'"));
+        let tool = bound.prepare("[1]").unwrap();
+        let (outcome, links, written) = effect_run(&bound, "[1]", hyalos_audit::CHAT, b"hi", tool);
+        assert_eq!(outcome.unwrap().effects[0].receipt, good);
+        assert_eq!(links[1]["outcome"], "ok");
+        assert!(written);
+    }
+    let over = format!("{twenty}1");
+    for bad in [
+        "discord:",
+        over.as_str(),
+        "discord:12a",
+        "discord:-1",
+        "discord:+1",
+        "discord: 1",
+        "discord:1 ",
+        " discord:1",
+        "Discord:1",
+        "discord:１",
+        "discord:1\nmore",
+        "discord:1234?wait=true",
+        "https://discord.com/api/webhooks/1/x",
+        RECEIPT,
+        "",
+    ] {
+        chat_bound(&bound, WEBHOOK, &format!("printf '%s\\n' '{bad}'"));
+        let tool = bound.prepare("[1]").unwrap();
+        let (outcome, links, written) = effect_run(&bound, "[1]", hyalos_audit::CHAT, b"hi", tool);
+        assert_eq!(outcome.err(), Some(Reason::EffectFailed), "{bad:?}");
+        assert_eq!(links[1]["outcome"], "refused:EffectFailed", "{bad:?}");
+        assert!(!written, "{bad:?}");
+    }
+    // A receipt of the right form from a tool that failed is no receipt.
+    chat_bound(&bound, WEBHOOK, "echo discord:1234; exit 1");
+    let tool = bound.prepare("[1]").unwrap();
+    let (outcome, _, _) = effect_run(&bound, "[1]", hyalos_audit::CHAT, b"hi", tool);
+    assert_eq!(outcome.err(), Some(Reason::EffectFailed));
+    let effects =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../EFFECTS.md")).unwrap();
+    let row = effects.lines().find(|l| l.starts_with("| `1` |")).unwrap();
+    assert!(row.contains("discord: followed by 1 to 20 ASCII digits"));
+}
+
+/// 8.2: a real run whose contract grants `[1]`, with a usable binding, its tool installed beside the
+/// monitor and its webhook file of mode `0600`, passes the effect's preflight and reaches the
+/// runner-usable check, before any link. `HYALOS_KERNEL` names a readable stand-in, and in a
+/// `test-switches` build the runner fails its confinement; the ledger directory is taken by a file,
+/// so a runner that passed its check would still stop the run before any link. The tool is never
+/// started, and no output holds any part of the webhook.
+#[test]
+fn connectors_8_2_monitor_a_run_granting_kind_1_with_a_usable_binding_passes_preflight() {
+    let bound = Bound::new("8-2");
+    chat_bound(&bound, WEBHOOK, "echo discord:1");
+    let ledger = bound.dir.join("run/ledger");
+    fs::write(&ledger, b"").unwrap();
+    let output = bound_live(&bound, "[1]", &["1"], &[]);
+    let said = refusal_of(&output);
+    assert!(
+        said.starts_with("refused: the machine runner")
+            || said == "refused: cannot open the ledger",
+        "{said}"
+    );
+    for preflight in [
+        "a live run may grant at most one effect kind".to_string(),
+        "the contract does not grant exactly the expected effect kind".to_string(),
+        UNUSABLE.to_string(),
+        "effect kind 1 has no binding".to_string(),
+        crate::bindings_tests::not_installed(1),
+        credential_unusable(1),
+        "no home".to_string(),
+    ] {
+        assert_ne!(said, format!("refused: {preflight}"));
+    }
+    assert!(output.stdout.is_empty());
+    silent_about(&output, &[WEBHOOK]);
+    silent_about(&output, &WEBHOOK_PARTS);
+    fs::remove_file(&ledger).unwrap();
+    nothing_written(&bound);
+    assert_eq!(bound.read_seen("started"), "", "the tool started");
+}
+
+/// S-04.6.e1: the committed chat record replays identically, and with one byte of its effect's body
+/// changed, its replay sends a body the record does not hold and is refused `ReplayDiverged`.
+#[test]
+fn connectors_s_04_6_e1_monitor_a_chat_record_replayed_with_a_changed_body_diverges() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let guest = fs::read(root.join("../spikes/438/guests/micropython.wasm")).unwrap();
+    let record = fs::read(root.join("audit/tests/golden/v5/chat.record")).unwrap();
+    let t = read_transcript(&record).unwrap();
+    assert_eq!(t.effects.len(), 1);
+    assert_eq!(t.effects[0].kind, hyalos_audit::CHAT);
+    assert_eq!(replay(&Backend::Process, &guest, &t), Ok(()));
+    let mut changed = t.clone();
+    let body = &mut changed.effects[0].body_hex;
+    let last = if body.ends_with('0') { "1" } else { "0" };
+    body.replace_range(body.len() - 1.., last);
+    assert_ne!(changed.effects[0].body_hex, t.effects[0].body_hex);
+    assert_eq!(
+        replay(&Backend::Process, &guest, &changed),
+        Err(Reason::ReplayDiverged)
+    );
+}
+
 // Slice 9 of docs/plans/hyalos-kernel-capsules: version 5 runs under the committed stand-in key set
 // in `hyalos-os/audit/tests/golden/v5/` (ADR-023, ADR-025, ADR-026 of the pack), in process,
 // never the `live` command. The golden generator, S-06.5.e2 to e4 and S-07.5.
@@ -2123,6 +2248,8 @@ pub(crate) mod golden_v5 {
         /// The operator key's fingerprint, as an intent link names it.
         fingerprint: String,
         links: usize,
+        /// The tasks this world's notary has authorised, each once for all its runs.
+        authorised: Vec<String>,
     }
 
     impl GoldenWorld {
@@ -2192,6 +2319,7 @@ pub(crate) mod golden_v5 {
                 signer: values[0].clone(),
                 fingerprint,
                 links: 0,
+                authorised: Vec::new(),
             }
         }
 
@@ -2204,6 +2332,10 @@ pub(crate) mod golden_v5 {
         }
 
         fn authorise(&mut self, task: &str) {
+            if self.authorised.iter().any(|held| held == task) {
+                return;
+            }
+            self.authorised.push(task.to_string());
             let made = Command::new(built("notary"))
                 .args(["authorize", "--dir"])
                 .arg(self.live.dir.join("notary"))
@@ -2279,6 +2411,23 @@ pub(crate) mod golden_v5 {
             inputs: Vec<Vec<u8>>,
             record: &str,
         ) -> Result<Transcript, Reason> {
+            let granted = !hyalos_audit::Contract::parse(&inputs[0])
+                .unwrap()
+                .may_touch
+                .is_empty();
+            let effect = granted.then(|| self.poster());
+            self.run_live_with(guest, inputs, record, effect)
+        }
+
+        /// The same run with `effect` prepared, as the bindings preflight prepares it (Slice 8 of
+        /// docs/plans/hyalos-kernel-connectors).
+        fn run_live_with(
+            &mut self,
+            guest: &[u8],
+            inputs: Vec<Vec<u8>>,
+            record: &str,
+            effect: Option<crate::bindings::EffectTool>,
+        ) -> Result<Transcript, Reason> {
             let task = task_v5(hyalos_profile::CURRENT.name, &sha(guest), &inputs).unwrap();
             self.authorise(&task);
             let contract = hyalos_audit::Contract::parse(&inputs[0]).unwrap();
@@ -2287,7 +2436,6 @@ pub(crate) mod golden_v5 {
                 dir: format!("{record}.attest"),
                 settings: self.live.settings.clone(),
             };
-            let effect = (!contract.may_touch.is_empty()).then(|| self.poster());
             let live = Live::new(Some(attest), Some(contract), effect);
             let (intent_time, first) = (now_secs() - 1, self.links);
             let (log, operator) = (self.log(), self.operator());
@@ -2707,5 +2855,248 @@ pub(crate) mod golden_v5 {
             "{took:?} is past the {deadline} s deadline"
         );
         println!("S-08.3.e2: 5 calls at {delay} ms each took {took:?}, deadline {deadline} s");
+    }
+
+    // Slice 8 of docs/plans/hyalos-kernel-connectors: stand-in chat runs of the test-only chat task
+    // (8.3), in process through `run_live_with`, kind `1` prepared by the bindings preflight from a
+    // temporary home and a tool directory holding a stand-in `hyalos-effect-discord`. None needs
+    // KVM. The chat golden record is made in a world of its own, with its own chain.
+
+    use crate::bindings_tests::Bound;
+
+    /// The body the chat task sends when its one question is answered `true`.
+    const READY: &[u8] = b"weekly summary: ready\n";
+
+    /// A second made-up webhook, for S-02.4.e1's second binding.
+    const WEBHOOK_B: &str =
+        "https://discord.com/api/webhooks/876543210987654321/madeUpWebhookToken_B-9876543210";
+
+    /// The chat task's framed inputs: its contract, SDK and script, and no data record (8.3).
+    fn chat_inputs() -> Vec<Vec<u8>> {
+        ["contract", "sdk.py", "script.py"]
+            .iter()
+            .map(|f| fs::read(hyalos_os(&format!("monitor/tests/fixtures/chat/{f}"))).unwrap())
+            .collect()
+    }
+
+    fn micropython() -> PathBuf {
+        hyalos_os("../spikes/438/guests/micropython.wasm")
+    }
+
+    /// A world for the chat task, whose stand-in provider answers its one question `true`.
+    fn chat_world(label: &str) -> GoldenWorld {
+        let discarded = env::temp_dir().join(format!(
+            "hyalos-golden-root-{label}-{}.der",
+            std::process::id()
+        ));
+        let world = GoldenWorld::with_controls(label, &discarded, &["--answer", "true"]);
+        let _ = fs::remove_file(&discarded);
+        world
+    }
+
+    /// One run of the chat task in `world`, kind `1` prepared from `bound`'s binding and tool, its
+    /// record at `name` in the world's chain directory.
+    fn chat_run(
+        world: &mut GoldenWorld,
+        bound: &Bound,
+        name: &str,
+    ) -> (Result<Transcript, Reason>, String) {
+        let tool = bound.prepare("[1]").unwrap();
+        assert!(tool.is_some(), "kind 1 was not prepared");
+        let record = world.chain.path(name);
+        let guest = fs::read(micropython()).unwrap();
+        let outcome = world.run_live_with(&guest, chat_inputs(), &record, tool);
+        (outcome, record)
+    }
+
+    /// S-02.1.e1: the chat kind bound to webhook A; the guest sends its body, and the one tool start
+    /// gets webhook A on its descriptor 3, and no argument, since kind `1`'s destination is the URL.
+    #[test]
+    fn connectors_s_02_1_e1_monitor_the_chat_body_goes_to_the_bound_webhook() {
+        let _one = locked();
+        let mut world = chat_world("s-02-1-e1");
+        let bound = Bound::new("s-02-1-e1-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let (outcome, _) = chat_run(&mut world, &bound, "record");
+        assert_eq!(outcome.unwrap().effects[0].receipt, "discord:1234");
+        assert_eq!(bound.read_seen("started"), "started\n");
+        assert_eq!(bound.read_seen("fd3"), format!("{WEBHOOK}\n"));
+        assert_eq!(bound.read_seen("args"), "\n", "the tool took an argument");
+    }
+
+    /// S-02.4.e1: one contract, run 1 bound to webhook A and run 2 to webhook B. Each run's tool gets
+    /// its own run's webhook, and the task identity is the same for both.
+    #[test]
+    fn connectors_s_02_4_e1_monitor_two_bindings_two_webhooks_one_task() {
+        let _one = locked();
+        let mut world = chat_world("s-02-4-e1");
+        let bound = Bound::new("s-02-4-e1-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1");
+        let (first, _) = chat_run(&mut world, &bound, "first");
+        assert_eq!(bound.read_seen("fd3"), format!("{WEBHOOK}\n"));
+        chat_bound(&bound, WEBHOOK_B, "echo discord:2");
+        let (second, _) = chat_run(&mut world, &bound, "second");
+        assert_eq!(bound.read_seen("fd3"), format!("{WEBHOOK_B}\n"));
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(first.effects[0].receipt, "discord:1");
+        assert_eq!(second.effects[0].receipt, "discord:2");
+        assert!(!first.task.is_empty());
+        assert_eq!(first.task, second.task, "the task identity differs");
+        assert_eq!(first.inputs_hex, second.inputs_hex);
+        assert_eq!(bound.read_seen("started"), "started\nstarted\n");
+    }
+
+    /// S-04.1 (the monitor's side): the tool gets exactly the body on its standard input, and the
+    /// written record holds kind `1`, the body and the receipt `discord:1234`.
+    #[test]
+    fn connectors_s_04_1_monitor_the_record_holds_kind_1_the_body_and_the_receipt() {
+        let _one = locked();
+        let mut world = chat_world("s-04-1");
+        let bound = Bound::new("s-04-1-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let (outcome, record) = chat_run(&mut world, &bound, "record");
+        let t = outcome.unwrap();
+        assert_eq!(t.answers.len(), 1);
+        assert_eq!(t.answers[0].label, 1, "the question was answered true");
+        assert_eq!(bound.read_seen("stdin").as_bytes(), READY);
+        let written = read_transcript(&fs::read(&record).unwrap()).unwrap();
+        assert_eq!(written, t);
+        assert_eq!(written.effects.len(), 1);
+        assert_eq!(written.effects[0].kind, hyalos_audit::CHAT);
+        assert_eq!(written.effects[0].body_hex, hex(READY));
+        assert_eq!(written.effects[0].receipt, "discord:1234");
+    }
+
+    /// S-04.4 (the monitor's side): a tool that fails, with or without a receipt, and a silent tool
+    /// that exits 0 with nothing to say, each end the run `EffectFailed`, write no record, and are
+    /// started exactly once.
+    #[test]
+    fn connectors_s_04_4_monitor_a_failing_or_silent_tool_is_effect_failed_and_started_once() {
+        let _one = locked();
+        let mut world = chat_world("s-04-4");
+        let bound = Bound::new("s-04-4-chat");
+        for (n, tail) in ["exit 1", "echo discord:1234; exit 1", "exit 0"]
+            .iter()
+            .enumerate()
+        {
+            let _ = fs::remove_file(bound.seen("started"));
+            chat_bound(&bound, WEBHOOK, tail);
+            let (outcome, record) = chat_run(&mut world, &bound, &format!("record-{n}"));
+            assert_eq!(outcome.err(), Some(Reason::EffectFailed), "{tail}");
+            assert!(!Path::new(&record).exists(), "{tail}: a record was written");
+            assert_eq!(bound.read_seen("started"), "started\n", "{tail}");
+        }
+    }
+
+    /// Every file under `dir`, read whole.
+    fn every_file(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                every_file(&path, out);
+            } else {
+                out.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+    }
+
+    /// S-04.5 (the monitor's side): after a chat run that posted and one whose tool echoed the
+    /// webhook back and so failed, no part of the webhook URL is in the record, its salt, its
+    /// presentations, the receipt, the run's result or any chain link.
+    #[test]
+    fn connectors_s_04_5_monitor_no_part_of_the_webhook_is_in_anything_the_run_writes() {
+        let _one = locked();
+        let mut world = chat_world("s-04-5");
+        let bound = Bound::new("s-04-5-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let (posted, _) = chat_run(&mut world, &bound, "record");
+        let posted = posted.unwrap();
+        chat_bound(&bound, WEBHOOK, "cat < /proc/self/fd/3; exit 0");
+        let (echoed, _) = chat_run(&mut world, &bound, "echoed");
+        assert_eq!(echoed.err(), Some(Reason::EffectFailed));
+        assert!(
+            bound.read_seen("fd3").contains(WEBHOOK),
+            "the tool had the webhook"
+        );
+        let mut written = Vec::new();
+        every_file(&world.chain.root, &mut written);
+        assert!(written.iter().any(|(p, _)| p.ends_with("record")));
+        assert!(
+            written
+                .iter()
+                .any(|(p, _)| p.ends_with("ledger/00003.json"))
+        );
+        written.push((
+            PathBuf::from("receipt"),
+            posted.effects[0].receipt.clone().into_bytes(),
+        ));
+        written.push((PathBuf::from("result"), unhex(&posted.result_hex).unwrap()));
+        for (path, bytes) in &written {
+            let text = String::from_utf8_lossy(bytes);
+            for part in std::iter::once(WEBHOOK).chain(WEBHOOK_PARTS) {
+                assert!(!text.contains(part), "{}", path.display());
+            }
+        }
+    }
+
+    /// Writes the chat golden record: run once with `--ignored` in a `test-trust` build, after
+    /// `hyalos-verify` is built with `test-trust`, then committed. It reuses the golden version 5 key
+    /// set and makes no key, runs in a world and chain of its own, and writes only `chat.record`, its
+    /// `.salt`, `.attest` and `.report`, and `chat-replies/`.
+    #[test]
+    #[ignore = "writes hyalos-os/audit/tests/golden/v5/chat.* and chat-replies/"]
+    fn connectors_make_golden_chat() {
+        let _one = locked();
+        for name in [
+            "provider-root.der",
+            "provider-root.key",
+            "notary.key",
+            "notary.pub",
+            "operator.key",
+            "operator.pub",
+            "log.key",
+            "log.pub",
+        ] {
+            assert!(
+                golden(name).exists(),
+                "{name}: the golden version 5 key set is reused"
+            );
+        }
+        let mut world = chat_world("golden-chat");
+        let held = fs::read_to_string(golden("notary.pub")).unwrap();
+        assert_eq!(held.trim(), world.signer, "notary.pub is not notary.key's");
+        let bound = Bound::new("golden-chat");
+        chat_bound(&bound, WEBHOOK, "echo discord:1234");
+        let (outcome, record) = chat_run(&mut world, &bound, "chat.record");
+        let t = outcome.unwrap();
+        assert_eq!(t.effects[0].receipt, "discord:1234");
+        fs::copy(&record, golden("chat.record")).unwrap();
+        fs::copy(format!("{record}.salt"), golden("chat.record.salt")).unwrap();
+        copy_dir(
+            Path::new(&format!("{record}.attest")),
+            &golden("chat.record.attest"),
+        );
+        copy_dir(&world.chain.root.join("ledger"), &golden("chat-replies"));
+        let output = verify_golden(
+            &golden("chat.record"),
+            &golden("chat-replies"),
+            &micropython(),
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::write(golden("chat.record.report"), &output.stdout).unwrap();
+        let mut written = Vec::new();
+        every_file(&golden(""), &mut written);
+        written.sort();
+        for (path, bytes) in written {
+            let name = path.strip_prefix(golden("")).unwrap().display().to_string();
+            if name.starts_with("chat") {
+                println!("{name} {}", sha(&bytes));
+            }
+        }
     }
 }

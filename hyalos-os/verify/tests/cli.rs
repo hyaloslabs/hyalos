@@ -190,8 +190,8 @@ fn s_03_1_every_committed_record_gives_its_golden_report() {
         assert_eq!(output.stdout, golden, "{dir}");
     }
     // The golden version 5 records, under their own stand-in key set (Slice 9).
-    for (name, _) in V5_GOLDEN {
-        let output = v5_golden(name);
+    for (name, _, replies) in V5_GOLDEN {
+        let output = v5_golden(name, replies);
         assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
         let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
         assert_eq!(output.stdout, golden, "{name}");
@@ -202,10 +202,21 @@ fn s_03_1_every_committed_record_gives_its_golden_report() {
 // under `audit/tests/golden/v5/` and trusted only by a `test-trust` build (ADR-023, ADR-025,
 // ADR-026 of the pack).
 
-/// The golden version 5 records and the guest each replays on.
-const V5_GOLDEN: [(&str, &str); 2] = [
-    ("triage.record", "../spikes/438/guests/micropython.wasm"),
-    ("digest.record", "guest/digest-v5.wasm"),
+/// The golden version 5 records, the guest each replays on, and the directory of its world's
+/// links. The chat record (Slice 8 of docs/plans/hyalos-kernel-connectors) was made in a world of
+/// its own, so its links are in `chat-replies`.
+const V5_GOLDEN: [(&str, &str, &str); 3] = [
+    (
+        "triage.record",
+        "../spikes/438/guests/micropython.wasm",
+        "replies",
+    ),
+    ("digest.record", "guest/digest-v5.wasm", "replies"),
+    (
+        "chat.record",
+        "../spikes/438/guests/micropython.wasm",
+        "chat-replies",
+    ),
 ];
 
 /// Python ADR-008's statement, copied from its source, both clauses (ADR-009 of the pack).
@@ -218,24 +229,24 @@ fn v5_at(name: &str) -> String {
     at(&format!("audit/tests/golden/v5/{name}"))
 }
 
-/// The test-trust `hyalos-verify` on a golden version 5 record: the golden v5 operator, notary and
-/// log keys, a copy of its stored replies, and the stand-in provider's root and name. Never
-/// `golden/log.pub`, which stays the version 1 to 4 records' log key.
-fn v5_golden(name: &str) -> Output {
-    let guest = V5_GOLDEN.iter().find(|(n, _)| *n == name).unwrap().1;
+/// The test-trust `hyalos-verify` on a golden version 5 record, its links in `replies`: the golden
+/// v5 operator, notary and log keys, a copy of its stored replies, and the stand-in provider's root
+/// and name. Never `golden/log.pub`, which stays the version 1 to 4 records' log key.
+fn v5_golden(name: &str, replies_dir: &str) -> Output {
+    let guest = V5_GOLDEN.iter().find(|(n, _, _)| *n == name).unwrap().1;
     // Tests running at once each take a directory of their own.
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let temp = Temp::new(&format!("v5-{name}-{call}"));
     let replies = temp.path("replies");
     fs::create_dir_all(&replies).unwrap();
-    for file in fs::read_dir(v5_at("replies")).unwrap() {
+    for file in fs::read_dir(v5_at(replies_dir)).unwrap() {
         let file = file.unwrap();
         fs::copy(file.path(), temp.0.join("replies").join(file.file_name())).unwrap();
     }
     Command::new(env!("CARGO_BIN_EXE_hyalos-verify"))
         .arg(v5_at(name))
-        .arg(v5_at("replies"))
+        .arg(v5_at(replies_dir))
         .args(["--operator-public", &v5_at("operator.pub")])
         .args(["--notary-public", &v5_at("notary.pub")])
         .args(["--guest", &at(guest)])
@@ -257,7 +268,7 @@ fn v5_report_carries_the_limit(test: &str, name: &str) {
     if !stand_in(test) {
         return;
     }
-    let output = v5_golden(name);
+    let output = v5_golden(name, "replies");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
     assert_eq!(output.stdout, golden);
@@ -274,7 +285,7 @@ fn capsules_s_06_5_e1_the_golden_triage_record_passes_audit() {
     if !stand_in("capsules_s_06_5_e1") {
         return;
     }
-    let output = v5_golden("triage.record");
+    let output = v5_golden("triage.record", "replies");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(report.starts_with("audit passed\n"), "{report}");
@@ -335,8 +346,8 @@ fn connectors_s_07_1_e2_every_golden_v5_report_ends_with_the_source_limit_once()
     if !stand_in("connectors_s_07_1_e2") {
         return;
     }
-    for (name, _) in V5_GOLDEN {
-        let output = v5_golden(name);
+    for (name, _, replies) in V5_GOLDEN {
+        let output = v5_golden(name, replies);
         assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
         let golden = fs::read(format!("{}.report", v5_at(name))).unwrap();
         assert_eq!(output.stdout, golden, "{name}");
@@ -440,12 +451,69 @@ fn connectors_2_1_each_golden_v5_report_gained_only_the_source_limit() {
     }
 }
 
+// Slice 8 of docs/plans/hyalos-kernel-connectors: the chat golden record, a stand-in chat run of
+// the test-only chat task, made in a world of its own.
+
+/// S-05.5: the chat record passes the verifier, and the verifier's code names no kind: not a kind's
+/// constant, not the contract's grants and not the record's effects.
+#[test]
+fn connectors_s_05_5_verify_a_chat_record_passes_and_the_verifier_names_no_kind() {
+    for file in fs::read_dir(root().join("verify/src")).unwrap() {
+        let path = file.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for word in ["NOTIFY", "CHAT", "may_touch", "EffectRecord"] {
+            assert!(!text.contains(word), "{}: {word}", path.display());
+        }
+    }
+    if !stand_in("connectors_s_05_5") {
+        return;
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(v5_at("chat.record")).unwrap()).unwrap();
+    assert_eq!(record["version"], 5);
+    assert_eq!(record["effects"][0]["kind"], 1);
+    assert_eq!(record["effects"][0]["receipt"], "discord:1234");
+    let output = v5_golden("chat.record", "chat-replies");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.starts_with("audit passed\n"), "{report}");
+    assert!(
+        report.contains("proven: all 1 answers were attested"),
+        "{report}"
+    );
+}
+
+/// S-07.1.e1, at golden level for the stand-in chat record: its report is the committed one, and it
+/// holds the source-and-delivery line once, last, after the runtime limit.
+#[test]
+fn connectors_s_07_1_e1_verify_the_chat_report_holds_the_source_limit_once() {
+    if !stand_in("connectors_s_07_1_e1") {
+        return;
+    }
+    let output = v5_golden("chat.record", "chat-replies");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let golden = fs::read(format!("{}.report", v5_at("chat.record"))).unwrap();
+    assert_eq!(output.stdout, golden);
+    let text = String::from_utf8(golden).unwrap();
+    assert_eq!(
+        text.lines().filter(|l| *l == SOURCE_LIMIT_LITERAL).count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.ends_with(&format!(
+            "\n{RUNTIME_LIMIT_LITERAL}\n{SOURCE_LIMIT_LITERAL}\n"
+        )),
+        "{text}"
+    );
+}
+
 #[test]
 fn capsules_s_10_3_e1_a_test_trust_verifier_passes_the_golden_record() {
     if !stand_in("capsules_s_10_3_e1") {
         return;
     }
-    let output = v5_golden("triage.record");
+    let output = v5_golden("triage.record", "replies");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(
         String::from_utf8_lossy(&output.stdout)

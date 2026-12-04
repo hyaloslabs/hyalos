@@ -1,0 +1,1 @@
+{"asks":[{"id":0,"name":"ready","type":"bool"}],"may_touch":[1],"questions":1,"code":2,"accepts":{"records":0,"record_bytes":0,"bytes":0},"returns":{"bytes":4096}}
