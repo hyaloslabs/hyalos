@@ -25,6 +25,8 @@ pub mod microvm_conf;
 pub mod operator;
 pub mod operator_cmd;
 pub mod os_cmd;
+pub mod os_launch;
+pub mod os_settings;
 pub mod passphrase;
 pub mod paths;
 pub mod plugin_cmd;

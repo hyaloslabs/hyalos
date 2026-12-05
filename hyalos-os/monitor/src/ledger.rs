@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -151,6 +153,62 @@ impl Ledger {
         )
         .ok()
     }
+}
+
+/// `ledger-init <dir>` and `ledger-public <dir>`, the engine's ledger setup (C19 of
+/// `docs/plans/hyalos-kernel-engine`, ADR-0150): the key is `<dir>/ledger-key.pem` and the links go
+/// in `<dir>/ledger/`. The exit code: 0 when done; 1 when `init` finds `<dir>` not empty, or `public`
+/// finds no key; 2 for any other failure. The hand run's [`Ledger::open`] is not changed.
+pub(crate) fn command(init: bool, dir: &Path) -> u8 {
+    let refuse = |code: u8, why: &str| {
+        eprintln!("refused: {why}");
+        code
+    };
+    let key = dir.join("ledger-key.pem");
+    if !init {
+        if !key.exists() {
+            return refuse(1, "no ledger key in this directory");
+        }
+        let public = key
+            .to_str()
+            .and_then(|path| openssl(&["pkey", "-in", path, "-pubout"]));
+        return match public {
+            Some(pem) if std::io::stdout().write_all(&pem).is_ok() => 0,
+            _ => refuse(2, "cannot read the ledger key"),
+        };
+    }
+    // The directory holds the ledger key and links and nothing else (ADR-009 of the plan).
+    match fs::read_dir(dir).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => return refuse(1, "the ledger directory is not empty"),
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return refuse(2, "cannot read the ledger directory");
+        }
+        _ => {}
+    }
+    // The key is written straight into a file made with mode 600, never into a wider one first.
+    let made = (|| {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .ok()?;
+        let pem = openssl(&[
+            "genpkey",
+            "-algorithm",
+            "EC",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+        ])?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key)
+            .and_then(|mut file| file.write_all(&pem))
+            .ok()?;
+        fs::create_dir(dir.join("ledger")).ok()
+    })();
+    made.map_or_else(|| refuse(2, "cannot make the ledger key"), |()| 0)
 }
 
 fn read_links(dir: &Path) -> Vec<Vec<u8>> {
