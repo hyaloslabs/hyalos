@@ -257,6 +257,21 @@ fn local_2_1_task_prints_the_version_5_identity() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    // The program digest: the same frame under `hyalos.program/1`, over the contract alone, since
+    // it names no code records (`RECORD.md`, "Program digest").
+    let mut frame = Sha256::new();
+    frame.update(b"hyalos.program/1");
+    frame.update((name.len() as u64).to_be_bytes());
+    frame.update(name);
+    frame.update(Sha256::digest(std::fs::read(&guest_file).unwrap()));
+    frame.update(1u64.to_be_bytes());
+    frame.update((contract.len() as u64).to_be_bytes());
+    frame.update(&contract);
+    let program: String = frame
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     // The command reads the contract and the fixture framed, through the binary's own `frame`
     // (ADR-0138).
     let framed =
@@ -278,15 +293,23 @@ fn local_2_1_task_prints_the_version_5_identity() {
         .unwrap();
     let _ = std::fs::remove_file(&framed);
     assert!(out.status.success());
-    // Line 1 is the identity, as before; line 2 the guest's hash (ADR-0138).
+    // Line 1 is the identity, as before; line 2 the guest's hash (ADR-0138); then the program
+    // digest and the contract's grants (Slice 1 of docs/plans/hyalos-kernel-engine).
     let printed = String::from_utf8(out.stdout).unwrap();
     let guest = format!(
         "guest {}",
         hyalos_audit::sha(&std::fs::read(&guest_file).unwrap())
     );
+    let program = format!("program {program}");
     assert_eq!(
         printed.lines().collect::<Vec<_>>(),
-        [want.as_str(), guest.as_str()]
+        [
+            want.as_str(),
+            guest.as_str(),
+            program.as_str(),
+            "may_touch 0",
+            "questions 200"
+        ]
     );
 }
 

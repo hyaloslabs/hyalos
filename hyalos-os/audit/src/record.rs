@@ -293,6 +293,21 @@ pub fn current_task(guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<String> {
     task_v5(hyalos_profile::CURRENT.name, guest_sha256, inputs)
 }
 
+/// The program digest an operator signs (`RECORD.md`, "Program digest"): version 5's frame under
+/// the tag `hyalos.program/1`, over the contract and its `code` records only, so a changed data
+/// record leaves it as it was. `None` for a contract that does not parse or inputs that hold fewer
+/// records than it names.
+pub fn program_digest(guest_sha256: &str, inputs: &[Vec<u8>]) -> Option<String> {
+    let contract = crate::Contract::parse(inputs.first()?)?;
+    let program = inputs.get(..=usize::try_from(contract.code).ok()?)?;
+    framed_task(
+        b"hyalos.program/1",
+        Some(hyalos_profile::CURRENT.name),
+        guest_sha256,
+        program,
+    )
+}
+
 /// The framed identity of a version 2 or later record. `None` for any other version, or a version 4
 /// record that names no profile.
 pub fn task_for(

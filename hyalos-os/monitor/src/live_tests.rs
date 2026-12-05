@@ -824,10 +824,11 @@ fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
         &|_| Some(0),
     )
     .unwrap();
-    // Line 1 is the identity, as before; line 2 the guest's hash (ADR-0138).
+    // Line 1 is the identity, as before; line 2 the guest's hash (ADR-0138); then the three facts
+    // the engine admits on (Slice 1 of docs/plans/hyalos-kernel-engine).
     let printed = String::from_utf8(printed.stdout).unwrap();
     let lines: Vec<&str> = printed.lines().collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 5);
     assert_eq!(links[0]["task"], lines[0]);
     assert_eq!(
         lines[1],

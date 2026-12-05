@@ -398,11 +398,23 @@ fn capsules_s_03_2_e2_task_prints_the_guest_hash_beside_the_v5_identity() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // The first two lines as before; the engine's three facts after them (Slice 1 of
+    // docs/plans/hyalos-kernel-engine).
     let printed = String::from_utf8(output.stdout).unwrap();
     let guest = format!("guest {DIGEST_V5_SHA256}");
+    let program = format!(
+        "program {}",
+        hyalos_audit::program_digest(DIGEST_V5_SHA256, &digest_inputs()).unwrap()
+    );
     assert_eq!(
         printed.lines().collect::<Vec<_>>(),
-        [DIGEST_TASK, guest.as_str()]
+        [
+            DIGEST_TASK,
+            guest.as_str(),
+            program.as_str(),
+            "may_touch 0",
+            "questions 200"
+        ]
     );
     assert_eq!(
         by_hand(

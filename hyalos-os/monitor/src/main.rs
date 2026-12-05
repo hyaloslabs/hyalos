@@ -1011,10 +1011,25 @@ fn main_inner() -> Result<bool, String> {
             // Reads a guest and its framed inputs only: no key, no network.
             let guest = fs::read(arg(2)?).map_err(|_| "cannot read guest")?;
             let guest_sha256 = sha(&guest);
-            let task = current_task(&guest_sha256, &inputs::read_inputs(arg(3)?)?);
+            let inputs = inputs::read_inputs(arg(3)?)?;
+            let task =
+                current_task(&guest_sha256, &inputs).ok_or("the guest's hash is unreadable")?;
+            // The facts the engine admits on (C10 of docs/plans/hyalos-kernel-engine): nothing is
+            // printed unless every line can be, and a contract a live run refuses has none.
+            let contract = inputs
+                .first()
+                .and_then(|bytes| hyalos_audit::Contract::parse(bytes))
+                .ok_or_else(|| format!("{:?}", Reason::BadContract))?;
+            let may_touch = match contract.may_touch[..] {
+                [] => "none".to_string(),
+                [kind] => kind.to_string(),
+                _ => return Err("a live run may grant at most one effect kind".into()),
+            };
+            let program = hyalos_audit::program_digest(&guest_sha256, &inputs)
+                .ok_or("the inputs hold fewer code records than the contract names")?;
             println!(
-                "{}\nguest {guest_sha256}",
-                task.ok_or("the guest's hash is unreadable")?
+                "{task}\nguest {guest_sha256}\nprogram {program}\nmay_touch {may_touch}\nquestions {}",
+                contract.questions
             );
             Ok(true)
         }
