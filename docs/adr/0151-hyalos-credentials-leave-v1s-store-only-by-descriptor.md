@@ -1,6 +1,6 @@
 # ADR-0151: hyalOS credentials leave v1's store only by descriptor, opened by the engine
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
