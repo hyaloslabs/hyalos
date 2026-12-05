@@ -93,7 +93,12 @@ fn engine_s_06_1_e1_coding_side_fix_issue_runs_as_today_with_no_hyalos_settings(
     assert!(!settings.exists(), "the host has no hyalOS settings");
     // The run ends as it always has: its one job ended, then the task completed, and no hyalOS
     // event or tier is in its log.
-    let kinds: Vec<&str> = events.iter().map(Event::kind).collect();
+    // The world's setup approves its policy first; the run's own events follow it.
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(Event::kind)
+        .skip_while(|kind| *kind == "policy.approved")
+        .collect();
     assert_eq!(kinds.first(), Some(&"task.created"), "{kinds:?}");
     assert!(
         kinds.ends_with(&["job.ended", "task.completed"]),
