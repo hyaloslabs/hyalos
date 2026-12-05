@@ -3,12 +3,13 @@
 //! A binary is started by its path in the install directory, which `OsSettings::binary` checked,
 //! never by a name looked up on `PATH`. Its environment is cleared and holds only a fixed `PATH` of
 //! system directories, for the `openssl` its ledger runs, so no `HYALOS_TRUST_*` or `HYALOS_TEST_*`
-//! variable of the engine's reaches it. Only safe `std` is used.
+//! variable of the engine's reaches it; the monitor is given C8's list of variables besides. Only
+//! safe `std` is used.
 
-use std::ffi::OsStr;
-use std::io::Read;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::os_settings::{Refused, refused};
@@ -50,4 +51,19 @@ pub fn helper(binary: &Path, args: &[&OsStr], limit: Duration) -> Result<Ended, 
     let read = stdout.take(1 << 16).read_to_end(&mut out);
     read.map_err(|_| failed())?;
     Ok((status.code(), out))
+}
+
+/// Starts `task-kernel live` (C8) on the run directory `dir`'s copies, as `binary live <dir>/guest
+/// <dir>/inputs <dir>/record <kind>`, in `dir`, its environment cleared but for `PATH`,
+/// `HOME=/nonexistent` and `vars`. It stays in the engine's process group, so the monitor can lead
+/// a session of its own, and what it prints goes to the operator's terminal: the engine reads only
+/// how it exits.
+pub fn live(binary: &Path, dir: &Path, kind: &str, vars: &[(&str, OsString)]) -> io::Result<Child> {
+    let copies = ["guest", "inputs", "record"].map(|name| dir.join(name));
+    let mut command = Command::new(binary);
+    command.arg("live").args(copies).arg(kind);
+    command.current_dir(dir).env_clear().env("PATH", PATH);
+    let vars = vars.iter().map(|(name, value)| (*name, value.as_os_str()));
+    command.env("HOME", "/nonexistent").envs(vars);
+    command.stdin(Stdio::null()).spawn()
 }

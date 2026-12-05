@@ -8,8 +8,12 @@
 //!
 //! `hyalos os ledger init|public` set up the hyalOS ledger key (ADR-0150). They are setup, not
 //! decisions: they write no event and are not MCP tools.
+//!
+//! `hyalos os run` runs a hyalOS task as a v1 task of one job (`run_cmd::os`). It is not an MCP
+//! tool either: only the operator starts one.
 
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -23,12 +27,13 @@ use crate::{clock::SystemClock, operator, passphrase, paths, paths::Env};
 
 const USAGE: &str = "usage: hyalos os sign|revoke <program> [--passphrase-stdin]
        hyalos os ledger init|public
+       hyalos os run <guest> <inputs> --authorisation <id> [--minutes <n>]
   sign and revoke: your decision, signed with your approval key (hyalos operator init), that the
   hyalOS program whose digest task-kernel task printed (64 hex digits) may run until you revoke it,
   or no longer may
   ledger init makes the hyalOS ledger key once, in hyalos-ledger in the config directory, with the
   task-kernel of the install directory hyalos-os/settings names; ledger public prints its public
-  half, for the customer's hyalos-verify --operator-public";
+  half, for the customer's hyalos-verify --operator-public; run runs a hyalOS task as a job";
 
 /// How the public half `ledger-public` prints starts.
 const PEM: &str = "-----BEGIN PUBLIC KEY-----\n";
@@ -47,6 +52,9 @@ pub fn run_with(args: &[String], env: Env<'_>) -> Result<String, (u8, String)> {
         [verb, program] if verb == "revoke" => (false, "os.program_revoked", program),
         // Setup, not a decision: no passphrase is asked for.
         [verb, which] if verb == "ledger" => return ledger(which, env, HELPER_LIMIT),
+        [verb, rest @ ..] if verb == "run" => {
+            return crate::run_cmd::os::run(rest, env, Path::new(crate::run_cmd::os::KVM));
+        }
         _ => return Err(usage("unknown os command")),
     };
     let program = Digest::parse(program)
