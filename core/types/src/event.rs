@@ -14,11 +14,11 @@ use crate::{
 };
 
 /// The version these events are written with. Older versions are read by upcasting (ADR-0023).
-pub const SCHEMA_VERSION: u32 = 26;
+pub const SCHEMA_VERSION: u32 = 27;
 
-/// What this build reads: version 26, and versions 1 to 25 upcast to it (ADR-0023, ADR-0025, ADR-0027,
+/// What this build reads: version 27, and versions 1 to 26 upcast to it (ADR-0023, ADR-0025, ADR-0027,
 /// ADR-0029, ADR-0034, ADR-0043, ADR-0050, ADR-0053, ADR-0057, ADR-0063, ADR-0068, ADR-0069,
-/// ADR-0070, ADR-0071, ADR-0089, ADR-0106, ADR-0127).
+/// ADR-0070, ADR-0071, ADR-0089, ADR-0106, ADR-0127, ADR-0148).
 ///
 /// Version 2 added the stakes of a hold and the reason for resolving one. A version 1 hold is given the
 /// most cautious stakes, so only a human can release it; a version 1 resolution is given an explicit
@@ -44,7 +44,8 @@ pub const SCHEMA_VERSION: u32 = 26;
 /// and changed no payload. Version 24 added `skill.trusted` (ADR-0114) and changed no payload.
 /// Version 25 added `signed_at` to an index plugin's source in `plugin.installed` (ADR-0127); an
 /// earlier event has none and reads as it was. Version 26 added `plugin.index_accepted` (ADR-0128)
-/// and changed no payload.
+/// and changed no payload. Version 27 added `program.decided` and `record.linked`, and the
+/// `descriptor_held` credential tier of a hyalOS job (ADR-0148), and changed no payload.
 pub static SCHEMA: Schema = Schema {
     current: SCHEMA_VERSION,
     steps: &[
@@ -109,11 +110,16 @@ fn job_ended_v7(payload: Value) -> Result<Value, String> {
 /// Where a job's credentials are held, which bounds what a compromised sandbox could take
 /// (ADR-0016, ADR-0050). In v1 every key and token is held by the broker and none enters the sandbox.
 /// A credential inside the sandbox would be its own, weaker tier, recorded as such if it is ever built.
+/// A hyalOS job has a tier of its own (ADR-0148).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialTier {
     /// The broker holds the provider key and the forge token and adds them to requests itself.
     BrokerHeld,
+    /// A hyalOS step (ADR-0148): any credential it used left v1's store by descriptor, opened by the
+    /// engine and handed to a hyalOS tool outside the broker, which holds it while it runs. Weaker
+    /// than `BrokerHeld`, whether or not the step was handed a credential.
+    DescriptorHeld,
     /// A `job.started` written before schema version 7, which did not say.
     Unrecorded,
 }
@@ -408,6 +414,31 @@ pub enum Event {
     /// fails replay never gets this event and stays tainted.
     #[serde(rename = "skill.trusted")]
     SkillTrusted { name: PluginName, digest: Digest },
+    /// The operator decided whether the hyalOS program with digest `program` may run (ADR-0148). The
+    /// digest covers the guest, the contract and the contract's code records, never a data record.
+    /// From this event on the program stands if `stands`, until a later decision says otherwise. It
+    /// lets a program run, so only a human decides, signed with the operator's key; the state refuses
+    /// a sign of a program that stands and a revoke of one that does not.
+    #[serde(rename = "program.decided")]
+    ProgramDecided {
+        program: Digest,
+        stands: bool,
+        by: Resolution,
+        reason: ReasonCode,
+        signed: Signed,
+    },
+    /// The record the monitor of hyalOS job `job` wrote (ADR-0148): `task` is the hyalOS task
+    /// identity, not a v1 task, `program` its program digest, `record` the SHA-256 of the record file,
+    /// and `outcome` the monitor's exit as a code. No input, answer, destination or credential is
+    /// here. Written once per job, after its `job.ended`, by the engine call that ends the job.
+    #[serde(rename = "record.linked")]
+    RecordLinked {
+        job: JobId,
+        task: Digest,
+        program: Digest,
+        record: Digest,
+        outcome: ReasonCode,
+    },
 }
 
 /// The largest policy document an event may hold, in bytes. Events are read whole into memory by
@@ -459,7 +490,7 @@ macro_rules! kinds {
             }
 
             /// Every `kind` value, for checking tables and test coverage.
-            pub const KINDS: [&'static str; 25] = [$($kind,)*];
+            pub const KINDS: [&'static str; 27] = [$($kind,)*];
         }
     };
 }
@@ -490,6 +521,8 @@ kinds! {
     JobValues => "job.values",
     SkillDrafted => "skill.drafted",
     SkillTrusted => "skill.trusted",
+    ProgramDecided => "program.decided",
+    RecordLinked => "record.linked",
 }
 
 impl Event {
@@ -523,11 +556,14 @@ impl Event {
             | Event::PluginRevoked { .. }
             | Event::JobValues { .. }
             | Event::SkillDrafted { .. }
-            | Event::SkillTrusted { .. } => origin == Origin::Engine,
+            | Event::SkillTrusted { .. }
+            | Event::ProgramDecided { .. }
+            | Event::RecordLinked { .. } => origin == Origin::Engine,
         }
     }
 
-    /// Who decided, for the nine kinds that record a decision (ADR-0070, ADR-0071, ADR-0089, ADR-0091).
+    /// Who decided, for the ten kinds that record a decision (ADR-0070, ADR-0071, ADR-0089, ADR-0091,
+    /// ADR-0148).
     pub fn decided_by(&self) -> Option<Resolution> {
         match self {
             Event::HoldResolved { by, .. }
@@ -538,12 +574,13 @@ impl Event {
             | Event::AgentRevoked { by, .. }
             | Event::MergeApproved { by, .. }
             | Event::PluginInstalled { by, .. }
-            | Event::PluginPolicySet { by, .. } => Some(*by),
+            | Event::PluginPolicySet { by, .. }
+            | Event::ProgramDecided { by, .. } => Some(*by),
             _ => None,
         }
     }
 
-    /// The signature a decision carries, for the same nine kinds.
+    /// The signature a decision carries, for the same ten kinds.
     pub fn signed(&self) -> Option<&Signed> {
         match self {
             Event::HoldResolved { signed, .. }
@@ -554,7 +591,8 @@ impl Event {
             | Event::AgentRevoked { signed, .. }
             | Event::MergeApproved { signed, .. }
             | Event::PluginInstalled { signed, .. }
-            | Event::PluginPolicySet { signed, .. } => Some(signed),
+            | Event::PluginPolicySet { signed, .. }
+            | Event::ProgramDecided { signed, .. } => Some(signed),
             _ => None,
         }
     }
@@ -570,7 +608,8 @@ impl Event {
             | Event::AgentRevoked { signed, .. }
             | Event::MergeApproved { signed, .. }
             | Event::PluginInstalled { signed, .. }
-            | Event::PluginPolicySet { signed, .. } => *signed = value,
+            | Event::PluginPolicySet { signed, .. }
+            | Event::ProgramDecided { signed, .. } => *signed = value,
             _ => {}
         }
         self
@@ -926,6 +965,34 @@ mod tests {
                 format!(
                     r#"{{"kind":"skill.trusted","name":"draft-3","digest":"{}"}}"#,
                     h(9)
+                ),
+            ),
+            (
+                Event::ProgramDecided {
+                    program: d(11),
+                    stands: true,
+                    by: Resolution::Human,
+                    reason: ReasonCode::new("os.program_signed").unwrap(),
+                    signed: Signed::Unrecorded,
+                },
+                format!(
+                    r#"{{"kind":"program.decided","program":"{}","stands":true,"by":"human","reason":"os.program_signed","signed":"unrecorded"}}"#,
+                    h(11)
+                ),
+            ),
+            (
+                Event::RecordLinked {
+                    job: JobId::from_seq(4),
+                    task: d(12),
+                    program: d(11),
+                    record: d(13),
+                    outcome: ReasonCode::new("os.ok").unwrap(),
+                },
+                format!(
+                    r#"{{"kind":"record.linked","job":4,"task":"{}","program":"{}","record":"{}","outcome":"os.ok"}}"#,
+                    h(12),
+                    h(11),
+                    h(13)
                 ),
             ),
         ]

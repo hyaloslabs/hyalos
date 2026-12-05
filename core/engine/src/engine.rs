@@ -13,9 +13,10 @@ use hyalos_policy::{
 use hyalos_types::event::SCHEMA;
 use hyalos_types::snapshot::{STATE_VERSION, StateImage};
 use hyalos_types::{
-    AgentId, AgentName, Answer, CommitSha, Digest, Event, EventError, Grant, HoldId, InstallPolicy,
-    JobId, MergeMethod, OperatorKey, OperatorPublic, Origin, PluginName, PluginSource, ReasonCode,
-    Resolution, Schema, Signed, TaskId, Timestamp, Writers,
+    AgentId, AgentName, Answer, Attestation, CommitSha, CredentialTier, Digest, Event, EventError,
+    Grant, HoldId, InstallPolicy, JobId, JobOutcome, MergeMethod, OperatorKey, OperatorPublic,
+    Origin, PluginName, PluginSource, ReasonCode, Resolution, Schema, Signed, SubstrateName,
+    TaskId, Timestamp, Writers,
 };
 
 use crate::state::{Pruned, RuleViolation, State};
@@ -273,11 +274,25 @@ fn through_the_api(origin: Origin, event: &Event) -> Option<RuleViolation> {
         | Event::AgentRevoked { .. }
         | Event::MergeApproved { .. }
         | Event::PluginInstalled { .. }
-        | Event::PluginPolicySet { .. } => {
+        | Event::PluginPolicySet { .. }
+        | Event::ProgramDecided { .. }
+        | Event::RecordLinked { .. } => {
             Some(RuleViolation::ThroughTheEngineApi { kind: event.kind() })
         }
         _ => None,
     }
+}
+
+/// The record a hyalOS job's monitor wrote, as [`Engine::end_os_job`] links it (ADR-0148).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordLink {
+    /// The hyalOS task identity, not the v1 task.
+    pub task: Digest,
+    pub program: Digest,
+    /// The SHA-256 of the record file.
+    pub record: Digest,
+    /// The monitor's exit as a code: `os.ok`, `os.monitor_failed` or `os.monitor_signalled`.
+    pub outcome: ReasonCode,
 }
 
 /// The log together with the state projected from it.
@@ -603,15 +618,27 @@ impl Engine {
         at: Timestamp,
         events: &[(Origin, Event)],
     ) -> Result<Head, EngineError> {
-        if self.poisoned {
-            return Err(EngineError::Poisoned);
-        }
         if let Some(violation) = events.iter().find_map(|(o, e)| through_the_api(*o, e)) {
             return Err(EngineError::Rule(violation));
         }
+        self.write_retrying(at, |_| events.to_vec())
+    }
+
+    /// [`Engine::submit_all`] without the refusal of the kinds only an engine call writes, for the
+    /// calls that write them. `events` builds the sequence from the state as caught up, on each
+    /// attempt, so an event may name the sequence number another in the same write will have.
+    fn write_retrying(
+        &mut self,
+        at: Timestamp,
+        events: impl Fn(&State) -> Vec<(Origin, Event)>,
+    ) -> Result<Head, EngineError> {
+        if self.poisoned {
+            return Err(EngineError::Poisoned);
+        }
         for _ in 0..WRITE_ATTEMPTS {
             self.catch_up()?;
-            match self.write_all(self.stamp(at), events) {
+            let events = events(&self.state);
+            match self.write_all(self.stamp(at), &events) {
                 Err(EngineError::Log(LogError::Moved)) => continue,
                 written => return written,
             }
@@ -1136,6 +1163,82 @@ impl Engine {
                 signed: Signed::None,
             },
         )
+    }
+
+    /// Records the operator's decision that the hyalOS program with digest `program` may run from
+    /// this event on (`stands`), or no longer may (ADR-0148). Only a human decides, signed with the
+    /// operator's key (ADR-0070). Signing a program that stands, or revoking one that does not, is
+    /// refused, and nothing is written. `reason` is a short code, never free text.
+    pub fn decide_program(
+        &mut self,
+        at: Timestamp,
+        program: Digest,
+        stands: bool,
+        decider: Decider,
+        reason: ReasonCode,
+    ) -> Result<Head, EngineError> {
+        self.submit_checked(
+            at,
+            Origin::Engine,
+            Event::ProgramDecided {
+                program,
+                stands,
+                by: decider.resolution(),
+                reason,
+                signed: Signed::None,
+            },
+        )
+    }
+
+    /// Starts a hyalOS step (ADR-0148): `task.created` for `request`, then the job's `job.started`
+    /// on substrate `hyalos` with the `descriptor_held` tier, in one write, so no hyalOS task exists
+    /// without its job. The job is the returned one; its task is the event before it.
+    pub fn start_os_job(&mut self, at: Timestamp, request: Digest) -> Result<JobId, EngineError> {
+        let none =
+            ReasonCode::new("attestation.hyalos_record").unwrap_or_else(ReasonCode::unavailable);
+        let head = self.write_retrying(at, |state| {
+            let started = Event::JobStarted {
+                task: TaskId::from_seq(state.last_seq() + 1),
+                substrate: SubstrateName::new("hyalos").unwrap_or_else(SubstrateName::unrecorded),
+                credentials: CredentialTier::DescriptorHeld,
+                attestation: Attestation::None(none.clone()),
+            };
+            let created = Event::TaskCreated { request };
+            vec![(Origin::Engine, created), (Origin::Engine, started)]
+        })?;
+        Ok(JobId::from_seq(head.seq))
+    }
+
+    /// Ends hyalOS job `job` (ADR-0148): `job.ended` with `outcome` and `reason`, then, if the
+    /// monitor left a record, its `record.linked`, then `task.completed`, all in one write, so no
+    /// crash leaves an ended job with its task open. Only this call writes `record.linked`; the state
+    /// refuses a link for a job not started by [`Engine::start_os_job`] or linked already.
+    pub fn end_os_job(
+        &mut self,
+        at: Timestamp,
+        job: JobId,
+        outcome: JobOutcome,
+        reason: ReasonCode,
+        link: Option<RecordLink>,
+    ) -> Result<Head, EngineError> {
+        // A job this engine does not know is refused at its `job.ended`, before its task is named.
+        let jobs = self.state.jobs();
+        let task = jobs.get(&job).map_or(TaskId::from_seq(0), |j| j.task);
+        let mut events = vec![Event::JobEnded {
+            job,
+            outcome,
+            reason,
+        }];
+        events.extend(link.map(|l| Event::RecordLinked {
+            job,
+            task: l.task,
+            program: l.program,
+            record: l.record,
+            outcome: l.outcome,
+        }));
+        events.push(Event::TaskCompleted { task });
+        let events: Vec<_> = events.into_iter().map(|e| (Origin::Engine, e)).collect();
+        self.write_retrying(at, |_| events.clone())
     }
 
     /// The policy in force: the shipped baseline with the approved operator policy on top, or the

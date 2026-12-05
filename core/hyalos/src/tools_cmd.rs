@@ -4,8 +4,8 @@
 //!
 //! Operator decisions are not here, and no MCP tool makes one: approving, cancelling, merging,
 //! approving policy, issuing or revoking a credential and releasing an issue are commands of their
-//! own, behind the operator's passphrase (ADR-0012, ADR-0070). [`COMMANDS`] and [`DECISIONS`] are
-//! what the tests hold the server's tools to.
+//! own, behind the operator's passphrase (ADR-0012, ADR-0070), as are signing and revoking a hyalOS
+//! program (ADR-0148). [`COMMANDS`] and [`DECISIONS`] are what the tests hold the server's tools to.
 
 use std::process::ExitCode;
 
@@ -31,7 +31,7 @@ pub const COMMANDS: [(&str, &str); 6] = [
 pub const TASK_METHODS: [(&str, &str); 1] = [("stop", "tasks/cancel")];
 
 /// The operator's decisions, as commands. None of them is an MCP tool, or ever may be.
-pub const DECISIONS: [&str; 13] = [
+pub const DECISIONS: [&str; 15] = [
     "approve",
     "cancel",
     "release",
@@ -45,6 +45,8 @@ pub const DECISIONS: [&str; 13] = [
     "setup walk",
     "setup policy",
     "setup agent",
+    "os sign",
+    "os revoke",
 ];
 
 const USAGE: &str = "usage: hyalos tasks [--limit <n>] [--json]

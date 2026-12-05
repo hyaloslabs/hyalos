@@ -13,7 +13,7 @@ mod state;
 pub use approvals::{ApprovalError, Approvals, Unrecorded, approvals};
 pub use audit::{Audit, AuditError, Gap, audit};
 pub use engine::{
-    Compaction, Decider, Engine, EngineError, PolicyUnavailable, Reevaluation, Ruling,
+    Compaction, Decider, Engine, EngineError, PolicyUnavailable, RecordLink, Reevaluation, Ruling,
     pruned_archives, read_state, replay, replay_from, replay_with,
 };
 pub use learnings::{Learning, Learnings, Lesson, MAX_SOURCES, Source, learn, learnings};
