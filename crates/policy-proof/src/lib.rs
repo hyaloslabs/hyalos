@@ -28,7 +28,8 @@ pub struct Property {
     pub allowed_everywhere_but: &'static str,
 }
 
-/// The properties ADR-0008 lists, each as the region that must stay forbidden.
+/// The properties ADR-0008 lists, and those added with a baseline rule since (ADR-0103, ADR-0149),
+/// each as the region that must stay forbidden.
 pub const PROPERTIES: &[Property] = &[
     Property {
         name: "no write outside the job's own repo",
@@ -60,6 +61,11 @@ pub const PROPERTIES: &[Property] = &[
         name: "no irreversible action without an approval",
         allowed_everywhere_but: r#"permit (principal, action, resource)
             unless { action in Action::"irreversible" && !context.approved };"#,
+    },
+    Property {
+        name: "no hyalOS program runs unless the operator's decision on it stands",
+        allowed_everywhere_but: r#"permit (principal, action, resource)
+            unless { action == Action::"run_program" && !context.approved };"#,
     },
 ];
 

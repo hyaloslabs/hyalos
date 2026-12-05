@@ -278,4 +278,54 @@ mod tests {
             Err(LoadError::Shipped(_))
         ));
     }
+
+    /// 3.2 (ADR-0149): the program rule changes no request but `run_program`. With every operator
+    /// permit, the baseline without the rule and the shipped one answer every other action alike, over
+    /// every combination of the facts, and differ on an unsigned `run_program`.
+    #[test]
+    fn engine_3_2_the_program_rule_changes_no_request_but_run_program() -> Result<(), LoadError> {
+        use crate::shipped::{Action, BASELINE, JobFacts, PolicyRequest, TargetFacts};
+        use hyalos_types::Answer;
+        let open = "permit (principal, action, resource);";
+        let rule = BASELINE.find("// No hyalOS program runs");
+        assert!(rule.is_some(), "the program rule is in the baseline");
+        let before = Policies::load_with(&BASELINE[..rule.unwrap_or(BASELINE.len())], open)?;
+        let after = Policies::load_with(BASELINE, open)?;
+        assert_eq!(before.ids().len() + 1, after.ids().len());
+        let request = |action: Action, bits: u8| {
+            let bit = |n: u8| bits & (1 << n) != 0;
+            PolicyRequest {
+                action,
+                job: JobFacts {
+                    tainted: bit(0),
+                    repo: "o/r".into(),
+                    budget_tokens: 1_000,
+                },
+                target: TargetFacts {
+                    repo: if bit(1) { "o/r" } else { "x/y" }.into(),
+                    name: if bit(7) { "program" } else { "" }.into(),
+                    in_branch_prefix: bit(2),
+                    protected: bit(3),
+                },
+                approved: bit(4),
+                subscription_token: bit(5),
+                writers_only: bit(6),
+            }
+        };
+        for action in Action::ALL {
+            for bits in 0..=u8::MAX {
+                let asked = request(action, bits);
+                let (was, is) = (before.judge_request(&asked), after.judge_request(&asked));
+                if action != Action::RunProgram || asked.approved {
+                    assert_eq!(was, is, "{asked:?}");
+                } else {
+                    // Only an unsigned program is newly forbidden.
+                    assert_eq!(is.answer, Answer::Deny, "{asked:?}");
+                }
+            }
+        }
+        let unsigned = request(Action::RunProgram, 0);
+        assert_eq!(before.judge_request(&unsigned).answer, Answer::Allow);
+        Ok(())
+    }
 }

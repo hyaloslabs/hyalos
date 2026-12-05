@@ -95,11 +95,13 @@ pub fn permissions_for(actions: &BTreeSet<String>) -> Result<Permissions, MintEr
                 ("pull_requests", Access::Write),
             ],
             Action::UseTool | Action::DataFlow | Action::RequestHost | Action::SpendOverCap => &[],
-            // A release is a decision about a task, never a job's (ADR-0103).
+            // A release, or running a hyalOS program, is a decision about a task, never a job's
+            // (ADR-0103, ADR-0149).
             Action::ChangePolicy
             | Action::Publish
             | Action::ExportCredentials
-            | Action::ReleaseIssue => {
+            | Action::ReleaseIssue
+            | Action::RunProgram => {
                 return Err(MintError::Action(name.clone()));
             }
         };
@@ -654,6 +656,21 @@ mod tests {
                 Err(MintError::Action(refused.into())),
                 "{refused}"
             );
+        }
+    }
+
+    /// 3.3 (ADR-0149): running a hyalOS program is refused as a manifest action, as a release is,
+    /// alone or beside actions a token is minted for.
+    #[test]
+    fn engine_3_3_permissions_for_refuses_run_program_as_it_refuses_release_issue() {
+        for decision in ["release_issue", "run_program"] {
+            for asked in [actions(&[decision]), actions(&["read", "push", decision])] {
+                assert_eq!(
+                    permissions_for(&asked),
+                    Err(MintError::Action(decision.into())),
+                    "{decision}"
+                );
+            }
         }
     }
 

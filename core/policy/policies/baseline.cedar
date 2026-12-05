@@ -32,3 +32,9 @@ unless { context.writers_only && resource.repo == principal.repo };
 @id("baseline.irreversible_needs_approval")
 forbid (principal, action in Action::"irreversible", resource)
 unless { context.approved };
+
+// No hyalOS program runs, and no effect kind of one is asked, unless the operator's signed decision
+// on the program stands (ADR-0149).
+@id("baseline.program_needs_signature")
+forbid (principal, action == Action::"run_program", resource)
+unless { context.approved };
