@@ -55,6 +55,7 @@ fn the_shipped_schema_and_baseline_load_and_validate() -> Res {
             "baseline.tainted_no_subscription_token",
             "baseline.release_needs_writers",
             "baseline.irreversible_needs_approval",
+            "baseline.program_needs_signature",
         ]
     );
     assert!(BASELINE.contains("@id(\"baseline.write_own_repo\")"));
@@ -134,6 +135,7 @@ fn the_irreversible_tier_holds_what_adr_0012_names() {
         (Action::Push, Tier::Routine),
         (Action::Read, Tier::Routine),
         (Action::ReleaseIssue, Tier::Routine),
+        (Action::RunProgram, Tier::Routine),
     ] {
         assert_eq!(action.tier(), tier, "{}", action.id());
     }
@@ -237,6 +239,7 @@ fn each_baseline_rule_forbids_what_it_says_whatever_the_operator_permits() -> Re
         ("release to another repo", Action::ReleaseIssue, |r| {
             r.target.repo = "elsewhere/else".into()
         }),
+        ("a program no one signed", Action::RunProgram, |_| {}),
     ];
     for (what, action, breaks) in cases {
         let mut request = fine(action);
@@ -295,14 +298,14 @@ fn an_operator_policy_cannot_remove_or_take_the_place_of_a_baseline_policy() -> 
     "#;
     let policies = Policies::load(sneaky)?;
     let ids = policies.ids();
-    assert_eq!(ids.len(), 8);
+    assert_eq!(ids.len(), 9);
     for id in [
         "baseline.irreversible_needs_approval",
         "baseline.write_own_repo",
     ] {
         assert_eq!(ids.iter().filter(|i| *i == id).count(), 1, "{id}");
     }
-    assert_eq!(ids[6..], ["operator.0", "operator.1"]);
+    assert_eq!(ids[7..], ["operator.0", "operator.1"]);
     assert_eq!(answer(&policies, &fine(Action::Publish)), Answer::Deny);
     let mut elsewhere = fine(Action::Push);
     elsewhere.target.repo = "elsewhere/else".into();
@@ -431,4 +434,79 @@ fn the_schema_names_the_entity_types_the_engine_builds() -> Res {
         "{names:?}"
     );
     Ok(())
+}
+
+// ---- hyalOS programs (ADR-0149) ------------------------------------------------------------------
+
+/// A request about a hyalOS program as the engine asks it: a tainted job with no repo, the target
+/// `program` or `effect.<kind>`, and `approved` when the operator's decision on the program stands.
+fn program(name: &str, stands: bool) -> PolicyRequest {
+    PolicyRequest {
+        action: Action::RunProgram,
+        job: JobFacts {
+            tainted: true,
+            repo: String::new(),
+            budget_tokens: 0,
+        },
+        target: TargetFacts {
+            repo: String::new(),
+            name: name.into(),
+            in_branch_prefix: false,
+            protected: false,
+        },
+        approved: stands,
+        subscription_token: false,
+        writers_only: false,
+    }
+}
+
+/// 3.1: `run_program` is the fourteenth action and the second decision, in the routine tier, and the
+/// capability vocabulary leaves it out (C15).
+#[test]
+fn engine_3_1_run_program_is_the_fourteenth_action_and_the_second_decision() {
+    assert_eq!(Action::ALL.len(), 14);
+    assert_eq!(
+        Action::DECISIONS,
+        [Action::ReleaseIssue, Action::RunProgram]
+    );
+    assert_eq!(Action::from_id("run_program"), Some(Action::RunProgram));
+    assert_eq!(Action::RunProgram.id(), "run_program");
+    assert_eq!(Action::RunProgram.tier(), Tier::Routine);
+    assert!(SCHEMA.contains("action run_program in [routine]"));
+}
+
+/// S-02.5 and S-02.5.e1 (policy side): under an operator policy that permits every action, a
+/// program no one signed, or one whose signature was revoked, is still forbidden, for the program and
+/// for every effect kind. A standing one is allowed.
+#[test]
+fn engine_s_02_5_e1_policy_side_a_permit_all_policy_still_forbids_an_unsigned_program() -> Res {
+    let open = Policies::load(PERMIT_ALL)?;
+    for name in ["program", "effect.0", "effect.1", ""] {
+        let verdict = open.judge_request(&program(name, false));
+        assert_eq!(verdict.answer, Answer::Deny, "{name}");
+        assert_eq!(verdict.reason, codes::denied(), "{name}");
+        assert_eq!(answer(&open, &program(name, true)), Answer::Allow, "{name}");
+    }
+    // An operator rule named like the baseline's does not replace it.
+    let sneaky = Policies::load(
+        r#"@id("baseline.program_needs_signature")
+           permit (principal, action == Action::"run_program", resource);"#,
+    )?;
+    assert_eq!(answer(&sneaky, &program("program", false)), Answer::Deny);
+    assert_eq!(answer(&sneaky, &program("program", true)), Answer::Allow);
+    Ok(())
+}
+
+/// S-02.7 (policy side): no manifest can name `run_program`. The manifest grows no task field, and
+/// the capability vocabulary a manifest is checked against does not hold the action.
+#[test]
+fn engine_s_02_7_policy_side_no_manifest_can_name_run_program() {
+    use hyalos_types::capability::{Field, action};
+    assert!(!action::ALL.contains(&"run_program"));
+    assert!(!Field::Actions.accepts("run_program"));
+    assert!(
+        !Field::ALL
+            .iter()
+            .any(|f| f.asked_as() == Some("run_program"))
+    );
 }

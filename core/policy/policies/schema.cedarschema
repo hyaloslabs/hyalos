@@ -24,6 +24,7 @@ entity Target = {
 
 type Facts = {
   // The operator's signature on an approval event for this exact action was verified (ADR-0012).
+  // For `run_program`, the operator's signed decision on the program stands (ADR-0149).
   approved: Bool,
   // The request would use a subscription token (ADR-0005).
   subscription_token: Bool,
@@ -75,4 +76,9 @@ action export_credentials in [irreversible]
 // Releasing a held issue's text to the task's actor (ADR-0103). Routine only because the baseline
 // forbids it unless everyone who wrote the issue can write to the repository; no job holds it.
 action release_issue in [routine]
+  appliesTo { principal: [Job], resource: [Target], context: Facts };
+// Running a hyalOS program, or one effect kind its contract may touch, named by the target
+// (`program` or `effect.<kind>`) (ADR-0149). Routine only because the baseline forbids it unless the
+// operator's decision on the program stands; no job holds it.
+action run_program in [routine]
   appliesTo { principal: [Job], resource: [Target], context: Facts };

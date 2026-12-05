@@ -295,6 +295,17 @@ pub struct RecordLink {
     pub outcome: ReasonCode,
 }
 
+/// Whether a hyalOS program may run, as [`Engine::admit_program`] answers (ADR-0149).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// The operator's decision on the program stands, and the policy allows it and each kind.
+    Admitted,
+    /// No operator decision on the program stands, so it waits for the operator.
+    Unsigned,
+    /// The policy forbids it (`os.policy_forbids`) or cannot answer (`os.policy_unavailable`).
+    Forbidden(ReasonCode),
+}
+
 /// The log together with the state projected from it.
 #[derive(Debug)]
 pub struct Engine {
@@ -1003,6 +1014,51 @@ impl Engine {
             },
         )
         .map_err(|_| code("handle.refused"))
+    }
+
+    /// Whether hyalOS program `program`, whose contract may touch the effect kinds `may_touch`, may
+    /// run (ADR-0149). Cedar is asked `run_program` for the target `program` and for each kind as
+    /// `effect.<kind>`, with `approved` set to whether the operator's decision on the program stands,
+    /// so the baseline forbids an unsigned program under any operator policy. Who wrote the task's
+    /// data records is not asked. Writes nothing.
+    pub fn admit_program(&self, program: Digest, may_touch: &[u32]) -> Admission {
+        let code = |text: &str| ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable);
+        let Ok(policies) = self.policies() else {
+            return Admission::Forbidden(code("os.policy_unavailable"));
+        };
+        let programs = self.state.programs();
+        let stands = programs.iter().any(|p| p.program == program && p.stands);
+        let targets = std::iter::once("program".to_string())
+            .chain(may_touch.iter().map(|kind| format!("effect.{kind}")));
+        for name in targets {
+            let verdict = policies.judge_request(&PolicyRequest {
+                action: Action::RunProgram,
+                // A program runs over data anyone may have written (ADR-0147).
+                job: JobFacts {
+                    tainted: true,
+                    repo: String::new(),
+                    budget_tokens: 0,
+                },
+                target: TargetFacts {
+                    repo: String::new(),
+                    name,
+                    in_branch_prefix: false,
+                    protected: false,
+                },
+                approved: stands,
+                subscription_token: false,
+                writers_only: false,
+            });
+            // The first target is always `program`, so a program that does not stand stops here.
+            let refused = match verdict.answer {
+                _ if !stands => return Admission::Unsigned,
+                Answer::Allow => continue,
+                Answer::Deny => "os.policy_forbids",
+                Answer::Unknown => "os.policy_unavailable",
+            };
+            return Admission::Forbidden(code(refused));
+        }
+        Admission::Admitted
     }
 
     /// Records a human's approval to merge pull request `pr` of `repo` at commit `head`, by `method`,

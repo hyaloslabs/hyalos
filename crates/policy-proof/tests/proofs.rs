@@ -72,7 +72,7 @@ fn the_properties_fail_for_a_baseline_that_lacks_the_rule() -> Res {
         .split("\n\n")
         .filter(|b| b.contains("@id"))
         .collect();
-    assert_eq!(rules.len(), 6);
+    assert_eq!(rules.len(), 7);
     for removed in &rules {
         let weaker = BASELINE.replace(removed, "");
         let comparison = prover.compare(BASELINE, &weaker)?;

@@ -38,10 +38,11 @@ pub enum Action {
     SpendOverCap,
     ExportCredentials,
     ReleaseIssue,
+    RunProgram,
 }
 
 impl Action {
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 14] = [
         Action::Read,
         Action::Push,
         Action::OpenPr,
@@ -55,11 +56,12 @@ impl Action {
         Action::SpendOverCap,
         Action::ExportCredentials,
         Action::ReleaseIssue,
+        Action::RunProgram,
     ];
 
     /// The actions that are decisions about a task rather than capabilities a job holds: no manifest
-    /// names them, so the capability vocabulary does not either (ADR-0103).
-    pub const DECISIONS: [Action; 1] = [Action::ReleaseIssue];
+    /// names them, so the capability vocabulary does not either (ADR-0103, ADR-0149).
+    pub const DECISIONS: [Action; 2] = [Action::ReleaseIssue, Action::RunProgram];
 
     /// The action's name in the schema.
     pub fn id(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Action {
             Action::SpendOverCap => "spend_over_cap",
             Action::ExportCredentials => "export_credentials",
             Action::ReleaseIssue => "release_issue",
+            Action::RunProgram => "run_program",
         }
     }
 
@@ -94,7 +97,8 @@ impl Action {
             | Action::Comment
             | Action::UseTool
             | Action::DataFlow
-            | Action::ReleaseIssue => Tier::Routine,
+            | Action::ReleaseIssue
+            | Action::RunProgram => Tier::Routine,
             Action::RequestHost => Tier::Escalated,
             Action::Merge
             | Action::ChangePolicy
@@ -133,7 +137,8 @@ pub struct PolicyRequest {
     pub action: Action,
     pub job: JobFacts,
     pub target: TargetFacts,
-    /// The operator's signature on an approval for this action was verified.
+    /// The operator's signature on an approval for this action was verified, or, for `run_program`,
+    /// the operator's signed decision on the program stands (ADR-0149).
     pub approved: bool,
     /// The request would use a subscription token.
     pub subscription_token: bool,
