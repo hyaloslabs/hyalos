@@ -19,15 +19,28 @@
 //! `still` sleeps 5 seconds, writes the record and exits 0. [`Reaper`] kills whatever a test left,
 //! even when the test fails.
 //!
+//! Slice 8 adds v1's store: [`Machine::store_credentials`] writes `<config>/hyalos-os/bindings`,
+//! a made-up credential for each effect kind, `model.key` and `transport.key`. The stub's `live`
+//! also records its `/proc/<pid>/cmdline`, `ls -l` of its descriptors, and for each descriptor a
+//! `HYALOS_*_FD` variable names, the file it is open on, its `pos:` from `/proc/<pid>/fdinfo` and
+//! the SHA-256 of its contents, read through a second open; `effect` writes an effect body to the
+//! run directory. The stub `attest` answers `pinned`: it records its start, its descriptors, the
+//! `pos:` of its standard input and that input's SHA-256, then exits as `<root>/pinned` says (0 by
+//! default). With `<root>/quiet` neither stub reads any descriptor's contents. The tests of one file
+//! run one at a time, from the first machine each makes (8.2), so the descriptors one test's run
+//! hands its monitor can reach no other test's stub.
+//!
 //! The stub needs `/bin/sh` and `/proc`, and Slice 7's scenarios `setsid` and `perl`. Without them
 //! [`Machine::new`] fails.
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyalos::clock::SystemClock;
@@ -67,6 +80,16 @@ pub const STUB_RECORD_SHA256: &str =
 pub const STUB_REFUSAL: &str = "STUB-REFUSAL-TEXT";
 /// A string the inputs file holds. It must never reach the log.
 pub const CANARY: &str = "CANARY-7f3a";
+/// The made-up credentials in v1's store (Slice 8). Kind 1's is a Discord webhook URL, as the
+/// advisory-triage job's is. None of them may reach a process's environment, an argument or the log.
+pub const TOKEN_KIND0: &str = "TOKEN-KIND0-stub-4f1d2c";
+pub const TOKEN_KIND1: &str = "https://discord.example/api/webhooks/1/TOKEN-KIND1-stub-8a3e";
+pub const TRANSPORT_KEY: &str = "TOKEN-TRANSPORT-stub-6b0c";
+/// Kind 0's destination in the bindings; kind 1's is `discord`.
+pub const DESTINATION_KIND0: &str = "stub-owner/stub-repo#4242";
+/// What the stub's `effect` scenario writes as the effect body. It must never reach the log.
+pub const EFFECT_BODY: &str = "STUB-EFFECT-BODY-9d1c";
+
 /// The operator's permit for hyalOS programs and every effect kind.
 pub const PERMIT_PROGRAMS: &str =
     r#"permit (principal, action == Action::"run_program", resource);"#;
@@ -94,7 +117,18 @@ case "$1" in
     ;;
   task) cat 'ROOT/facts' ;;
   live)
-    { printf 'cwd %s\n' "$(readlink /proc/$$/cwd)"; printf 'pgrp %s\n' "$(cut -d' ' -f5 /proc/$$/stat)"; } >> 'ROOT/task-kernel.log'
+    {
+      printf 'cwd %s\n' "$(readlink /proc/$$/cwd)"; printf 'pgrp %s\n' "$(cut -d' ' -f5 /proc/$$/stat)"
+      printf 'cmdline %s\n' "$(tr '\0' ' ' < /proc/$$/cmdline)"
+      for v in HYALOS_BINDINGS_FD HYALOS_EFFECT_FD HYALOS_MODEL_FD HYALOS_TRANSPORT_FD; do
+        eval "n=\${$v:-}"
+        [ -n "$n" ] || continue
+        sum=-
+        [ -e 'ROOT/quiet' ] || sum=$(sha256sum < "/proc/$$/fd/$n" | cut -d' ' -f1)
+        printf 'fd %s %s %s %s\n' "$v" "$(sed -n 's/^pos:[[:space:]]*//p' "/proc/$$/fdinfo/$n")" "$sum" "$(readlink "/proc/$$/fd/$n")"
+      done
+      ls -l /proc/$$/fd | sed 's/^/lsfd /'
+    } >> 'ROOT/task-kernel.log'
     case "$(cat 'ROOT/live' 2>/dev/null)" in
       ok) printf 'STUB-RECORD\n' > "$4" ;;
       bare) ;;
@@ -106,6 +140,7 @@ case "$1" in
       link) ln -s "$3" "$4" ;;
       sleep|quick) exec setsid "$0" session "$@" ;;
       still) sleep 5; printf 'STUB-RECORD\n' > "$4" ;;
+      effect) printf 'STUB-RECORD\n' > "$4"; printf 'STUB-EFFECT-BODY-9d1c\n' > "$(dirname "$4")/effect-body" ;;
       *) exit 9 ;;
     esac
     ;;
@@ -124,6 +159,37 @@ case "$1" in
 esac
 "#;
 
+/// The stub `attest`: `pinned` records its start and its standard input, then exits as
+/// `<root>/pinned` says.
+const ATTEST: &str = r#"#!/bin/sh
+{
+  printf 'argv0 %s\n' "$0"; printf 'argv %s\n' "$*"; printf 'cmdline %s\n' "$(tr '\0' ' ' < /proc/$$/cmdline)"
+  tr '\0' '\n' < /proc/$$/environ | sed 's/^/env /'
+  printf 'pos %s\n' "$(sed -n 's/^pos:[[:space:]]*//p' /proc/$$/fdinfo/0)"
+  ls -l /proc/$$/fd | sed 's/^/lsfd /'
+  [ -e 'ROOT/quiet' ] || printf 'stdin %s\n' "$(sha256sum | cut -d' ' -f1)"
+} >> 'ROOT/attest.log'
+exit "$(cat 'ROOT/pinned' 2>/dev/null || echo 0)"
+"#;
+
+/// The tests of one file run one at a time (8.2): the first machine a test's thread makes takes this
+/// lock, and the thread holds it until it ends.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static HELD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+/// Takes [`SERIAL`] for this test's thread, unless it holds it already.
+fn serial() {
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        if held.is_none() {
+            *held = Some(SERIAL.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
+
 /// A temporary machine: `<root>/config` (v1's config directory), `<root>/data`, and the install
 /// directory `<root>/install` holding the stub `task-kernel`.
 pub struct Machine {
@@ -137,6 +203,7 @@ impl Machine {
     }
 
     pub fn new(name: &str) -> Res<Self> {
+        serial();
         for needed in [
             "/bin/sh",
             "/proc/self/environ",
@@ -287,7 +354,7 @@ impl Machine {
         std::fs::create_dir_all(self.ledger().join("ledger"))?;
         std::fs::set_permissions(self.ledger(), std::fs::Permissions::from_mode(0o700))?;
         private(&self.ledger().join("ledger-key.pem"), "STUB-LEDGER-KEY\n")?;
-        self.stub(&self.install().join("attest"), "#!/bin/sh\nexit 0\n")?;
+        self.stub(&self.install().join("attest"), ATTEST)?;
         let kernel = self.install().join("hyalos-kernel");
         std::fs::write(&kernel, "STUB-KERNEL\n")?;
         std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o644))?;
@@ -328,7 +395,8 @@ impl Machine {
     }
 
     /// What the stub's `live` does: `ok`, `bare` (exit 0, no record), `fail`, `fail-record`,
-    /// `signal`, or `fifo`, `dir` or `link` (a record the engine cannot read, exit 0).
+    /// `signal`, `fifo`, `dir` or `link` (a record the engine cannot read, exit 0), or `effect`
+    /// (the record, and [`EFFECT_BODY`] in the run directory's `effect-body`).
     pub fn live(&self, scenario: &str) -> Res {
         std::fs::write(self.root.join("live"), scenario)?;
         Ok(())
@@ -673,4 +741,124 @@ pub fn orphan(dir: &Path, leader: bool) -> Res<i32> {
         stat_of(pid).is_some_and(|s| !leader || s.2 == pid)
     })?;
     Ok(pid)
+}
+
+/// Slice 8: v1's store, and what the stubs saw of it.
+impl Machine {
+    /// `<config>/hyalos-os/`, v1's store for hyalOS (C7).
+    pub fn store(&self) -> PathBuf {
+        self.config().join("hyalos-os")
+    }
+
+    /// The credential file of effect kind `kind` in the store.
+    pub fn kind_file(&self, kind: u32) -> PathBuf {
+        self.store().join(format!("kind{kind}.token"))
+    }
+
+    /// Kind `kind`'s bindings line, with its newline, in today's format.
+    pub fn binding_line(&self, kind: u32) -> String {
+        let place = if kind == 0 {
+            DESTINATION_KIND0
+        } else {
+            "discord"
+        };
+        format!("{kind} {place} {}\n", self.kind_file(kind).display())
+    }
+
+    /// Writes v1's store, each file owner-only: `bindings` with a line for kinds 0 and 1, their
+    /// credentials, `model.key` (a made-up 108-byte bearer credential) and `transport.key`.
+    pub fn store_credentials(&self) -> Res {
+        let bindings = format!("{}{}", self.binding_line(0), self.binding_line(1));
+        private(&self.store().join("bindings"), &bindings)?;
+        private(&self.kind_file(0), &format!("{TOKEN_KIND0}\n"))?;
+        private(&self.kind_file(1), &format!("{TOKEN_KIND1}\n"))?;
+        private(
+            &self.store().join("model.key"),
+            &format!("{}\n", model_key()),
+        )?;
+        private(
+            &self.store().join("transport.key"),
+            &format!("{TRANSPORT_KEY}\n"),
+        )
+    }
+
+    /// Writes `text` to `path`, owner-only.
+    pub fn private(&self, path: &Path, text: &str) -> Res {
+        private(path, text)
+    }
+
+    /// Makes the stub `attest pinned` exit with `code`.
+    pub fn pinned(&self, code: i32) -> Res {
+        std::fs::write(self.root.join("pinned"), code.to_string())?;
+        Ok(())
+    }
+
+    /// With `quiet`, neither stub reads any descriptor's contents.
+    pub fn quiet(&self, quiet: bool) -> Res {
+        let flag = self.root.join("quiet");
+        if quiet {
+            std::fs::write(flag, "")?;
+        } else if flag.exists() {
+            std::fs::remove_file(flag)?;
+        }
+        Ok(())
+    }
+
+    /// What the stub `attest` recorded for each start, one block each.
+    pub fn attests(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("attest.log"))
+            .unwrap_or_default()
+            .split("argv0 ")
+            .filter(|start| !start.is_empty())
+            .map(|start| format!("argv0 {start}"))
+            .collect()
+    }
+}
+
+/// The made-up model credential: 108 bytes, a length `attest` pins (ADR-0141).
+pub fn model_key() -> String {
+    format!("TOKEN-MODEL-{}", "m".repeat(96))
+}
+
+/// The descriptors a `HYALOS_*_FD` variable named in one start of the stub: the variable, the
+/// descriptor's `pos:`, the SHA-256 of its contents (`-` when quiet) and the file it is open on.
+pub fn handed_of(start: &str) -> Vec<(String, String, String, String)> {
+    start
+        .lines()
+        .filter_map(|l| l.strip_prefix("fd "))
+        .filter_map(|l| {
+            let mut fields = l.splitn(4, ' ');
+            let mut next = || fields.next().map(String::from);
+            Some((next()?, next()?, next()?, next()?))
+        })
+        .collect()
+}
+
+/// The file each descriptor of one start is open on, from its `ls -l`: the number and the target.
+pub fn fds_of(start: &str) -> Vec<(String, String)> {
+    start
+        .lines()
+        .filter_map(|l| l.strip_prefix("lsfd "))
+        .filter_map(|l| {
+            let (left, target) = l.split_once(" -> ")?;
+            Some((
+                left.split_whitespace().next_back()?.to_string(),
+                target.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The lines of one start that say how it was started: its `$0`, arguments, command line and
+/// environment.
+pub fn started_lines(start: &str) -> String {
+    start
+        .lines()
+        .filter(|l| {
+            ["argv0 ", "argv ", "cmdline ", "env "]
+                .iter()
+                .any(|p| l.starts_with(*p))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
