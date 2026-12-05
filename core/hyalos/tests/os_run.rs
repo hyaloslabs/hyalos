@@ -2260,15 +2260,17 @@ fn engine_9_1_fetch_side_no_event_no_credential_and_exactly_c1s_environment() ->
         ["HOME=/nonexistent", "PATH=/usr/bin:/bin"]
     );
     // Standard input is `/dev/null`, and no descriptor the engine opened reached the connector:
-    // beyond its standard streams it holds only its shell's own open of the script.
+    // beyond its standard streams it holds only its shell's own open of the script, and the
+    // stub's own redirect into the file it records its descriptors in.
     let fds = fds_of(&sources);
     let null = ("0".to_string(), "/dev/null".to_string());
     assert!(fds.contains(&null), "{fds:?}");
     let (root, script) = (m.root.display().to_string(), m.source_bin());
     let script = script.display().to_string();
+    let record = m.root.join("source.fds").display().to_string();
     let ours: Vec<&(String, String)> = fds
         .iter()
-        .filter(|(_, t)| t.starts_with(&root) && *t != script)
+        .filter(|(_, t)| t.starts_with(&root) && *t != script && *t != record)
         .collect();
     assert!(ours.is_empty(), "{ours:?}");
     Ok(())
