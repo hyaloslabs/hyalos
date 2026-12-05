@@ -1,6 +1,6 @@
 # ADR-003: v1 is the control plane, and hyalOS runs its bounded steps
 
-**Status:** accepted (developer, 2026-11-22)
+**Status:** accepted (developer, 2026-11-22); amended by `hyalos-kernel-engine` ADR-003, each process receives only the credential it uses, and the monitor forwards each unread
 
 **Proposed by:** author (parent-level pass), after the developer confirmed that v1 and hyalOS are converging; accepted by the developer
 
