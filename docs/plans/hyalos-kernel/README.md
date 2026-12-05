@@ -189,3 +189,4 @@ diverged, using the deviations in every progress file._
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| ADR-003 named v1's reader step as the candidate first joint use of hyalOS and v1 | `hyalos-kernel-engine` replaced the reader step as the first joint use with the OSV advisory-triage job, run by `hyalos os fetch` and `hyalos os run`, and deferred the reader step to a follow-up issue (that pack's ADR-001) | `hyalos-kernel-engine` Slice 10 | A child pack should confirm a parent's candidate against what already runs end to end before it designs around it |

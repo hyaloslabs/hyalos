@@ -4,6 +4,8 @@ What Hyalos defends, against whom, and how. Every control below names the code t
 
 Where secrets live and what crosses each boundary: [data-flows.md](data-flows.md). How to report a vulnerability: [`SECURITY.md`](../../SECURITY.md).
 
+What the engine holds and trusts when it runs a hyalOS task as a step, and what it does not confine: [hyalos-engine-trust.md](hyalos-engine-trust.md).
+
 ## What we protect
 
 - **Secrets:** the engine's log key (`engine.key`), the operator's key (`operator.key`), model provider keys (`provider.keys`), the GitHub App key (`github-app.pem`), per-job forge tokens and agent credentials.
