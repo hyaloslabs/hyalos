@@ -3497,15 +3497,19 @@ fn engine_s_04_2_e1_monitor_side_ask_gets_numbers_not_credentials_or_a_key_path(
     let args = bound.read_seen("ask-args");
     let tool = bound.dir.join("ask").display().to_string();
     assert!(args.lines().any(|line| line == tool), "{args}");
-    for seen in [env, args] {
-        for secret in [
+    // A failure names which value leaked by its place in the list, never the value itself.
+    for (place, seen) in [("environment", env), ("arguments", args)] {
+        for (which, secret) in [
             MODEL_SECRET.trim(),
             TRANSPORT_SECRET.trim(),
             "madeUp",
             "transport.key",
             "model.key",
-        ] {
-            assert!(!seen.contains(secret), "{secret}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!seen.contains(secret), "value {which} is in ask's {place}");
         }
     }
 }
