@@ -1,6 +1,6 @@
 # ADR-0150: hyalOS is set up in v1's config directory: the settings file, the store layout and the ledger directory
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

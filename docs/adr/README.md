@@ -163,4 +163,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0147](0147-the-hyalos-outsider-rule.md) | The hyalOS outsider rule governs the task's author, not who wrote its inputs | Accepted |
 | [0148](0148-schema-27-signed-programs-and-linked-records.md) | Schema 27: the operator signs a hyalOS program, the engine links a job's record, and a hyalOS job holds its credentials by descriptor | Accepted |
 | [0149](0149-the-run-program-action-and-the-program-signature-rule.md) | Cedar admits a hyalOS program only when the operator's decision on it stands: the `run_program` action and `baseline.program_needs_signature` | Accepted |
-| [0150](0150-hyalos-is-set-up-in-v1s-config-directory.md) | hyalOS is set up in v1's config directory: the settings file, the install directory the engine starts hyalOS binaries from, the store layout and the ledger directory | Proposed |
+| [0150](0150-hyalos-is-set-up-in-v1s-config-directory.md) | hyalOS is set up in v1's config directory: the settings file, the install directory the engine starts hyalOS binaries from, the store layout and the ledger directory | Accepted |
