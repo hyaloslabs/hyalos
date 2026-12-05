@@ -13,7 +13,11 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::process::CommandExt,
+    },
+    path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -90,24 +94,119 @@ pub(crate) struct Attest {
 
 impl Attest {
     /// `None` unless the tool and every notary setting are configured.
-    pub(crate) fn from_env(record: &str) -> Option<Self> {
-        let tool = env::var("HYALOS_ATTEST")
-            .ok()
-            .filter(|tool| !tool.is_empty())?;
-        let settings = NOTARY_SETTINGS
+    pub(crate) fn from_env(record: &str, engine: bool) -> Option<Self> {
+        Self::from_vars(record, engine, |name| env::var(name).ok())
+    }
+
+    /// The same from the variables `var` finds. In engine mode the transport key comes on a
+    /// descriptor, so its path is neither needed nor passed on (5.6 of the engine plan).
+    pub(crate) fn from_vars(
+        record: &str,
+        engine: bool,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let set = |name: &str| var(name).filter(|value| !value.is_empty());
+        let tool = set("HYALOS_ATTEST")?;
+        let names = &NOTARY_SETTINGS[..NOTARY_SETTINGS.len() - usize::from(engine)];
+        let settings = names
             .iter()
-            .map(|name| {
-                Some((
-                    name.to_string(),
-                    env::var(name).ok().filter(|value| !value.is_empty())?,
-                ))
-            })
+            .map(|&name| Some((name.to_string(), set(name)?)))
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             tool,
             dir: format!("{record}.attest"),
             settings,
         })
+    }
+}
+
+/// The `HYALOS_*_FD` variables an engine-started monitor may be given, in `Handed`'s order.
+const HANDED: [&str; 4] = [
+    "HYALOS_BINDINGS_FD",
+    "HYALOS_EFFECT_FD",
+    "HYALOS_MODEL_FD",
+    "HYALOS_TRANSPORT_FD",
+];
+/// The refusal of a named descriptor that cannot be used.
+const NOT_HANDED: &str = "a descriptor the engine named is not an open regular file";
+
+/// What the engine hands a monitor it starts (C9 of `docs/plans/hyalos-kernel-engine`): the hyalOS
+/// ledger directory, and the files the `HYALOS_*_FD` variables name, adopted here and nowhere else.
+/// Only the bindings are ever read; each other file goes, unread, to the one tool that uses it.
+pub(crate) struct Handed {
+    pub(crate) ledger: PathBuf,
+    pub(crate) bindings: Option<File>,
+    pub(crate) effect: Option<File>,
+    pub(crate) model: Option<File>,
+    pub(crate) transport: Option<File>,
+}
+
+impl Handed {
+    /// Engine mode, which `HYALOS_LEDGER_DIR` turns on: the monitor leads a session of its own, closes
+    /// every descriptor above 2 that no variable names, and makes each named one close-on-exec, so
+    /// neither the machine runner nor `openssl` inherits one. `Ok(None)` on a hand run, which names
+    /// none of these variables.
+    pub(crate) fn take() -> Result<Option<Self>, String> {
+        let named = HANDED.map(|name| env::var(name).ok());
+        let Some(ledger) = env::var_os("HYALOS_LEDGER_DIR") else {
+            if named.iter().any(Option::is_some) {
+                return Err("a descriptor is named with no ledger directory".into());
+            }
+            return Ok(None);
+        };
+        // SAFETY: `setsid` takes no argument and changes only this process's session.
+        if unsafe { libc::setsid() } < 0 {
+            return Err("the monitor cannot lead a session of its own".into());
+        }
+        let mut fds = [None; 4];
+        for (fd, value) in fds.iter_mut().zip(&named) {
+            if let Some(value) = value {
+                let number = value.parse::<i32>().ok();
+                *fd = Some(
+                    number
+                        .filter(|n| *n > 2 && n.to_string() == *value)
+                        .ok_or(NOT_HANDED)?,
+                );
+            }
+        }
+        let mut kept: Vec<i32> = fds.iter().flatten().copied().collect();
+        kept.sort_unstable();
+        if kept.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(NOT_HANDED.into());
+        }
+        let mut low = 3;
+        for high in kept.iter().copied().chain([i32::MAX]) {
+            let (from, to) = (low as u32, (high - 1) as u32);
+            // SAFETY: a system call on integers. Nothing here owns a descriptor above 2 yet, and the
+            // named ones are left open.
+            if high > low && unsafe { libc::syscall(libc::SYS_close_range, from, to, 0u32) } != 0 {
+                return Err("the monitor cannot close the descriptors it was not named".into());
+            }
+            low = high.saturating_add(1);
+        }
+        let mut files = [None, None, None, None];
+        for (file, fd) in files.iter_mut().zip(fds) {
+            let Some(fd) = fd else { continue };
+            // SAFETY: a system call on an integer. It fails on a descriptor that is not open, and
+            // otherwise sets close-on-exec on it.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                return Err(NOT_HANDED.into());
+            }
+            // SAFETY: `fd` is open, one variable alone names it, and nothing else here owns it.
+            let adopted = unsafe { File::from_raw_fd(fd) };
+            if !adopted.metadata().is_ok_and(|meta| meta.is_file()) {
+                return Err(NOT_HANDED.into());
+            }
+            *file = Some(adopted);
+        }
+        let [bindings, effect, model, transport] = files;
+        Ok(Some(Self {
+            ledger: PathBuf::from(ledger),
+            bindings,
+            effect,
+            model,
+            transport,
+        }))
     }
 }
 
@@ -126,6 +225,9 @@ pub(crate) struct Live {
     /// The granted kind's tool and its open credential file, held from the bindings preflight until
     /// the tool has been waited for. `None` when the contract grants no kind.
     effect: Option<EffectTool>,
+    /// In engine mode, the model credential and the transport key the engine handed, which `ask`
+    /// gets on descriptors 3 and 4: both, or none. `None` on a hand run, whose tool finds its own.
+    handed: Option<Vec<File>>,
 }
 
 /// Waits until this clock reaches `second`. A clock that cannot be read, or a wait longer than
@@ -194,24 +296,33 @@ pub(crate) fn not_dumpable() -> Result<(), &'static str> {
         .ok_or("the monitor cannot make itself non-dumpable")
 }
 
-/// In the effect tool's process, between `fork` and `exec`: no core file, the credential on
-/// descriptor 3 and nothing else open above it (design §2.16 A3, A13). An `Err` stops the spawn,
-/// so nothing runs.
-fn hand_over(fd: i32) -> io::Result<()> {
+/// In a tool's process, between `fork` and `exec`: no core file, the handed files on descriptors 3
+/// and 4 in order, and nothing else open above them (design §2.16 A3, A13; C9 of
+/// `docs/plans/hyalos-kernel-engine`). Each is first copied above those numbers, so a file already
+/// at 3 or 4 is not lost to the other's placing. An `Err` stops the spawn, so nothing runs.
+fn hand_over(fds: &[i32]) -> io::Result<()> {
     let none = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: async-signal-safe system calls on integers and a local `rlimit`. `dup2` copies the
-    // credential onto descriptor 3, or `fcntl` clears its close-on-exec flag when it is already 3.
+    let above = 3 + fds.len() as i32;
+    let mut copies = [-1; 2];
+    // SAFETY: async-signal-safe system calls on integers and a local `rlimit` and array. `F_DUPFD`
+    // copies each file to a free number at or above `above`, `dup2` puts the copies on 3 and 4
+    // without close-on-exec, and `close_range` closes the copies and everything else above them.
     let done = unsafe {
         libc::setrlimit(libc::RLIMIT_CORE, &none) == 0
-            && if fd == 3 {
-                libc::fcntl(3, libc::F_SETFD, 0) == 0
-            } else {
-                libc::dup2(fd, 3) == 3
-            }
-            && libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) == 0
+            && fds.len() <= copies.len()
+            && fds.iter().zip(&mut copies).all(|(&fd, copy)| {
+                *copy = libc::fcntl(fd, libc::F_DUPFD, above);
+                *copy >= above
+            })
+            && copies
+                .iter()
+                .take(fds.len())
+                .zip(3..)
+                .all(|(&copy, place)| libc::dup2(copy, place) == place)
+            && libc::syscall(libc::SYS_close_range, above as u32, u32::MAX, 0u32) == 0
     };
     if done {
         Ok(())
@@ -220,16 +331,17 @@ fn hand_over(fd: i32) -> io::Result<()> {
     }
 }
 
-/// Runs a tool on one input. A file `handed` becomes the tool's descriptor 3: an effect's
-/// credential. `Err(failed)` when the tool could not be run, or when it or anything it started
-/// still holds its output at the limit.
+/// Runs a tool on one input. The files `handed` become the tool's descriptors 3 and 4: an effect's
+/// credential, or `ask`'s model credential and transport key. `Err(failed)` when the tool could
+/// not be run, or when it or anything it started still holds its output at the limit.
 fn run_tool(
     mut command: Command,
     input: &[u8],
-    handed: Option<&File>,
+    handed: &[&File],
     failed: Reason,
 ) -> Result<(bool, Vec<u8>), Reason> {
-    if let Some(fd) = handed.map(File::as_raw_fd) {
+    if !handed.is_empty() {
+        let fds: Vec<i32> = handed.iter().map(|file| file.as_raw_fd()).collect();
         #[cfg(test)]
         let broken = switch::BREAK_HANDOVER.with(std::cell::Cell::get);
         // SAFETY: the closure runs in the child before `exec` and makes only the async-signal-safe
@@ -240,7 +352,7 @@ fn run_tool(
                 if broken {
                     return Err(io::Error::from_raw_os_error(libc::EPERM));
                 }
-                hand_over(fd)
+                hand_over(&fds)
             })
         };
     }
@@ -331,7 +443,20 @@ impl Live {
             not_before: None,
             contract,
             effect,
+            handed: None,
         }
+    }
+
+    /// In engine mode, the model credential and the transport key `ask` is to get, taken from what
+    /// the engine handed: both, or neither, so neither can be taken for the other (C9).
+    pub(crate) fn handing(mut self, handed: Option<&mut Handed>) -> Self {
+        self.handed = handed.map(
+            |handed| match (handed.model.take(), handed.transport.take()) {
+                (Some(model), Some(transport)) => vec![model, transport],
+                _ => Vec::new(),
+            },
+        );
+        self
     }
 
     /// False when no notary is configured, and so the run must not start.
@@ -379,7 +504,14 @@ impl Live {
             .args(["ask", &file, &self.intent, &position])
             .args(typed.as_ref().map(|(canonical, _)| canonical))
             .envs(attest.settings.iter().map(|(name, value)| (name, value)));
-        let (succeeded, output) = run_tool(command, question, None, Reason::ModelUnavailable)?;
+        // In engine mode `ask` finds both keys on its descriptors and is given no path to either.
+        if self.handed.is_some() {
+            command
+                .env_remove("HYALOS_OPERATOR_TRANSPORT_KEY")
+                .envs([("HYALOS_MODEL_FD", "3"), ("HYALOS_TRANSPORT_FD", "4")]);
+        }
+        let handed: Vec<&File> = self.handed.iter().flatten().collect();
+        let (succeeded, output) = run_tool(command, question, &handed, Reason::ModelUnavailable)?;
         if !succeeded {
             return Err(refusal(&output));
         }
@@ -412,8 +544,7 @@ impl Live {
             .ok_or(Reason::EffectFailed)?;
         let mut command = Command::new(&tool.program);
         command.args(&tool.args).env_clear();
-        let (succeeded, said) =
-            run_tool(command, body, Some(&tool.credential), Reason::EffectFailed)?;
+        let (succeeded, said) = run_tool(command, body, &[&tool.credential], Reason::EffectFailed)?;
         let said = String::from_utf8(said).map_err(|_| Reason::EffectFailed)?;
         let receipt = said.strip_suffix('\n').unwrap_or(&said);
         let holds = match (kind, &tool.args[..]) {
@@ -446,5 +577,189 @@ pub(crate) mod switch {
         assert!(fd >= 0);
         // SAFETY: `fd` is a fresh descriptor that nothing else owns or closes.
         unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod engine_tests {
+    //! Slice 5 of `docs/plans/hyalos-kernel-engine`: the built monitor started as the engine starts
+    //! it (5.2, 5.4). A stand-in `openssl`, first on its `PATH`, notes what it was given and what
+    //! the monitor holds, then fails, so each run stops at the ledger's first use, before the
+    //! public log. No run here needs KVM.
+
+    use super::switch::inheritable;
+    use std::{
+        env, fs,
+        os::{
+            fd::AsRawFd,
+            unix::{fs::PermissionsExt, process::CommandExt},
+        },
+        path::PathBuf,
+        process::{Command, Output, Stdio},
+    };
+
+    /// A directory of its own, removed when dropped: `bin` holds the stand-in `openssl`, `ledger`
+    /// is the engine's ledger directory (a key file the monitor never reads, and `ledger/`), `run`
+    /// is where the monitor starts, and `seen` holds what the stand-in notes.
+    pub(crate) struct Engine {
+        pub(crate) dir: PathBuf,
+    }
+
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Engine {
+        pub(crate) fn new(label: &str) -> Self {
+            let dir = env::temp_dir().join(format!("hyalos-engine-{label}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            for sub in ["bin", "ledger/ledger", "run", "seen", "home"] {
+                fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            fs::write(dir.join("ledger/ledger-key.pem"), b"not a key").unwrap();
+            let openssl = dir.join("bin/openssl");
+            let script = format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" >> '{seen}/args'\n\
+                 echo $PPID > '{seen}/pid'\n\
+                 cut -d' ' -f6 /proc/$PPID/stat > '{seen}/session'\n\
+                 ls -l /proc/$PPID/fd > '{seen}/fds'\n\
+                 ls -l /proc/$$/fd > '{seen}/own'\n\
+                 grep '^flags:' /proc/$PPID/fdinfo/${{HYALOS_MODEL_FD:-0}} > '{seen}/flags'\n\
+                 exit 1\n",
+                seen = dir.join("seen").display()
+            );
+            fs::write(&openssl, script).unwrap();
+            fs::set_permissions(&openssl, fs::Permissions::from_mode(0o755)).unwrap();
+            Self { dir }
+        }
+
+        /// A private file of the test's own, open.
+        pub(crate) fn file(&self, name: &str) -> fs::File {
+            let path = self.dir.join(name);
+            fs::write(&path, b"made up").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::File::open(path).unwrap()
+        }
+
+        /// The built monitor's stub `live` run on the digest guest, from `run`, with an environment
+        /// of only `PATH` (the stand-in's directory first), `HYALOS_LEDGER_DIR` and `vars`, one given
+        /// empty being left out; as the leader of a process group of its own when `leader`.
+        pub(crate) fn run(&self, vars: &[(&str, String)], leader: bool) -> Output {
+            let monitor = env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("task-kernel");
+            assert!(monitor.exists(), "the monitor is not built");
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+            let inputs = self.dir.join("inputs");
+            let framed = crate::inputs::frame(&crate::contract_tests::digest_inputs());
+            fs::write(&inputs, framed).unwrap();
+            let mut command = Command::new(monitor);
+            command
+                .arg("live")
+                .arg(root.join("guest/digest-v5.wasm"))
+                .arg(&inputs)
+                .arg(self.dir.join("run/record.json"))
+                .args(["stub", "1"])
+                .current_dir(self.dir.join("run"))
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
+                )
+                .env("HYALOS_LEDGER_DIR", self.dir.join("ledger"))
+                .stdin(Stdio::null());
+            for (name, value) in vars {
+                if value.is_empty() {
+                    command.env_remove(name);
+                } else {
+                    command.env(name, value);
+                }
+            }
+            if leader {
+                command.process_group(0);
+            }
+            command.output().unwrap()
+        }
+
+        /// What the stand-in noted in `name`, or nothing.
+        pub(crate) fn seen(&self, name: &str) -> String {
+            fs::read_to_string(self.dir.join("seen").join(name)).unwrap_or_default()
+        }
+    }
+
+    /// What the monitor printed on standard error.
+    pub(crate) fn refusal(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stderr).trim().to_string()
+    }
+
+    /// The refusal at the stand-in `openssl`: the run got past every check before the ledger.
+    pub(crate) const AT_OPENSSL: &str = "refused: cannot read the operator's public key";
+
+    /// 5.2: a descriptor the engine names is close-on-exec in the monitor before it starts
+    /// anything, so `openssl` does not inherit it, nor would the machine runner a KVM run starts
+    /// later; the monitor still holds it. Only `live.rs` adopts it, and `UNSAFE_FILES` is unchanged
+    /// (`cargo xtask hyalos-unsafe`).
+    #[test]
+    fn engine_5_2_monitor_side_a_named_descriptor_is_close_on_exec_and_openssl_lacks_it() {
+        let engine = Engine::new("5-2");
+        let named = inheritable(&engine.file("named-model"));
+        let output = engine.run(&[("HYALOS_MODEL_FD", named.as_raw_fd().to_string())], false);
+        drop(named);
+        assert_eq!(refusal(&output), AT_OPENSSL);
+        assert!(
+            engine.seen("fds").contains("named-model"),
+            "the monitor let it go"
+        );
+        assert!(
+            !engine.seen("own").contains("named-model"),
+            "openssl inherited it"
+        );
+        let flags = engine.seen("flags");
+        let flags =
+            u32::from_str_radix(flags.trim().trim_start_matches("flags:").trim(), 8).unwrap();
+        assert_ne!(flags & libc::O_CLOEXEC as u32, 0, "not close-on-exec");
+    }
+
+    /// 5.4: in engine mode the monitor leads a session of its own, and holds no descriptor above 2
+    /// that no variable names. Started as a process group's leader, which cannot call `setsid`, it
+    /// exits 1 before anything else.
+    #[test]
+    fn engine_5_4_monitor_side_setsid_comes_first_and_unnamed_descriptors_are_closed() {
+        let engine = Engine::new("5-4");
+        let named = inheritable(&engine.file("named-effect"));
+        let stray = inheritable(&engine.file("stray-file"));
+        let vars = [("HYALOS_EFFECT_FD", named.as_raw_fd().to_string())];
+        let output = engine.run(&vars, false);
+        assert_eq!(refusal(&output), AT_OPENSSL);
+        let fds = engine.seen("fds");
+        assert!(
+            fds.contains("named-effect") && !fds.contains("stray-file"),
+            "{fds}"
+        );
+        assert_eq!(
+            engine.seen("session"),
+            engine.seen("pid"),
+            "no session of its own"
+        );
+        let _ = fs::remove_file(engine.dir.join("seen/args"));
+        let output = engine.run(&vars, true);
+        drop((named, stray));
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            refusal(&output),
+            "refused: the monitor cannot lead a session of its own"
+        );
+        assert_eq!(
+            engine.seen("args"),
+            "",
+            "the refused monitor started openssl"
+        );
     }
 }

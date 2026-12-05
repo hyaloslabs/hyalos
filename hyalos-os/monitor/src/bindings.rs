@@ -2,12 +2,15 @@
 //! destination and the credential file each effect kind uses. A contract names only a kind. Only a
 //! real run whose contract grants a kind reads this file, before the guest loads. It opens that one
 //! kind's credential file and checks it with `fstat`, and never reads a byte of it: the kind's tool,
-//! found beside the monitor, reads it from descriptor 3.
+//! found beside the monitor, reads it from descriptor 3. An engine-started monitor is handed the
+//! granted kind's one line and its credential, open, instead (C9 of
+//! `docs/plans/hyalos-kernel-engine`), and never opens the path that line names (ADR-011).
 
+use crate::live::Handed;
 use hyalos_audit::{CHAT, Contract, KINDS, NOTIFY};
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Read, Seek},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -99,16 +102,26 @@ fn guarded(meta: &fs::Metadata, uid: u32, root: bool) -> bool {
     meta.mode() & 0o022 == 0 && (meta.uid() == uid || root && meta.uid() == 0)
 }
 
-/// The whole bindings file under `home`, read from the descriptor it was checked on (A5).
-fn read_bindings(home: &str, uid: u32) -> Option<Vec<Binding>> {
-    let path = Path::new(home).join(BINDINGS);
-    let dir = fs::symlink_metadata(path.parent()?).ok()?;
-    let file = open(&path, 0).ok()?;
+/// The whole bindings file, read from the descriptor it was checked on (A5): the one under `home`
+/// on a hand run, or the one the engine handed, which has no directory to check.
+fn read_bindings(from: Result<&str, File>, uid: u32) -> Option<Vec<Binding>> {
+    let (mut file, dir_ok) = match from {
+        Ok(home) => {
+            let path = Path::new(home).join(BINDINGS);
+            let dir = fs::symlink_metadata(path.parent()?).ok()?;
+            (
+                open(&path, 0).ok()?,
+                dir.is_dir() && guarded(&dir, uid, false),
+            )
+        }
+        Err(handed) => (handed, true),
+    };
     let meta = file.metadata().ok()?;
-    if !(dir.is_dir() && guarded(&dir, uid, false) && meta.is_file() && guarded(&meta, uid, false))
-    {
+    if !(dir_ok && meta.is_file() && guarded(&meta, uid, false)) {
         return None;
     }
+    // The engine wrote its copy before handing it over, so it is read from its start.
+    file.rewind().ok()?;
     let mut text = Vec::new();
     file.take(MAX_BINDINGS + 1).read_to_end(&mut text).ok()?;
     parse(&text).filter(|_| text.len() as u64 <= MAX_BINDINGS)
@@ -130,11 +143,34 @@ pub(crate) fn prepare(
     home: &str,
     exe_dir: &Path,
 ) -> Result<Option<EffectTool>, String> {
+    prepare_from(contract, home, None, exe_dir)
+}
+
+/// The same preflight on what the engine handed: the bindings line and the credential file. The
+/// credential path the line names is never opened.
+pub(crate) fn prepare_handed(
+    contract: &Contract,
+    handed: &mut Handed,
+    exe_dir: &Path,
+) -> Result<Option<EffectTool>, String> {
+    prepare_from(contract, "", Some(handed), exe_dir)
+}
+
+fn prepare_from(
+    contract: &Contract,
+    home: &str,
+    mut handed: Option<&mut Handed>,
+    exe_dir: &Path,
+) -> Result<Option<EffectTool>, String> {
     let Some(&kind) = contract.may_touch.first() else {
         return Ok(None);
     };
     let uid = effective_uid().ok_or(UNUSABLE)?;
-    let bindings = read_bindings(home, uid).ok_or(UNUSABLE)?;
+    let from = match handed.as_mut() {
+        Some(handed) => Err(handed.bindings.take().ok_or(UNUSABLE)?),
+        None => Ok(home),
+    };
+    let bindings = read_bindings(from, uid).ok_or(UNUSABLE)?;
     let binding = bindings
         .into_iter()
         .find(|b| b.kind == kind)
@@ -151,8 +187,11 @@ pub(crate) fn prepare(
         ));
     }
     let usable = |m: fs::Metadata| m.is_file() && m.len() > 0 && m.mode() & 0o077 == 0;
-    let credential = open(&binding.path, 0)
-        .ok()
+    let credential = match handed {
+        Some(handed) => handed.effect.take(),
+        None => open(&binding.path, 0).ok(),
+    };
+    let credential = credential
         .filter(|file| file.metadata().is_ok_and(usable))
         .ok_or_else(|| format!("effect kind {kind}'s credential file is not usable"))?;
     Ok(Some(EffectTool {

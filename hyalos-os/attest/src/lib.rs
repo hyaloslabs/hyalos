@@ -886,7 +886,8 @@ pub mod link {
             Self::from_der(read_private(path, 4096)?.context("no transport key at that path")?)
         }
 
-        fn from_der(der: Vec<u8>) -> Result<Self> {
+        /// A key from its DER bytes, as the monitor hands it in engine mode.
+        pub fn from_der(der: Vec<u8>) -> Result<Self> {
             let pair = KeyPair::try_from(der.as_slice())
                 .map_err(|_| anyhow!("cannot use a transport key"))?;
             let params = CertificateParams::new(vec![LINK_NAME.to_string()])

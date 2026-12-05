@@ -59,14 +59,22 @@ impl Ledger {
             ])?;
             Command::new("chmod").args(["600", path]).status().ok()?;
         }
+        Some(Self::at(PathBuf::from(dir), key))
+    }
+
+    /// The engine's ledger directory (C9 of `docs/plans/hyalos-kernel-engine`): the key
+    /// `<dir>/ledger-key.pem` and the links in `<dir>/ledger`, both made by `ledger-init`. No key is
+    /// made here and `HOME` is not read, so a directory without them does not open.
+    pub(crate) fn open_engine(dir: &Path) -> Option<Self> {
+        let (links, key) = (dir.join("ledger"), dir.join("ledger-key.pem"));
+        (links.is_dir() && key.is_file()).then(|| Self::at(links, key))
+    }
+
+    fn at(dir: PathBuf, key: PathBuf) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(30))
             .build();
-        Some(Self {
-            dir: PathBuf::from(dir),
-            key,
-            agent,
-        })
+        Self { dir, key, agent }
     }
 
     fn public_key(&self) -> Option<String> {

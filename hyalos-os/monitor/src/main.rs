@@ -789,6 +789,9 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "live" => {
+            // An engine-started run (C9 of docs/plans/hyalos-kernel-engine) is set up before
+            // anything else. A hand run names none of the engine's variables and gets `None`.
+            let mut handed = live::Handed::take()?;
             // Any other form is refused here, before an input is read, a notary reached or a link
             // written. A real run names the effect kind it expects, or `none`; a stub run, `stub` and
             // its seed. `expected` is `None` for a stub run.
@@ -833,7 +836,11 @@ fn main_inner() -> Result<bool, String> {
                     );
                 }
                 if let Some(&kind) = contract.may_touch.first() {
-                    let home = env::var("HOME").map_err(|_| "no home")?;
+                    // The engine hands the bindings line and the credential, and `HOME` is not read.
+                    let home = match handed {
+                        Some(_) => String::new(),
+                        None => env::var("HOME").map_err(|_| "no home")?,
+                    };
                     let exe_dir = env::current_exe()
                         .ok()
                         .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -841,7 +848,10 @@ fn main_inner() -> Result<bool, String> {
                             format!("effect kind {kind}'s tool is not installed beside the monitor")
                         })?;
                     live::not_dumpable()?;
-                    tool = bindings::prepare(&contract, &home, &exe_dir)?;
+                    tool = match handed.as_mut() {
+                        Some(handed) => bindings::prepare_handed(&contract, handed, &exe_dir)?,
+                        None => bindings::prepare(&contract, &home, &exe_dir)?,
+                    };
                 }
             }
             // A host that cannot start the machine runner refuses here, before any chain link.
@@ -854,11 +864,14 @@ fn main_inner() -> Result<bool, String> {
                 None => Mode::Record { seed },
                 // Every model call goes through the customer's notary, and its presentation is
                 // kept beside the record. With no notary configured, the run is refused.
-                Some(_) => Mode::Live(live::Live::new(
-                    live::Attest::from_env(arg(4)?),
-                    Some(contract),
-                    tool,
-                )),
+                Some(_) => Mode::Live(
+                    live::Live::new(
+                        live::Attest::from_env(arg(4)?, handed.is_some()),
+                        Some(contract),
+                        tool,
+                    )
+                    .handing(handed.as_mut()),
+                ),
             };
             // Room for the contract's every question at the measured call time, and for every
             // data record's call to take its whole 35-second limit (S-08.3).
@@ -867,9 +880,16 @@ fn main_inner() -> Result<bool, String> {
                 Backend::Kvm { kernel, .. } => Backend::Kvm { kernel, limit },
                 other => other,
             };
-            // Commit to the run before it happens, and to its outcome after, in the public chain.
-            let home = env::var("HOME").map_err(|_| "no home")?;
-            let ledger = ledger::Ledger::open("ledger", &home).ok_or("cannot open the ledger")?;
+            // Commit to the run before it happens, and to its outcome after, in the public chain:
+            // the engine's ledger directory, or on a hand run `ledger` here and a key under `HOME`.
+            let ledger = match &handed {
+                Some(handed) => ledger::Ledger::open_engine(&handed.ledger),
+                None => {
+                    let home = env::var("HOME").map_err(|_| "no home")?;
+                    ledger::Ledger::open("ledger", &home)
+                }
+            }
+            .ok_or("cannot open the ledger")?;
             // Exactly 32 bytes: reading the device to its end never finishes and eats all memory.
             let mut salt = [0u8; 32];
             fs::File::open("/dev/urandom")
