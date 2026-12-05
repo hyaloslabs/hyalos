@@ -45,6 +45,30 @@ An answer holds `schema`, `question_sha256`, `label`, `model`, `response_id` and
 - **Version 4:** the SHA-256, in 64 lowercase hex characters, over the tag `hyalos.task/4`, the profile name's byte length as 8 big-endian bytes, the profile name, then the guest hash and inputs framed as in version 2. It was what a customer authorised for a new run until `hyalos.abi/2` was pinned.
 - **Version 5:** version 4's frame under the tag `hyalos.task/5`, over every input record, the contract and any code records included, so one changed byte of any of them changes the identity. `task-kernel task <guest> <inputs>` prints it on its first line and the guest hash on its second, for inputs whose record 0 is the task's contract.
 
+## Program digest
+
+A program is the guest, the contract (input record 0) and the contract's `code` records. Its data records are not part of it. The program digest is what an operator signs, so a run over freshly fetched data records keeps its signature, and one changed byte of the guest, the contract or a code record makes it another program.
+
+It is the SHA-256, in 64 lowercase hex characters, over the tag `hyalos.program/1` (16 bytes, no terminator), then version 5's frame over the first `1 + code` input records: the profile name's byte length as 8 big-endian bytes, the profile name (`hyalos.profile/2` for a new run), the guest hash as 32 raw bytes, the record count `1 + code` as 8 big-endian bytes, then each record's length as 8 big-endian bytes and its bytes. A contract that does not parse, or inputs holding fewer than `1 + code` records, have no program digest.
+
+With the guest hash in `$G` as `\x` escapes and the contract in `$C`, a contract of 125 bytes naming one code record `c` has this digest:
+
+```sh
+printf "hyalos.program/1\0\0\0\0\0\0\0\x10hyalos.profile/2$G\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\x7d$C\0\0\0\0\0\0\0\x01c" | sha256sum
+```
+
+`task-kernel task <guest> <inputs>` prints five lines, in this order, and nothing else:
+
+```text
+<task identity>
+guest <guest hash>
+program <program digest>
+may_touch <kind>
+questions <n>
+```
+
+`may_touch` is the one effect kind the contract grants, or `none`. `questions` is its question limit. For a contract that does not parse, or one that grants more than one kind, which a live run refuses, it exits 1 and prints nothing on standard output.
+
 ## The chain
 
 Each link is one signed JSON entry in the public log. A link's hash is the SHA-256 of its bytes.
