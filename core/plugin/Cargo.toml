@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 # The WASM host (S6.1, ADR-0087). Pinned exactly; no WASI, no default features: a plugin reaches the
 # world only through the host imports its capabilities grant.
-wasmtime = { version = "=50.0.2", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
 hyalos-types = { path = "../types" }
 # Error text (ADR-0126). A proc-macro: it writes the Display and Error impls at build time.
 thiserror = "2"
