@@ -15,7 +15,7 @@ ADR-005 says "a run over inputs that differ from those authorised is refused by 
 
 ## Decision
 
-A run over inputs other than those the customer authorised is served by the notary and refused by the audit, whose check finds that the notary's signed ticket names another task. The notary does not see the run's inputs, so an effect may already have been sent. Refusing before serving is a planned hyalOS change (hyalOS follow-up issue). S-07.5.e2 is proven at the hyalOS level by a test on the local-notary world.
+A run over inputs other than those the customer authorised is served by the notary and refused by the audit, whose check finds that the notary's signed ticket names another task. The notary does not see the run's inputs, so an effect may already have been sent. Refusing before serving is a planned hyalOS change (#611). S-07.5.e2 is proven at the hyalOS level by a test on the local-notary world.
 
 ## Consequences
 
