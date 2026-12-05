@@ -173,3 +173,29 @@ fn connectors_s_10_3_e1_monitor_tampered_audit_fails() {
     assert!(output.stdout.is_empty(), "no statement of proof");
     assert_eq!(stderr(&output), TAMPERED_AUDIT);
 }
+
+/// S-09.4.e1 of `docs/plans/hyalos-kernel-engine`: started by hand with none of the engine's
+/// variables, `task-kernel` still replays the committed record identically and audits it, and the
+/// record with one body byte changed fails both.
+#[test]
+fn engine_s_09_4_e1_monitor_side_the_committed_record_replays_by_hand_with_no_engine_variable() {
+    let set: Vec<String> = task_kernel()
+        .get_envs()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(set, ["HOME", "PATH"]);
+    let replayed = replay(&evidence("live.record"));
+    assert_eq!(
+        replayed.stdout,
+        b"replay identical\n",
+        "{}",
+        stderr(&replayed)
+    );
+    assert!(audit(&evidence("live.record")).status.success());
+    let tampered = Tampered::new("engine-s-09-4-e1");
+    assert_eq!(
+        stderr(&replay(&tampered.record())),
+        "refused: ReplayDiverged"
+    );
+    assert_eq!(stderr(&audit(&tampered.record())), TAMPERED_AUDIT);
+}

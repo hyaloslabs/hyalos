@@ -3214,3 +3214,367 @@ pub(crate) mod golden_v5 {
         assert_eq!(bound.read_seen("started"), "", "the tool was started");
     }
 }
+
+// Slice 5 of docs/plans/hyalos-kernel-engine: the monitor as the engine starts it, given its ledger
+// directory and its descriptors (C9). No run here needs KVM or reaches the public log.
+
+use crate::live::Handed;
+use crate::live::engine_tests::{AT_OPENSSL, Engine, refusal};
+use crate::live::switch::inheritable;
+
+/// A FIFO at a path that must never be opened, and a thread blocked opening it for writing: the
+/// kernel wakes that thread when anything opens the FIFO for reading, however briefly.
+pub(crate) struct Probe {
+    path: PathBuf,
+    waiting: std::thread::JoinHandle<()>,
+}
+
+impl Probe {
+    pub(crate) fn new(path: &Path) -> Self {
+        let made = Command::new("mkfifo").arg(path).status();
+        assert!(
+            made.is_ok_and(|status| status.success()),
+            "mkfifo is needed"
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let at = path.to_path_buf();
+        let waiting = std::thread::spawn(move || {
+            send.send(fs::read_link("/proc/thread-self").unwrap())
+                .unwrap();
+            let _ = fs::OpenOptions::new().write(true).open(at);
+        });
+        let stat = Path::new("/proc")
+            .join(receive.recv().unwrap())
+            .join("stat");
+        let blocked = (0..250).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            fs::read_to_string(&stat).is_ok_and(|text| {
+                text.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('S'))
+            })
+        });
+        assert!(blocked, "the probe's thread never waited in open");
+        Self {
+            path: path.to_path_buf(),
+            waiting,
+        }
+    }
+
+    /// Fails if anything opened the FIFO while the thread waited, after waking the thread itself.
+    pub(crate) fn assert_unopened(self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::thread::sleep(Duration::from_millis(100));
+        let opened = self.waiting.is_finished();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.path);
+        self.waiting.join().unwrap();
+        drop(reader);
+        assert!(!opened, "{} was opened", self.path.display());
+    }
+}
+
+/// 5.1: a named descriptor that is not open, not a regular file, not a number above 2, or named
+/// by two variables, refuses the run with exit 1 before anything starts, as does a descriptor named
+/// with no ledger directory. The same file named once is taken.
+#[test]
+fn engine_5_1_monitor_side_a_named_descriptor_that_is_not_an_open_regular_file_is_refused() {
+    use std::os::fd::AsRawFd;
+    let engine = Engine::new("5-1");
+    let directory = inheritable(&fs::File::open(&engine.dir).unwrap());
+    let model = inheritable(&engine.file("model"));
+    let (directory_fd, model_fd) = (
+        directory.as_raw_fd().to_string(),
+        model.as_raw_fd().to_string(),
+    );
+    for vars in [
+        vec![("HYALOS_MODEL_FD", "999".to_string())],
+        vec![("HYALOS_TRANSPORT_FD", directory_fd)],
+        vec![("HYALOS_BINDINGS_FD", "2".to_string())],
+        vec![("HYALOS_EFFECT_FD", "x".to_string())],
+        vec![
+            ("HYALOS_MODEL_FD", model_fd.clone()),
+            ("HYALOS_TRANSPORT_FD", model_fd.clone()),
+        ],
+    ] {
+        let output = engine.run(&vars, false);
+        assert_eq!(output.status.code(), Some(1), "{vars:?}");
+        assert_eq!(
+            refusal(&output),
+            "refused: a descriptor the engine named is not an open regular file",
+            "{vars:?}"
+        );
+        assert_eq!(engine.seen("args"), "", "openssl was started");
+    }
+    let unnamed = [
+        ("HYALOS_LEDGER_DIR", String::new()),
+        ("HYALOS_MODEL_FD", model_fd.clone()),
+    ];
+    let output = engine.run(&unnamed, false);
+    assert_eq!(
+        refusal(&output),
+        "refused: a descriptor is named with no ledger directory"
+    );
+    let output = engine.run(&[("HYALOS_MODEL_FD", model_fd)], false);
+    drop((directory, model));
+    assert_eq!(refusal(&output), AT_OPENSSL);
+}
+
+/// 5.3: with `HYALOS_LEDGER_DIR` the ledger is `<dir>/ledger-key.pem` and `<dir>/ledger`, and
+/// `HOME` is not read: with no `HOME` at all the run reaches the ledger and stops at the stand-in
+/// `openssl`, before the public log. A ledger directory with no key does not open, and no key is
+/// made.
+#[test]
+fn engine_5_3_monitor_side_the_ledger_is_the_engines_directory_and_no_key_is_made() {
+    let engine = Engine::new("5-3");
+    let output = engine.run(&[], false);
+    assert_eq!(refusal(&output), AT_OPENSSL);
+    let key = engine.dir.join("ledger/ledger-key.pem");
+    assert_eq!(
+        engine.seen("args"),
+        format!("pkey\n-in\n{}\n-pubout\n", key.display())
+    );
+    assert!(
+        !engine.dir.join("run/ledger").exists(),
+        "a hand run's ledger"
+    );
+    fs::remove_file(&key).unwrap();
+    fs::remove_file(engine.dir.join("seen/args")).unwrap();
+    let output = engine.run(&[], false);
+    assert_eq!(refusal(&output), "refused: cannot open the ledger");
+    assert_eq!(engine.seen("args"), "", "openssl was started");
+    assert!(!key.exists(), "a key was made");
+}
+
+/// S-09.4.e2: a hand `live` run, given no engine variable, keeps today's defaults: no session of
+/// its own, the ledger `ledger` where it starts, and the key
+/// `~/.config/hyalos-spike/ledger-key.pem`, made on first use. The stand-in `openssl` fails to
+/// make it, so the run stops there; with no `HOME` it stops where it always has.
+#[test]
+fn engine_s_09_4_e2_monitor_side_a_hand_run_keeps_the_hyalos_spike_defaults() {
+    let engine = Engine::new("s-09-4-e2");
+    let home = engine.dir.join("home");
+    let hand = [
+        ("HYALOS_LEDGER_DIR", String::new()),
+        ("HOME", home.display().to_string()),
+    ];
+    let output = engine.run(&hand, false);
+    assert_eq!(refusal(&output), "refused: cannot open the ledger");
+    let key = home.join(".config/hyalos-spike/ledger-key.pem");
+    assert_eq!(
+        engine.seen("args"),
+        format!(
+            "genpkey\n-algorithm\nEC\n-pkeyopt\nec_paramgen_curve:P-256\n-out\n{}\n",
+            key.display()
+        )
+    );
+    assert!(engine.dir.join("run/ledger").is_dir());
+    assert_ne!(
+        engine.seen("session"),
+        engine.seen("pid"),
+        "a hand run made a session"
+    );
+    let output = engine.run(&[("HYALOS_LEDGER_DIR", String::new())], false);
+    assert_eq!(refusal(&output), "refused: no home");
+}
+
+/// Kind `0`'s run of `github_run`, with its bindings line and credential handed as the engine
+/// hands them: the line alone in a file of its own, naming `named` as the credential's path, and
+/// the token opened from another path.
+fn handed_effect(bound: &Bound, named: &Path) -> Result<Transcript, Reason> {
+    bound.github_tool(RECEIPT);
+    let line = bound.dir.join("handed-bindings");
+    let text = format!("0 owner/repo#7 {}\n", named.display());
+    write_mode(&line, text.as_bytes(), 0o600);
+    let token = bound.dir.join("handed-token");
+    write_mode(&token, format!("{TOKEN}\n").as_bytes(), 0o600);
+    let mut handed = Handed {
+        ledger: PathBuf::new(),
+        bindings: Some(fs::File::open(&line).unwrap()),
+        effect: Some(fs::File::open(&token).unwrap()),
+        model: None,
+        transport: None,
+    };
+    let contract = Contract::parse(&granting("[0]")).unwrap();
+    let tool = crate::bindings::prepare_handed(&contract, &mut handed, &bound.tools()).unwrap();
+    assert!(tool.is_some() && handed.bindings.is_none() && handed.effect.is_none());
+    effect_run(bound, "[0]", hyalos_audit::NOTIFY, b"body", tool).0
+}
+
+/// Made-up keys the monitor holds for `ask`.
+const MODEL_SECRET: &str = "MODEL-madeUpCredential-0123456789\n";
+const TRANSPORT_SECRET: &str = "TRANSPORT-madeUpKey-0123456789\n";
+
+/// One question through a stand-in `ask` that, before any read, notes the offset of its
+/// descriptors 3 and 4 and what they are, then its environment and its arguments, and refuses.
+/// The monitor holds a model credential and a transport key handed as the engine hands them, and
+/// its settings name a transport key path, as a hand run's would.
+fn handed_ask(bound: &Bound) -> Reason {
+    let seen = |name: &str| bound.seen(name).display().to_string();
+    let tool = bound.dir.join("ask");
+    let script = format!(
+        "#!/bin/sh\nPATH=/usr/bin:/bin\n\
+         for n in 3 4; do\n\
+         pos=\n\
+         while read -r key value; do [ \"$key\" = pos: ] && pos=$value; done < /proc/self/fdinfo/$n\n\
+         echo \"$n $pos\" >> '{pos}'\n\
+         readlink /proc/$$/fd/$n >> '{targets}'\n\
+         done\n\
+         tr '\\0' '\\n' < /proc/$$/environ > '{env}'\n\
+         tr '\\0' '\\n' < /proc/$$/cmdline > '{args}'\n\
+         cat > /dev/null\n\
+         echo provider\n\
+         exit 1",
+        pos = seen("ask-pos"),
+        targets = seen("ask-targets"),
+        env = seen("ask-env"),
+        args = seen("ask-args"),
+    );
+    write_mode(&tool, script.as_bytes(), 0o700);
+    let model = bound.dir.join("model.key");
+    write_mode(&model, MODEL_SECRET.as_bytes(), 0o600);
+    let transport = bound.dir.join("transport.key");
+    write_mode(&transport, TRANSPORT_SECRET.as_bytes(), 0o600);
+    let attest = Attest {
+        tool: tool.display().to_string(),
+        dir: bound.seen("record.attest").display().to_string(),
+        settings: vec![(
+            "HYALOS_OPERATOR_TRANSPORT_KEY".to_string(),
+            transport.display().to_string(),
+        )],
+    };
+    let mut handed = Handed {
+        ledger: PathBuf::new(),
+        bindings: None,
+        effect: None,
+        model: Some(fs::File::open(&model).unwrap()),
+        transport: Some(fs::File::open(&transport).unwrap()),
+    };
+    let mut live = Live::new(Some(attest), None, None).handing(Some(&mut handed));
+    live.bind(INTENT, Some(0));
+    live.infer(b"A question", 0).unwrap_err()
+}
+
+/// S-03.6.e2 (the monitor's side): the effect tool and `ask` each find what the monitor was handed
+/// on their own descriptors, at offset 0 before their first read, so the monitor never read it.
+/// That no line this slice adds to `live.rs`, `main.rs` or `bindings.rs` reads a credential
+/// descriptor is Verify command 9's grep.
+#[test]
+fn engine_s_03_6_e2_monitor_side_each_tool_finds_its_handed_descriptor_unread() {
+    let bound = Bound::new("engine-s-03-6-e2");
+    let named = bound.config().join("github.token");
+    assert_eq!(handed_effect(&bound, &named).unwrap().effects.len(), 1);
+    assert_eq!(bound.read_seen("pos"), "0\n");
+    assert_eq!(bound.read_seen("fd3"), format!("{TOKEN}\n"));
+    assert_eq!(handed_ask(&bound), Reason::ProviderRefused);
+    assert_eq!(bound.read_seen("ask-pos"), "3 0\n4 0\n");
+    let targets = bound.read_seen("ask-targets");
+    let targets: Vec<&str> = targets.lines().collect();
+    assert!(
+        targets.len() == 2
+            && targets[0].ends_with("/model.key")
+            && targets[1].ends_with("/transport.key"),
+        "{targets:?}"
+    );
+}
+
+/// S-04.2.e1 (the monitor's side): `ask` is told descriptor numbers only. Its environment and
+/// arguments hold no byte of the model credential or the transport key, and the transport key's
+/// path, though in the settings, is not passed on.
+#[test]
+fn engine_s_04_2_e1_monitor_side_ask_gets_numbers_not_credentials_or_a_key_path() {
+    let bound = Bound::new("engine-s-04-2-e1");
+    assert_eq!(handed_ask(&bound), Reason::ProviderRefused);
+    let env = bound.read_seen("ask-env");
+    assert!(env.lines().any(|line| line == "HYALOS_MODEL_FD=3"), "{env}");
+    assert!(
+        env.lines().any(|line| line == "HYALOS_TRANSPORT_FD=4"),
+        "{env}"
+    );
+    assert!(!env.contains("HYALOS_OPERATOR_TRANSPORT_KEY"), "{env}");
+    let args = bound.read_seen("ask-args");
+    let tool = bound.dir.join("ask").display().to_string();
+    assert!(args.lines().any(|line| line == tool), "{args}");
+    for seen in [env, args] {
+        for secret in [
+            MODEL_SECRET.trim(),
+            TRANSPORT_SECRET.trim(),
+            "madeUp",
+            "transport.key",
+            "model.key",
+        ] {
+            assert!(!seen.contains(secret), "{secret}");
+        }
+    }
+}
+
+/// 5.5 (ADR-011): with the effect credential handed, the monitor never opens the credential path
+/// its bindings line names, here a FIFO a thread waits on: the effect is posted with the handed
+/// token, and the thread is still waiting when the run has ended.
+#[test]
+fn engine_5_5_monitor_side_the_bindings_lines_credential_path_is_never_opened() {
+    let bound = Bound::new("engine-5-5");
+    let probe = Probe::new(&bound.config().join("github.token"));
+    let outcome = handed_effect(&bound, &probe.path);
+    probe.assert_unopened();
+    assert_eq!(outcome.unwrap().effects[0].receipt, RECEIPT);
+    assert_eq!(bound.read_seen("fd3"), format!("{TOKEN}\n"));
+}
+
+/// The attested-call settings with the notary's four values and the tool, and with the transport
+/// key's path besides.
+const ENGINE_SETTINGS: [&str; 5] = [
+    "HYALOS_ATTEST",
+    "HYALOS_NOTARY_ADDRESS",
+    "HYALOS_NOTARY_TRANSPORT_PUBLIC",
+    "HYALOS_NOTARY_SIGNER_PUBLIC",
+    "HYALOS_NOTARY_AUTHORISATION",
+];
+const HAND_SETTINGS: [&str; 6] = [
+    "HYALOS_ATTEST",
+    "HYALOS_NOTARY_ADDRESS",
+    "HYALOS_NOTARY_TRANSPORT_PUBLIC",
+    "HYALOS_NOTARY_SIGNER_PUBLIC",
+    "HYALOS_NOTARY_AUTHORISATION",
+    "HYALOS_OPERATOR_TRANSPORT_KEY",
+];
+
+/// An environment in which exactly `names` are set, each to a made-up value.
+fn given(names: &'static [&'static str]) -> impl Fn(&str) -> Option<String> {
+    move |name: &str| names.contains(&name).then(|| format!("value of {name}"))
+}
+
+/// 5.6: in engine mode the attested-call settings take the notary's four values from the
+/// environment and need no `HYALOS_OPERATOR_TRANSPORT_KEY`, which is not passed on even when set;
+/// `ask` gets the transport key on descriptor 4, unread. A hand run keeps the five-name check.
+#[test]
+fn engine_5_6_monitor_side_engine_settings_need_four_notary_names_and_the_key_comes_on_4() {
+    let engine = Attest::from_vars("record", true, given(&ENGINE_SETTINGS)).expect("four names");
+    let names: Vec<&str> = engine
+        .settings
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ENGINE_SETTINGS[1..]);
+    assert_eq!(engine.settings[0].1, "value of HYALOS_NOTARY_ADDRESS");
+    assert_eq!(engine.dir, "record.attest");
+    let with_path = Attest::from_vars("record", true, given(&HAND_SETTINGS)).unwrap();
+    assert_eq!(with_path.settings.len(), 4);
+    assert!(Attest::from_vars("record", false, given(&ENGINE_SETTINGS)).is_none());
+    let hand = Attest::from_vars("record", false, given(&HAND_SETTINGS)).unwrap();
+    assert_eq!(hand.settings.len(), 5);
+    let bound = Bound::new("engine-5-6");
+    assert_eq!(handed_ask(&bound), Reason::ProviderRefused);
+    assert_eq!(bound.read_seen("ask-pos").lines().nth(1), Some("4 0"));
+    let targets = bound.read_seen("ask-targets");
+    assert!(
+        targets
+            .lines()
+            .nth(1)
+            .is_some_and(|t| t.ends_with("/transport.key"))
+    );
+    let env = bound.read_seen("ask-env");
+    assert!(env.lines().any(|line| line == "HYALOS_TRANSPORT_FD=4"));
+}

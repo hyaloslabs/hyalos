@@ -31,6 +31,7 @@ use std::{
     future::IntoFuture,
     io::Read,
     ops::Range,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     pin::Pin,
     process::ExitCode,
@@ -116,8 +117,13 @@ impl NotaryLink {
             set("HYALOS_NOTARY_SIGNER_PUBLIC")?,
             set("HYALOS_NOTARY_AUTHORISATION")?,
         );
-        let me = Identity::load(Path::new(&set("HYALOS_OPERATOR_TRANSPORT_KEY")?))
-            .map_err(|_| anyhow!("cannot use the operator's transport key"))?;
+        // In engine mode the key comes on its descriptor, and no path to it is read.
+        let me = if engine() {
+            Identity::from_der(handed("HYALOS_TRANSPORT_FD")?)
+        } else {
+            Identity::load(Path::new(&set("HYALOS_OPERATOR_TRANSPORT_KEY")?))
+        }
+        .map_err(|_| anyhow!("cannot use the operator's transport key"))?;
         Ok(Self {
             address,
             transport,
@@ -178,9 +184,56 @@ fn home(file: &str) -> Result<String> {
     ))
 }
 
+/// Engine mode (C9 of `docs/plans/hyalos-kernel-engine`): the monitor names the descriptors that
+/// hold the model credential and the transport key, and `HOME` and every key path are left alone.
+fn engine() -> bool {
+    ["HYALOS_MODEL_FD", "HYALOS_TRANSPORT_FD"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+}
+
+/// The bytes of the file the monitor handed on the descriptor `name` names: a regular file that
+/// only its owner can reach, of at most 4,096 bytes. It is opened again through `/proc/self/fd`,
+/// which needs no `unsafe` and leaves the handed descriptor's offset where it was.
+fn handed(name: &str) -> Result<Vec<u8>> {
+    let unusable = || anyhow!("cannot use the descriptor {name} names");
+    let fd: u32 = env::var(name)
+        .ok()
+        .and_then(|fd| fd.parse().ok())
+        .ok_or_else(unusable)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{fd}"))
+        .map_err(|_| unusable())?;
+    let about = file.metadata().map_err(|_| unusable())?;
+    if !about.is_file() || about.mode() & 0o077 != 0 {
+        return Err(unusable());
+    }
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unusable())?;
+    if bytes.len() > 4096 {
+        return Err(unusable());
+    }
+    Ok(bytes)
+}
+
 fn credential() -> Result<String> {
-    let text = fs::read_to_string(home("anthropic.key")?)
-        .map_err(|_| anyhow!("cannot use the credential file"))?;
+    let text = if engine() {
+        String::from_utf8(handed("HYALOS_MODEL_FD")?)
+            .map_err(|_| anyhow!("cannot use the credential file"))?
+    } else {
+        fs::read_to_string(home("anthropic.key")?)
+            .map_err(|_| anyhow!("cannot use the credential file"))?
+    };
+    credential_in(&text)
+}
+
+/// The credential a key file's text holds: its first non-blank line, the part after any `=`, with
+/// surrounding quotes trimmed.
+fn credential_in(text: &str) -> Result<String> {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -196,6 +249,26 @@ fn credential() -> Result<String> {
         "cannot use the credential file"
     );
     Ok(value.to_string())
+}
+
+/// `pinned` (C19 of `docs/plans/hyalos-kernel-engine`): exit 0 when the credential on standard
+/// input, read by `credential_in`, is one `ask` would send, and 1 otherwise, printing nothing. It
+/// runs before any setting is read, so it reaches no notary and no provider.
+fn pinned(args: &[String]) -> ExitCode {
+    let mut bytes = Vec::new();
+    let read = std::io::stdin().take(4097).read_to_end(&mut bytes);
+    let accepted = args.is_empty()
+        && read.is_ok()
+        && bytes.len() <= 4096
+        && String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| credential_in(&text).ok())
+            .is_some_and(|credential| pinned_credential(&credential).is_ok());
+    if accepted {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Asks one question, the request `body`, through a notarized session and returns the answer with
@@ -642,12 +715,13 @@ async fn run() -> Result<ExitCode> {
             );
         }
         Some("check") => return Ok(check(&args[2..])),
+        Some("pinned") => return Ok(pinned(&args[2..])),
         Some("link-key") => {
             // The operator's own transport key: made once, owner-only. Prints only its public half.
             let file = args.get(2).context("usage: link-key <file>")?;
             println!("{}", Identity::make_or_load(Path::new(file))?.public);
         }
-        _ => bail!("usage: ask | verify | check | link-key"),
+        _ => bail!("usage: ask | verify | check | link-key | pinned"),
     }
     Ok(ExitCode::SUCCESS)
 }
