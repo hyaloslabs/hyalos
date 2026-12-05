@@ -1081,6 +1081,20 @@ fn main() -> ExitCode {
                 .map_or(runner::BROKEN as u8, |options| runner::command(&options)),
         );
     }
+    // The engine's ledger setup (C19 of docs/plans/hyalos-kernel-engine), with exit codes of its
+    // own: 1 is only a directory that is not empty, or one with no key.
+    let args: Vec<String> = env::args().collect();
+    let setup = match args.get(1).map(String::as_str) {
+        Some("ledger-init") => Some(true),
+        Some("ledger-public") => Some(false),
+        _ => None,
+    };
+    if let Some(init) = setup {
+        return ExitCode::from(match &args[2..] {
+            [dir] => ledger::command(init, Path::new(dir)),
+            _ => 2,
+        });
+    }
     let outcome = main_inner();
     runner::wait_for_runners();
     match outcome {
