@@ -13,7 +13,6 @@
 //! tool either: only the operator starts one.
 
 use std::ffi::OsStr;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -52,9 +51,7 @@ pub fn run_with(args: &[String], env: Env<'_>) -> Result<String, (u8, String)> {
         [verb, program] if verb == "revoke" => (false, "os.program_revoked", program),
         // Setup, not a decision: no passphrase is asked for.
         [verb, which] if verb == "ledger" => return ledger(which, env, HELPER_LIMIT),
-        [verb, rest @ ..] if verb == "run" => {
-            return crate::run_cmd::os::run(rest, env, Path::new(crate::run_cmd::os::KVM));
-        }
+        [verb, rest @ ..] if verb == "run" => return crate::run_cmd::os::operator(rest, env),
         _ => return Err(usage("unknown os command")),
     };
     let program = Digest::parse(program)

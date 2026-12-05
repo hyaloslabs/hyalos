@@ -4,13 +4,19 @@
 //! never by a name looked up on `PATH`. Its environment is cleared and holds only a fixed `PATH` of
 //! system directories, for the `openssl` its ledger runs, so no `HYALOS_TRUST_*` or `HYALOS_TEST_*`
 //! variable of the engine's reaches it; the monitor is given C8's list of variables besides. Only
-//! safe `std` is used.
+//! safe `std` and `rustix` are used.
+//!
+//! The monitor leads a session of its own, and none of its tools does (C9, R4 of the plan pack's
+//! design), so a session, read from `/proc`, holds everything a step started. A start time no
+//! earlier than the monitor's keeps a reused pid out.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::os_settings::{Refused, refused};
 
@@ -66,4 +72,63 @@ pub fn live(binary: &Path, dir: &Path, kind: &str, vars: &[(&str, OsString)]) ->
     let vars = vars.iter().map(|(name, value)| (*name, value.as_os_str()));
     command.env("HOME", "/nonexistent").envs(vars);
     command.stdin(Stdio::null()).spawn()
+}
+
+/// Flow 4: a `child` still running gets `SIGTERM`, as does the group its pid leads, which is never
+/// the engine's own, then `grace` to exit. [`kill_session`] then sends `SIGKILL` to both, since both
+/// are in its session.
+pub fn stop(child: &mut Child, grace: Duration) {
+    let began = Instant::now();
+    if let (Ok(None), Some(pid)) = (child.try_wait(), Pid::from_raw(child.id() as i32)) {
+        let _ = kill_process(pid, Signal::TERM);
+        let _ = kill_process_group(pid, Signal::TERM);
+    }
+    while matches!(child.try_wait(), Ok(None)) && began.elapsed() < grace {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A process's session, terminal and start time: fields 6, 7 and 22 of `/proc/<pid>/stat`.
+pub fn stat(pid: i32) -> Option<(i32, i32, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = text.rsplit_once(") ")?.1.split(' ').collect();
+    let [s, tty, at] = [3, 4, 19].map(|n| fields.get(n).copied().unwrap_or("-"));
+    Some((s.parse().ok()?, tty.parse().ok()?, at.parse().ok()?))
+}
+
+/// The pids in `/proc` whose [`stat`] `keep` keeps, or `None` when `/proc` cannot be read.
+fn pids(keep: impl Fn(i32, (i32, i32, u64)) -> bool) -> Option<Vec<i32>> {
+    let all = std::fs::read_dir("/proc").ok()?.flatten();
+    let all = all.filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok());
+    let kept = all.filter(|&pid| stat(pid).is_some_and(|s| keep(pid, s)));
+    Some(kept.collect())
+}
+
+/// Sends `SIGKILL` to every process of session `sid` that started at or after `start`, and to `sid`
+/// itself if it started at `start`, until none is left, `true`, or `wait` has passed. A `/proc` that
+/// cannot be read leaves some.
+pub fn kill_session(sid: i32, start: u64, wait: Duration) -> bool {
+    let began = Instant::now();
+    loop {
+        let found = pids(|p, (s, _, at)| (s == sid && at >= start) || (p == sid && at == start));
+        for pid in found.iter().flatten().filter_map(|&pid| Pid::from_raw(pid)) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+        let none = found.is_some_and(|found| found.is_empty());
+        if none || began.elapsed() >= wait {
+            return none;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// R8: every process whose working directory is `dir` and that leads its own session with no
+/// terminal, as the monitor does after `setsid`, is killed with its session.
+pub fn kill_leaders(dir: &Path) {
+    let Ok(dir) = dir.canonicalize() else { return };
+    let at = |pid: i32| std::fs::read_link(format!("/proc/{pid}/cwd")).ok().as_ref() == Some(&dir);
+    let leaders = pids(|pid, (s, tty, _)| s == pid && tty == 0 && at(pid));
+    for pid in leaders.unwrap_or_default() {
+        kill_session(pid, 0, Duration::ZERO);
+    }
 }

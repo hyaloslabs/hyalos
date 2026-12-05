@@ -13,7 +13,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use hyalos::interrupt::Interrupt;
 use hyalos::run_cmd::os::{Facts, KINDS, os_request};
 use hyalos_log::{Log, LogKey};
 use hyalos_types::{
@@ -987,5 +991,357 @@ fn engine_6_8_kinds_side_the_engines_kinds_are_the_monitors() -> Res {
         values.push(value.parse::<u32>()?);
     }
     assert_eq!(values, KINDS);
+    Ok(())
+}
+
+// Slice 7: a step always ends (Flow 4, R8, C3's lock).
+
+/// A clock that stands still, the first instant it was asked for (7.4).
+fn still() -> Instant {
+    static AT: OnceLock<Instant> = OnceLock::new();
+    *AT.get_or_init(Instant::now)
+}
+
+/// A clock that jumps an hour ahead after the first time it is asked (S-01.9).
+fn jumping() -> Instant {
+    static AT: OnceLock<Instant> = OnceLock::new();
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let at = *AT.get_or_init(Instant::now);
+    if ASKED.swap(true, Ordering::SeqCst) {
+        at + Duration::from_secs(3600)
+    } else {
+        at
+    }
+}
+
+/// A ready, signed machine whose stub's `live` does `scenario`, and a guard for what it starts.
+fn stopping(name: &str, scenario: &str) -> Res<(Machine, Reaper)> {
+    let m = Machine::new(name)?;
+    m.signed()?;
+    m.live(scenario)?;
+    let reaper = m.reaper(vec![]);
+    Ok((m, reaper))
+}
+
+/// The stub's session, its runner and its tool are all gone from `/proc`, zombies included.
+fn session_gone(m: &Machine) -> Res {
+    let session = m.pid("session").ok_or("the stub never led a session")?;
+    let runner = m.pid("runner").ok_or("the stub started no runner")?;
+    let tool = m.pid("tool").ok_or("the stub started no tool")?;
+    wait_for("the stub's session to be gone", || {
+        in_session(session).is_empty() && [session, runner, tool].iter().all(|&p| !alive(p))
+    })
+}
+
+/// Each `job.ended` of job `job`.
+fn ended_job(events: &[Event], job: u64) -> Vec<(JobOutcome, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::JobEnded {
+                job: j,
+                outcome,
+                reason,
+            } if j.seq() == job => Some((*outcome, reason.as_str().to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the task of job `job` (the event before it) completed.
+fn completed(events: &[Event], job: u64) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Event::TaskCompleted { task } if task.seq() == job - 1))
+}
+
+/// A marker naming `job` and the process `pid`, on `boot`.
+fn marker_for(job: u64, pid: i32, boot: &str) -> Res<String> {
+    let start = stat_of(pid).ok_or("the process has no stat")?.3;
+    Ok(format!(
+        "job {job}\npid {pid}\nstart {start}\nboot {boot}\n"
+    ))
+}
+
+#[test]
+fn engine_s_01_4_run_side_an_interrupt_stops_the_monitor_and_ends_the_job_failed() -> Res {
+    // The operator's cancel file, one of `Interrupt`'s three ways (core/hyalos/src/interrupt.rs).
+    let (m, _reaper) = stopping("s-01-4", "sleep")?;
+    let began = Instant::now();
+    let result = m.os_run_while(Duration::from_secs(60), || {
+        std::fs::write(m.root.join("cancel"), "")?;
+        Ok(())
+    })?;
+    let said = report(result);
+    assert!(began.elapsed() < Duration::from_secs(30), "{said}");
+    assert!(said.contains("reason run.interrupted"), "{said}");
+    let events = run_events(&m)?;
+    assert_eq!(
+        ended(&events),
+        [(JobOutcome::Failed, "run.interrupted".to_string())]
+    );
+    // The record the stopped monitor left is linked as signalled, and the task completes.
+    let record = digest(STUB_RECORD_SHA256)?;
+    assert_eq!(
+        links(&events),
+        [(record, "os.monitor_signalled".to_string())]
+    );
+    assert!(matches!(events.last(), Some(Event::TaskCompleted { .. })));
+    session_gone(&m)?;
+    assert!(
+        !m.marker().exists(),
+        "the marker is removed after job.ended"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_01_5_run_side_the_deadline_stops_the_monitor_and_ends_the_job_deadline_exceeded() -> Res
+{
+    let (m, _reaper) = stopping("s-01-5", "sleep")?;
+    let began = Instant::now();
+    let said = report(m.os_run_until(&Interrupt::none(), Instant::now, Duration::from_secs(2)));
+    let took = began.elapsed();
+    assert!(said.contains("outcome DeadlineExceeded"), "{said}");
+    // Polled every 100 ms on the monotonic clock, then 1 s for the monitor to go.
+    assert!(took >= Duration::from_secs(2), "stopped early: {took:?}");
+    assert!(took < Duration::from_secs(8), "stopped late: {took:?}");
+    let events = run_events(&m)?;
+    assert_eq!(
+        ended(&events),
+        [(JobOutcome::DeadlineExceeded, "os.deadline".to_string())]
+    );
+    assert!(matches!(events.last(), Some(Event::TaskCompleted { .. })));
+    session_gone(&m)
+}
+
+#[test]
+fn engine_s_01_5_e1_run_side_the_monitor_its_runner_and_its_tools_are_stopped_at_the_deadline()
+-> Res {
+    // The dry run (`-- --nocapture`): a stub that sleeps past a 2-second deadline, with a
+    // grandchild in a process group of its own.
+    let (m, _reaper) = stopping("s-01-5-e1", "sleep")?;
+    let said = report(m.os_run_until(&Interrupt::none(), Instant::now, Duration::from_secs(2)));
+    let events = run_events(&m)?;
+    print_events("a monitor still running at its deadline:", &events);
+    assert_eq!(
+        ended(&events),
+        [(JobOutcome::DeadlineExceeded, "os.deadline".to_string())]
+    );
+    let record = digest(STUB_RECORD_SHA256)?;
+    assert_eq!(
+        links(&events),
+        [(record, "os.monitor_signalled".to_string())]
+    );
+    session_gone(&m)?;
+    let session = m.pid("session").ok_or("a session")?;
+    println!("no process of session {session} remains: {said}");
+    Ok(())
+}
+
+#[test]
+fn engine_s_01_9_deadline_side_the_deadline_is_read_from_the_engines_monotonic_clock() -> Res {
+    // A 30-minute deadline, and a clock that jumps an hour: the run ends at once, by that clock.
+    let (m, _reaper) = stopping("s-01-9-deadline", "sleep")?;
+    let began = Instant::now();
+    let said = report(m.os_run_until(&Interrupt::none(), jumping, Duration::from_secs(1800)));
+    assert!(began.elapsed() < Duration::from_secs(20), "{said}");
+    assert!(said.contains("reason os.deadline"), "{said}");
+    assert_eq!(
+        ended(&run_events(&m)?),
+        [(JobOutcome::DeadlineExceeded, "os.deadline".to_string())]
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_7_1_sweep_side_a_grandchild_in_its_own_group_is_gone_at_a_normal_end_and_at_the_deadline()
+-> Res {
+    // A normal end: the stub exits 0 and leaves its runner and its tool's grandchild behind.
+    let (m, _reaper) = stopping("7-1-quick", "quick")?;
+    let said = report(m.os_run());
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    session_gone(&m)?;
+    // At the deadline, with the grandchild seen in a group of its own while the step runs.
+    let (m, _reaper) = stopping("7-1-deadline", "sleep")?;
+    let result = m.os_run_while(Duration::from_secs(3), || {
+        let session = m.pid("session").ok_or("a session")?;
+        let tool = m.pid("tool").ok_or("a tool")?;
+        wait_for("the grandchild's own group", || {
+            stat_of(tool).is_some_and(|s| s.1 == tool && s.2 == session)
+        })?;
+        assert_ne!(tool, session, "the grandchild is not the monitor");
+        Ok(())
+    })?;
+    let said = report(result);
+    assert!(said.contains("outcome DeadlineExceeded"), "{said}");
+    session_gone(&m)
+}
+
+#[test]
+fn engine_7_2_lock_side_a_second_run_is_refused_os_busy_before_task_created() -> Res {
+    let (m, _reaper) = stopping("7-2", "sleep")?;
+    let result = m.os_run_while(Duration::from_secs(30), || {
+        let second = m.os_run();
+        let refused = matches!(&second, Err((1, said)) if said.starts_with("os.busy: "));
+        // Then the operator stops the first.
+        std::fs::write(m.root.join("cancel"), "")?;
+        assert!(refused, "the second run was not refused: {second:?}");
+        Ok(())
+    })?;
+    let said = report(result);
+    assert!(said.contains("reason run.interrupted"), "{said}");
+    let events = run_events(&m)?;
+    let created = events
+        .iter()
+        .filter(|e| matches!(e, Event::TaskCreated { .. }))
+        .count();
+    assert_eq!(created, 1, "the refused run wrote no task.created");
+    assert_eq!(m.lives().len(), 1, "the refused run started no monitor");
+    session_gone(&m)
+}
+
+#[test]
+fn engine_7_3_restart_side_a_job_a_killed_engine_left_is_stopped_and_ended_before_preflight() -> Res
+{
+    let today = boot_id()?;
+
+    // The marker names a job with no end, today: its monitor's session is killed and the job ends
+    // `failed engine.restarted`, all before preflight, which here refuses for want of KVM.
+    let m = Machine::new("7-3-marker")?;
+    m.signed()?;
+    let job = m.leftover()?;
+    let monitor = orphan(&m.root, true)?;
+    let _reaper = m.reaper(vec![monitor]);
+    m.write_marker(&marker_for(job, monitor, &today)?)?;
+    std::fs::remove_file(m.kvm())?;
+    let said = report(m.os_run());
+    assert!(said.starts_with("os.no_kvm: "), "{said}");
+    wait_for("the leftover monitor to be killed", || !alive(monitor))?;
+    let events = m.events()?;
+    assert_eq!(
+        ended_job(&events, job),
+        [(JobOutcome::Failed, "engine.restarted".to_string())]
+    );
+    assert!(completed(&events, job), "its task completes");
+    assert!(links(&events).is_empty(), "the ended job gets no link");
+    assert!(!m.marker().exists(), "the marker is removed");
+
+    // After a reboot nothing is killed, and the job still ends.
+    let m = Machine::new("7-3-reboot")?;
+    m.signed()?;
+    let job = m.leftover()?;
+    let other = orphan(&m.root, true)?;
+    let _reaper = m.reaper(vec![other]);
+    m.write_marker(&marker_for(
+        job,
+        other,
+        "00000000-0000-0000-0000-000000000000",
+    )?)?;
+    let said = report(m.os_run());
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    assert!(alive(other), "after a reboot nothing is killed");
+    let events = m.events()?;
+    assert_eq!(
+        ended_job(&events, job),
+        [(JobOutcome::Failed, "engine.restarted".to_string())]
+    );
+
+    // A leftover that cannot be removed from /proc, a zombie this test does not reap: the run
+    // waits its 1 second, is refused `os.busy`, and keeps the marker; the job is not ended yet.
+    let m = Machine::new("7-3-zombie")?;
+    m.signed()?;
+    let job = m.leftover()?;
+    let mut child = Command::new("/usr/bin/setsid")
+        .args(["sleep", "30"])
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let zombie = i32::try_from(child.id())?;
+    let _reaper = m.reaper(vec![zombie]);
+    wait_for("the child to lead its session", || {
+        stat_of(zombie).is_some_and(|s| s.2 == zombie)
+    })?;
+    let marker = marker_for(job, zombie, &today)?;
+    m.write_marker(&marker)?;
+    let before = m.events()?;
+    let began = Instant::now();
+    let result = m.os_run_until(&Interrupt::none(), Instant::now, Duration::from_secs(1800));
+    assert!(
+        matches!(&result, Err((1, said)) if said.starts_with("os.busy: ")),
+        "{result:?}"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(1), "the run waited");
+    assert_eq!(
+        std::fs::read_to_string(m.marker())?,
+        marker,
+        "the marker is kept"
+    );
+    assert_eq!(m.events()?, before, "nothing is written");
+    assert!(m.lives().is_empty(), "the monitor never starts");
+    // Reaped, it is gone, and the next run ends the job.
+    let _ = child.kill();
+    child.wait()?;
+    let said = report(m.os_run());
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    assert_eq!(
+        ended_job(&m.events()?, job),
+        [(JobOutcome::Failed, "engine.restarted".to_string())]
+    );
+    assert!(!m.marker().exists(), "the marker is removed");
+
+    // A marker with a job and no pid has nothing to kill; a monitor found by its working
+    // directory, leading its own session with no terminal, is killed with that session, and a
+    // process there that leads no session, as an operator's shell would not, is left alone.
+    let m = Machine::new("7-3-cwd")?;
+    m.signed()?;
+    let job = m.leftover()?;
+    let run_dir = m.run_dir(job);
+    let leader = orphan(&run_dir, true)?;
+    let bystander = orphan(&run_dir, false)?;
+    let _reaper = m.reaper(vec![leader, bystander]);
+    m.write_marker(&format!("job {job}\n"))?;
+    let said = report(m.os_run());
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    wait_for("the monitor found by its directory to be killed", || {
+        !alive(leader)
+    })?;
+    assert!(
+        alive(bystander),
+        "a process that leads no session is left alone"
+    );
+    assert_eq!(
+        ended_job(&m.events()?, job),
+        [(JobOutcome::Failed, "engine.restarted".to_string())]
+    );
+
+    // A marker that does not parse is refused, and kept for the operator.
+    let m = Machine::new("7-3-unreadable")?;
+    m.signed()?;
+    m.write_marker("job three\n")?;
+    refused_before_anything(&m, "os.marker_unreadable")?;
+    assert!(m.marker().exists(), "the marker is kept");
+
+    // A marker naming a job that has ended is removed, and the run goes on.
+    let m = Machine::new("7-3-ended")?;
+    m.signed()?;
+    assert!(report(m.os_run()).contains("outcome Succeeded"));
+    m.write_marker("job 4\n")?;
+    let said = report(m.os_run());
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    assert!(!m.marker().exists(), "the marker is removed");
+    Ok(())
+}
+
+#[test]
+fn engine_7_4_clock_side_a_clock_that_stands_still_never_reaches_the_deadline() -> Res {
+    // The stub sleeps 5 seconds under a 2-second deadline; the deadline is read from the injected
+    // clock alone, never from `Stamps` or the wall clock, so the step runs to its end.
+    let (m, _reaper) = stopping("7-4", "still")?;
+    let said = report(m.os_run_until(&Interrupt::none(), still, Duration::from_secs(2)));
+    assert!(said.contains("outcome Succeeded"), "{said}");
+    assert_eq!(
+        ended(&run_events(&m)?),
+        [(JobOutcome::Succeeded, "os.ok".to_string())]
+    );
     Ok(())
 }

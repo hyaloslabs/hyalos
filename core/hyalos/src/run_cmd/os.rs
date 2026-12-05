@@ -12,12 +12,18 @@
 //! `failed`, and an admitted one's monitor runs on the copies the facts were read from. The engine
 //! reads only the monitor's exit and the record file's hash, never its output (ADR-004, ADR-013 of
 //! the plan pack), and ends the job, links the record and completes the task in one write.
+//!
+//! A step always ends (Slice 7). One run at a time holds the ledger directory's lock; under it, a
+//! job a killed engine left is ended `failed engine.restarted` before preflight (R8), and the
+//! monitor is stopped at the deadline, read from the monotonic clock alone, or on the operator's
+//! interrupt, and every process of its session is killed however it ended (Flow 4).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::Instant;
 
 use hyalos_engine::{Admission, RecordLink};
 use rustix::fs::{Mode, OFlags};
@@ -39,15 +45,24 @@ pub const KVM: &str = "/dev/kvm";
 /// The most a guest, an inputs file or a record may hold (C3, ADR-013 of the plan pack).
 const MAX_FILE: u64 = 64 << 20;
 
+/// How long a stopped monitor gets to exit, and a leftover job's processes to go (Flow 4, R8).
+pub const WAIT: Duration = Duration::from_secs(5);
+
+/// How a run stops (Flow 4, R8): the operator's interrupt, the monotonic clock, the deadline read
+/// from it, and the waits ([`WAIT`]). Tests pass a short deadline and waits, or a clock that stands.
+pub type Stop<'a> = (&'a Interrupt, fn() -> Instant, Duration, Duration);
+
 /// How a job ends: its outcome, its reason, and the record it links.
 type JobEnd = (JobOutcome, ReasonCode, Option<RecordLink>);
+/// A marker's job, and its monitor's pid, start time and boot id once written.
+type Marker<'a> = (u64, Option<(i32, u64, &'a str)>);
 
 /// A run past preflight: the install's `task-kernel`, C8's variables, the staging directory holding
 /// the copies, and their facts.
 type Prepared = (PathBuf, Vec<(&'static str, OsString)>, PathBuf, Facts);
 
 /// What `hyalos os run` was asked (C3), or `None` for bad usage: the guest and inputs files, an
-/// authorisation of 64 letters and digits, and minutes from 1 to 1440 (Slice 7 keeps the deadline).
+/// authorisation of 64 letters and digits, and minutes from 1 to 1440, the deadline.
 pub fn parse_args(args: &[String]) -> Option<([PathBuf; 2], String, u64)> {
     let (mut minutes, mut authorisation, mut files): (&str, _, Vec<PathBuf>) = ("30", None, vec![]);
     let mut args = args.iter();
@@ -100,11 +115,28 @@ pub fn os_request(task: Digest, program: Digest) -> Digest {
     request_digest_of(&bytes)
 }
 
+/// `hyalos os run` as the operator starts it: the first Ctrl-C or `SIGTERM` stops the step and a
+/// second exits at once (the next run ends that job, R8). `--minutes` is the deadline, read from
+/// `Instant::now`.
+pub fn operator(args: &[String], env: Env<'_>) -> Result<String, (u8, String)> {
+    let interrupt = Interrupt::on_signals(|_| std::process::exit(130));
+    let interrupt = interrupt.map_err(|e| (1, format!("cannot take Ctrl-C and SIGTERM: {e}")))?;
+    let deadline = Duration::from_secs(parse_args(args).map_or(0, |a| a.2) * 60);
+    let stop: Stop = (&interrupt, Instant::now, deadline, WAIT);
+    run(args, env, Path::new(KVM), &stop)
+}
+
 /// Runs `hyalos os run` (C3): what it prints, as `Ok` when the job succeeded and exit 1 otherwise,
 /// a group A reason code with nothing written, or exit 2 for bad usage. `kvm` is the device the
-/// machine needs ([`KVM`]).
-pub fn run(args: &[String], env: Env<'_>, kvm: &Path) -> Result<String, (u8, String)> {
+/// machine needs ([`KVM`]), and `stop` says when the monitor is stopped.
+pub fn run(args: &[String], env: Env<'_>, kvm: &Path, stop: &Stop) -> Result<String, (u8, String)> {
     let (files, id, _minutes) = parse_args(args).ok_or_else(|| (2, USAGE.to_string()))?;
+    let config = paths::config_dir(env).map_err(|e| (1, e))?;
+    // One run at a time, by a lock on the ledger directory's own descriptor (C3, R9).
+    let l = File::open(config.join(os_settings::LEDGER_DIR));
+    let l = l.map_err(|_| (1, "os.ledger_missing: ledger".to_string()))?;
+    l.try_lock().map_err(|_| (1, "os.busy: lock".to_string()))?;
+    restart(env, stop.3)?;
     let prepared = prepare(&files, &id, env, kvm).map_err(|r| (1, format!("{}: {}", r.0, r.1)))?;
     let (kernel, vars, staging, facts) = prepared;
     let Facts(task, program, may_touch, questions) = facts;
@@ -115,7 +147,10 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path) -> Result<String, (u8, Str
     // The copies become the run directory before the monitor can start (C3).
     let runs = staging.with_file_name("runs");
     let dir = runs.join(job.seq().to_string());
-    let moved = paths::make_private_dir(&runs).is_ok() && std::fs::rename(&staging, &dir).is_ok();
+    let marker = staging.with_file_name("job");
+    let moved = paths::make_private_dir(&runs).is_ok()
+        && std::fs::rename(&staging, &dir).is_ok()
+        && std::fs::write(&marker, format!("job {}\n", job.seq())).is_ok();
     let (outcome, reason, link) = match engine.admit_program(program, may_touch.as_slice()) {
         _ if !moved => failed("os.run_dir_failed"),
         Admission::Unsigned => (JobOutcome::Held, code("os.program_unsigned"), None),
@@ -123,7 +158,7 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path) -> Result<String, (u8, Str
         // No credential is handed over yet (Slice 8), so a program that needs one fails closed.
         Admission::Admitted if may_touch.is_some() => failed("os.effect_credential_missing"),
         Admission::Admitted if questions > 0 => failed("os.model_credential_missing"),
-        Admission::Admitted => monitor(&kernel, &vars, facts, &dir),
+        Admission::Admitted => monitor(&kernel, &vars, facts, &dir, stop),
     };
     let (v1, n, record) = (job.seq() - 1, job.seq(), dir.join("record"));
     let record = record.display();
@@ -134,11 +169,10 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path) -> Result<String, (u8, Str
     let written = match outcome {
         // Held for the operator's decision on this exact program (ADR-010 of the plan pack).
         JobOutcome::Held => {
-            let (gate, stakes) = (hyalos_types::Gate::Manifest, Stakes::irreversible());
             let request = GateRequest {
-                gate,
+                gate: hyalos_types::Gate::Manifest,
                 inputs: program,
-                stakes,
+                stakes: Stakes::irreversible(),
             };
             let why = HoldReason::Unknown;
             let held = GateOutcome::Hold { reason, why };
@@ -148,9 +182,64 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path) -> Result<String, (u8, Str
         _ => engine.end_os_job(at, job, outcome, reason, link).map(drop),
     };
     written.map_err(|e| (1, e.to_string()))?;
+    let _ = std::fs::remove_file(&marker);
     match outcome {
         JobOutcome::Succeeded => Ok(said),
         _ => Err((1, said)),
+    }
+}
+
+/// R8, under the lock and before preflight: the jobs a killed engine left without an end. Unless
+/// the host has rebooted since, what is left of the marker's monitor is killed, for at most `wait`
+/// (`os.busy` while a process remains, the marker kept); then each such job's monitor, found by its
+/// working directory, is killed with its session, and the job ends `failed engine.restarted`.
+fn restart(env: Env<'_>, wait: Duration) -> Result<(), (u8, String)> {
+    let data = paths::data_dir(env).map_err(|e| (1, e))?;
+    let path = data.join("hyalos-os/job");
+    let text = std::fs::read_to_string(&path);
+    let marker = text.as_deref().ok().and_then(parse_marker);
+    if marker.is_none() && path.exists() {
+        return Err((1, "os.marker_unreadable: job".into()));
+    }
+    // With no log there is no job to end, and no log is made: a refused run writes nothing.
+    if !paths::log_file(env).map_err(|e| (1, e))?.exists() {
+        return Ok(());
+    }
+    let mut engine = crate::policy_cmd::open(env).map_err(|e| (1, e))?;
+    engine.stamp_forward();
+    let (jobs, os_jobs) = (engine.state().jobs(), engine.state().os_jobs());
+    let running = |j: &&JobId| jobs.get(*j).is_some_and(|j| j.is_running());
+    let left: Vec<JobId> = os_jobs.iter().filter(running).copied().collect();
+    if let Some((job, Some((pid, start, boot)))) = marker
+        && left.iter().any(|j| j.seq() == job)
+        && std::fs::read_to_string(BOOT).is_ok_and(|today| today.trim() == boot)
+        && !os_launch::kill_session(pid, start, wait)
+    {
+        return Err((1, "os.busy: job".into()));
+    }
+    for job in left {
+        os_launch::kill_leaders(&data.join("hyalos-os/runs").join(job.seq().to_string()));
+        let why = code("engine.restarted");
+        let ended = engine.end_os_job(SystemClock.now(), job, JobOutcome::Failed, why, None);
+        ended.map_err(|e| (1, e.to_string()))?;
+    }
+    let _ = std::fs::remove_file(path);
+    Ok(())
+}
+
+/// Where the kernel says which boot this is.
+const BOOT: &str = "/proc/sys/kernel/random/boot_id";
+
+/// The marker's `key value` lines (C3): its job, and once the monitor started, its pid, start time
+/// and boot.
+fn parse_marker(text: &str) -> Option<Marker<'_>> {
+    match text.split_whitespace().collect::<Vec<_>>()[..] {
+        ["job", job] => Some((job.parse().ok()?, None)),
+        ["job", job, "pid", pid, "start", start, "boot", boot] => {
+            let monitor: (i32, u64, &str) = (pid.parse().ok()?, start.parse().ok()?, boot);
+            Some((job.parse().ok()?, Some(monitor)))
+        }
+        _ => None,
     }
 }
 
@@ -170,11 +259,7 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
     let (settings, user) = (OsSettings::load(&config)?, geteuid().as_raw());
     let kernel = settings.binary("task-kernel", user)?;
     let attest = settings.binary("attest", user)?;
-    let here = |p: &Path, code| {
-        p.exists()
-            .then_some(())
-            .ok_or_else(|| refused(code, "host"))
-    };
+    let here = |p: &Path, code| p.metadata().map(drop).map_err(|_| refused(code, "host"));
     here(&settings.install.join("hyalos-kernel"), "os.kernel_missing")?;
     let image = settings.binary("hyalos-kernel", user)?;
     here(kvm, "os.no_kvm")?;
@@ -212,18 +297,40 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
     Ok((kernel, vars, staging, facts))
 }
 
-/// Starts the monitor on the run directory's copies (C8) and waits for it. How the job ends comes
-/// from its exit alone, and a record it left is linked by its hash if the engine can read it.
-fn monitor(kernel: &Path, vars: &[(&str, OsString)], facts: Facts, dir: &Path) -> JobEnd {
+/// Starts the monitor on the run directory's copies (C8), adds it to the marker, and waits for it,
+/// polling every 100 ms: at the deadline or on an interrupt it is stopped (Flow 4), and however it
+/// ended every process left in its session is killed. How the job ends comes from its exit alone,
+/// and a record it left is linked by its hash if the engine can read it.
+fn monitor(bin: &Path, vars: &[(&str, OsString)], facts: Facts, dir: &Path, stop: &Stop) -> JobEnd {
     let Facts(task, program, may_touch, _) = facts;
     let kind = may_touch.map_or_else(|| "none".into(), |k| k.to_string());
-    let started = os_launch::live(kernel, dir, &kind, vars);
-    let (outcome, reason) = match started.and_then(|mut child| child.wait()).map(|s| s.code()) {
-        Err(_) => return failed("os.monitor_start_failed"),
-        Ok(Some(0)) => (JobOutcome::Succeeded, code("os.ok")),
-        Ok(Some(_)) => (JobOutcome::Failed, code("os.monitor_failed")),
-        Ok(None) => (JobOutcome::Failed, code("os.monitor_signalled")),
+    let Ok(mut child) = os_launch::live(bin, dir, &kind, vars) else {
+        return failed("os.monitor_start_failed");
     };
+    let (pid, began) = (child.id() as i32, (stop.1)());
+    let start = os_launch::stat(pid).map_or(0, |s| s.2);
+    let marker = File::options().append(true).open(dir.join("../../job"));
+    let boot = std::fs::read_to_string(BOOT).unwrap_or_default();
+    let _ = marker.and_then(|mut f| write!(f, "pid {pid}\nstart {start}\nboot {}\n", boot.trim()));
+    let (outcome, reason) = loop {
+        // The deadline is read from `stop`'s monotonic clock alone (S-01.9).
+        let past = (stop.1)().duration_since(began) >= stop.2;
+        match child.try_wait().map(|s| s.map(|s| s.code())) {
+            Ok(None) if stop.0.signal().is_some() => break (JobOutcome::Failed, "run.interrupted"),
+            Ok(None) if past => break (JobOutcome::DeadlineExceeded, "os.deadline"),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(Some(Some(0))) => break (JobOutcome::Succeeded, "os.ok"),
+            Ok(Some(Some(_))) => break (JobOutcome::Failed, "os.monitor_failed"),
+            _ => break (JobOutcome::Failed, "os.monitor_signalled"),
+        }
+    };
+    // A monitor the engine stopped is linked as signalled (C13).
+    os_launch::stop(&mut child, stop.3);
+    os_launch::kill_session(pid, start, Duration::ZERO);
+    let _ = child.wait();
+    let ours = matches!(reason, "run.interrupted" | "os.deadline");
+    let linked = if ours { "os.monitor_signalled" } else { reason };
+    let reason = code(reason);
     // No record, no link. One the engine cannot read fails the job, whatever the exit (ADR-013).
     let path = dir.join("record");
     let bytes = match std::fs::symlink_metadata(&path) {
@@ -237,7 +344,7 @@ fn monitor(kernel: &Path, vars: &[(&str, OsString)], facts: Facts, dir: &Path) -
         task,
         program,
         record,
-        outcome: reason.clone(),
+        outcome: code(linked),
     };
     (outcome, reason, Some(link))
 }
