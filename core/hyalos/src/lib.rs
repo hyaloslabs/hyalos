@@ -24,6 +24,7 @@ pub mod merge_cmd;
 pub mod microvm_conf;
 pub mod operator;
 pub mod operator_cmd;
+pub mod os_cmd;
 pub mod passphrase;
 pub mod paths;
 pub mod plugin_cmd;

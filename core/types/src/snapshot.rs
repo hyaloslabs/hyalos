@@ -39,8 +39,10 @@ use crate::{
 /// (ADR-0113); earlier images have none. Version 17 added when each draft was trusted (ADR-0114);
 /// an earlier draft reads as not trusted. Version 18 added when an index plugin's release was signed
 /// (ADR-0127); an earlier plugin reads as having no signed time. Version 19 added the signed index
-/// accepted last at each location (ADR-0128); earlier images have none.
-pub const STATE_VERSION: u32 = 19;
+/// accepted last at each location (ADR-0128); earlier images have none. Version 20 added the
+/// operator's decision on each hyalOS program, the record linked to each hyalOS job, and which jobs
+/// were hyalOS steps (ADR-0148); earlier images have none.
+pub const STATE_VERSION: u32 = 20;
 
 /// Every task, job and hold as of `last_seq`. Lists are in id order, so one state has one encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +89,35 @@ pub struct StateImage {
     pub drafts: Vec<DraftImage>,
     /// The signed index accepted last at each location, by location (ADR-0128).
     pub accepted_indexes: Vec<AcceptedIndexImage>,
+    /// The operator's latest decision on each hyalOS program, in the order made (ADR-0148).
+    pub programs: Vec<ProgramImage>,
+    /// The records linked to hyalOS jobs, in the order they were recorded (ADR-0148).
+    pub links: Vec<LinkImage>,
+    /// The jobs started as hyalOS steps, with the `descriptor_held` tier, in id order (ADR-0148).
+    pub os_jobs: Vec<JobId>,
+}
+
+/// The latest `program.decided` event for its program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramImage {
+    pub program: Digest,
+    /// Whether the program stands: signed, and not revoked since.
+    pub stands: bool,
+    pub at: Timestamp,
+}
+
+/// A `record.linked` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkImage {
+    pub job: JobId,
+    /// The hyalOS task identity, not a v1 task.
+    pub task: Digest,
+    pub program: Digest,
+    /// The SHA-256 of the record file.
+    pub record: Digest,
+    pub outcome: ReasonCode,
 }
 
 /// The latest `plugin.index_accepted` event for its location.
@@ -448,6 +479,10 @@ impl StateImage {
             (16, "drafts", Value::Array(Vec::new())),
             // 18 -> 19: no signed index had been accepted.
             (19, "accepted_indexes", Value::Array(Vec::new())),
+            // 19 -> 20: no hyalOS program had been decided, linked or run.
+            (20, "programs", Value::Array(Vec::new())),
+            (20, "links", Value::Array(Vec::new())),
+            (20, "os_jobs", Value::Array(Vec::new())),
         ];
         for (since, field, empty) in added {
             if version < since {
@@ -655,6 +690,9 @@ mod tests {
             revoked_plugins: Vec::new(),
             drafts: Vec::new(),
             accepted_indexes: Vec::new(),
+            programs: Vec::new(),
+            links: Vec::new(),
+            os_jobs: Vec::new(),
         }
     }
 

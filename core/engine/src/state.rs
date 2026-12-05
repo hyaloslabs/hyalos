@@ -8,15 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hyalos_types::snapshot::{
     AcceptedIndexImage, AgentImage, CancelledImage, DraftImage, HandleImage, HoldImage,
-    InstallPolicyImage, JobEndImage, JobImage, MergeImage, PendingUpdateImage, PluginImage,
-    PolicyImage, PrunedImage, ResolvedImage, RevocationListImage, RevokedImage, RevokedPluginImage,
-    StateImage, TaskImage, TrustedRootImage,
+    InstallPolicyImage, JobEndImage, JobImage, LinkImage, MergeImage, PendingUpdateImage,
+    PluginImage, PolicyImage, ProgramImage, PrunedImage, ResolvedImage, RevocationListImage,
+    RevokedImage, RevokedPluginImage, StateImage, TaskImage, TrustedRootImage,
 };
 use hyalos_types::workflow::MAX_FIELDS;
 use hyalos_types::{
-    AgentId, AgentName, Answer, Digest, Event, Gate, Grant, HoldId, HoldReason, JobId, JobOutcome,
-    MAX_POLICY_DOCUMENT, Origin, PluginName, PluginSource, ReasonCode, Resolution, SIGNED_SINCE,
-    Sensitive, Signed, Stakes, TaskId, Timestamp, TypedValue, Writers,
+    AgentId, AgentName, Answer, CredentialTier, Digest, Event, Gate, Grant, HoldId, HoldReason,
+    JobId, JobOutcome, MAX_POLICY_DOCUMENT, Origin, PluginName, PluginSource, ReasonCode,
+    Resolution, SIGNED_SINCE, Sensitive, Signed, Stakes, TaskId, Timestamp, TypedValue, Writers,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,6 +320,18 @@ pub enum RuleViolation {
     JobValuesTwice(JobId),
     #[error("job {0} returned more values than an output has fields ({MAX_FIELDS})")]
     TooManyValues(JobId),
+    /// Whether a hyalOS program may run is a human's decision (ADR-0148).
+    #[error("a hyalOS program is signed by a human; {by:?} may not decide it (ADR-0148)")]
+    ProgramNeedsAHuman { by: Resolution },
+    /// The program already stands (`os.already_signed`).
+    #[error("program {0} is already signed (os.already_signed)")]
+    AlreadySigned(Digest),
+    /// The program does not stand, so there is nothing to revoke (`os.not_signed`).
+    #[error("program {0} is not signed, so there is nothing to revoke (os.not_signed)")]
+    NotSigned(Digest),
+    /// A record is linked once, to a job that has ended and was started as a hyalOS step (ADR-0148).
+    #[error("job {0} is not an ended hyalOS job without a record linked (ADR-0148)")]
+    LinkRefused(JobId),
 }
 
 /// What an unknown answer still owes: the job ending held, then the hold opening.
@@ -359,6 +371,12 @@ pub struct State {
     revoked_plugins: BTreeMap<PluginName, RevokedPlugin>,
     /// The skills Hyalos drafted from runs that succeeded, by name (ADR-0113).
     drafts: BTreeMap<PluginName, Draft>,
+    /// The operator's latest decision on each hyalOS program, in the order made (ADR-0148).
+    programs: Vec<ProgramImage>,
+    /// The records linked to hyalOS jobs, in the order they were recorded (ADR-0148).
+    links: Vec<LinkImage>,
+    /// The jobs started as hyalOS steps, with the `descriptor_held` tier, in id order (ADR-0148).
+    os_jobs: Vec<JobId>,
     pending: Option<Pending>,
     /// The event of the last decision the operator signed (ADR-0070).
     last_approval: Option<u64>,
@@ -492,6 +510,21 @@ impl State {
     /// The updates waiting for the operator, by name (ADR-0092).
     pub fn pending_updates(&self) -> &BTreeMap<PluginName, PendingUpdate> {
         &self.pending_updates
+    }
+
+    /// The operator's latest decision on each hyalOS program, in the order made (ADR-0148).
+    pub fn programs(&self) -> &[ProgramImage] {
+        &self.programs
+    }
+
+    /// The records linked to hyalOS jobs, in the order they were recorded (ADR-0148).
+    pub fn links(&self) -> &[LinkImage] {
+        &self.links
+    }
+
+    /// The jobs started as hyalOS steps, with the `descriptor_held` tier, in id order (ADR-0148).
+    pub fn os_jobs(&self) -> &[JobId] {
+        &self.os_jobs
     }
 
     /// The merge approved for `task`, if one was.
@@ -683,6 +716,31 @@ impl State {
                 Some(d) if d.digest == *digest && d.trusted.is_none() => Ok(()),
                 _ => Err(RuleViolation::TrustRefused),
             },
+            Event::ProgramDecided {
+                program,
+                stands,
+                by,
+                ..
+            } => {
+                let standing = self
+                    .programs
+                    .iter()
+                    .any(|p| p.program == *program && p.stands);
+                match (*by, *stands, standing) {
+                    (Resolution::Human, true, true) => Err(RuleViolation::AlreadySigned(*program)),
+                    (Resolution::Human, false, false) => Err(RuleViolation::NotSigned(*program)),
+                    (Resolution::Human, _, _) => Ok(()),
+                    (by, _, _) => Err(RuleViolation::ProgramNeedsAHuman { by }),
+                }
+            }
+            Event::RecordLinked { job, .. } => {
+                let ended = self.jobs.get(job).is_some_and(|j| !j.is_running());
+                let linked = self.links.iter().any(|l| l.job == *job);
+                let allowed = ended && !linked && self.os_jobs.contains(job);
+                allowed
+                    .then_some(())
+                    .ok_or(RuleViolation::LinkRefused(*job))
+            }
             Event::TaskCompleted { task } => {
                 self.task_is_open(*task)?;
                 self.no_running_job(*task)
@@ -1091,7 +1149,9 @@ impl State {
                     t.completed_at = Some(at);
                 }
             }
-            Event::JobStarted { task, .. } => {
+            Event::JobStarted {
+                task, credentials, ..
+            } => {
                 self.jobs.insert(
                     JobId::from_seq(seq),
                     Job {
@@ -1102,7 +1162,33 @@ impl State {
                         values: None,
                     },
                 );
+                if *credentials == CredentialTier::DescriptorHeld {
+                    self.os_jobs.push(JobId::from_seq(seq));
+                }
             }
+            Event::ProgramDecided {
+                program, stands, ..
+            } => {
+                self.programs.retain(|p| p.program != *program);
+                self.programs.push(ProgramImage {
+                    program: *program,
+                    stands: *stands,
+                    at,
+                });
+            }
+            Event::RecordLinked {
+                job,
+                task,
+                program,
+                record,
+                outcome,
+            } => self.links.push(LinkImage {
+                job: *job,
+                task: *task,
+                program: *program,
+                record: *record,
+                outcome: outcome.clone(),
+            }),
             Event::GateAnswered {
                 job,
                 gate,
@@ -1421,6 +1507,9 @@ impl State {
             revoked_plugins,
             drafts,
             accepted_indexes,
+            programs,
+            links,
+            os_jobs,
             pending,
             last_approval,
             signed_since,
@@ -1438,6 +1527,9 @@ impl State {
             trusted_root: *trusted_root,
             revocations: *revocations,
             accepted_indexes: accepted_indexes.values().cloned().collect(),
+            programs: programs.clone(),
+            links: links.clone(),
+            os_jobs: os_jobs.clone(),
             drafts: drafts.values().cloned().collect(),
             revoked_plugins: revoked_plugins.values().cloned().collect(),
             pending_updates: pending_updates.values().cloned().collect(),
@@ -1582,8 +1674,14 @@ impl State {
             revoked_plugins,
             drafts,
             accepted_indexes,
+            programs,
+            links,
+            os_jobs,
         } = image;
         let mut state = State {
+            programs,
+            links,
+            os_jobs,
             accepted_indexes: keyed(
                 accepted_indexes,
                 |a| &a.location,

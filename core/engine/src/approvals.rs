@@ -17,7 +17,7 @@ use hyalos_types::snapshot::StateImage;
 use hyalos_types::{Event, EventError, OperatorPublic, Resolution, SIGNED_SINCE, Signed};
 
 /// The kinds that record a decision.
-const DECISIONS: [&str; 9] = [
+const DECISIONS: [&str; 10] = [
     "hold.resolved",
     "task.cancelled",
     "policy.approved",
@@ -27,6 +27,7 @@ const DECISIONS: [&str; 9] = [
     "merge.approved",
     "plugin.installed",
     "plugin.policy_set",
+    "program.decided",
 ];
 
 /// The human decisions in a log that passed.

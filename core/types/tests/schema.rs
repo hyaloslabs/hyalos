@@ -784,6 +784,68 @@ fn golden() -> Res<Vec<(u32, &'static str, String, Event)>> {
             signed_at: hyalos_types::Timestamp::from_millis(1_794_950_000_000),
         },
     ));
+
+    // Version 27 added `program.decided` and `record.linked`, and the `descriptor_held` credential
+    // tier of a hyalOS job (ADR-0148), and changed no payload. Its `job.started` sample is a hyalOS
+    // job's, which carries the new tier; a broker's job reads as it did at version 26.
+    let at_26: Vec<_> = all
+        .iter()
+        .filter(|g| g.0 == 26 && g.1 != "job.started")
+        .cloned()
+        .collect();
+    for (_, kind, json, event) in at_26 {
+        all.push((27, kind, json, event));
+    }
+    all.push((
+        27,
+        "job.started",
+        r#"{"kind":"job.started","task":3,"substrate":"hyalos","credentials":"descriptor_held","attestation":{"none":"attestation.hyalos_record"}}"#
+            .into(),
+        Event::JobStarted {
+            task: TaskId::from_seq(3),
+            substrate: SubstrateName::new("hyalos").ok_or("substrate")?,
+            credentials: hyalos_types::CredentialTier::DescriptorHeld,
+            attestation: Attestation::None(
+                ReasonCode::new("attestation.hyalos_record").ok_or("reason")?,
+            ),
+        },
+    ));
+    let approval = hyalos_types::OperatorKey::from_seed(&[7; 32]).approve(&[1; 32], 5, d(6), b"s");
+    all.push((
+        27,
+        "program.decided",
+        format!(
+            r#"{{"kind":"program.decided","program":"{}","stands":true,"by":"human","reason":"os.program_signed","signed":{{"operator":{{"operator":"{}","after":5,"after_hash":"{}","signature":"{}"}}}}}}"#,
+            hex(17),
+            approval.operator,
+            hex(6),
+            hyalos_types::hex::to_hex(approval.signature.as_bytes())
+        ),
+        Event::ProgramDecided {
+            program: d(17),
+            stands: true,
+            by: Resolution::Human,
+            reason: ReasonCode::new("os.program_signed").ok_or("reason")?,
+            signed: Signed::Operator(approval),
+        },
+    ));
+    all.push((
+        27,
+        "record.linked",
+        format!(
+            r#"{{"kind":"record.linked","job":4,"task":"{}","program":"{}","record":"{}","outcome":"os.ok"}}"#,
+            hex(18),
+            hex(17),
+            hex(19)
+        ),
+        Event::RecordLinked {
+            job: JobId::from_seq(4),
+            task: d(18),
+            program: d(17),
+            record: d(19),
+            outcome: ReasonCode::new("os.ok").ok_or("reason")?,
+        },
+    ));
     Ok(all)
 }
 
@@ -805,6 +867,7 @@ fn introduced(kind: &str) -> u32 {
         "skill.drafted" => 23,
         "skill.trusted" => 24,
         "plugin.index_accepted" => 26,
+        "program.decided" | "record.linked" => 27,
         _ => 1,
     }
 }
@@ -835,6 +898,44 @@ fn every_released_version_has_a_pinned_payload_for_every_kind() -> Res {
         missing(&golden()?, SCHEMA.current + 1).len(),
         Event::KINDS.len()
     );
+    Ok(())
+}
+
+/// S-05.3.e1: the version is 27, and each kind it added, and the tier, has a pinned payload there.
+#[test]
+fn engine_s_05_3_e1_schema_27_pins_program_decided_record_linked_and_the_descriptor_held_tier()
+-> Res {
+    assert_eq!(SCHEMA_VERSION, 27);
+    let golden = golden()?;
+    for kind in ["program.decided", "record.linked"] {
+        assert_eq!(introduced(kind), 27, "{kind}");
+        assert!(Event::KINDS.contains(&kind), "{kind}");
+        assert!(golden.iter().any(|g| g.0 == 27 && g.1 == kind), "{kind}");
+        assert!(!golden.iter().any(|g| g.0 < 27 && g.1 == kind), "{kind}");
+    }
+    let started = golden
+        .iter()
+        .find(|g| g.0 == 27 && g.1 == "job.started")
+        .ok_or("no job.started at version 27")?;
+    assert!(started.2.contains(r#""credentials":"descriptor_held""#));
+    assert!(matches!(
+        started.3,
+        Event::JobStarted {
+            credentials: hyalos_types::CredentialTier::DescriptorHeld,
+            ..
+        }
+    ));
+    // The decision is one the operator signs, and the link is not.
+    let decided = golden
+        .iter()
+        .find(|g| g.0 == 27 && g.1 == "program.decided")
+        .ok_or("no program.decided")?;
+    assert_eq!(decided.3.decided_by(), Some(Resolution::Human));
+    let linked = golden
+        .iter()
+        .find(|g| g.0 == 27 && g.1 == "record.linked")
+        .ok_or("no record.linked")?;
+    assert_eq!(linked.3.decided_by(), None);
     Ok(())
 }
 

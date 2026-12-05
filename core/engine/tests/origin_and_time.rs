@@ -103,6 +103,30 @@ fn accept(e: &mut Engine, n: u64, event: Event) -> Res {
         Event::PluginPolicySet { policy, reason, .. } => {
             e.set_install_policy(at(n), policy, Decider::Human, reason)?;
         }
+        Event::ProgramDecided {
+            program,
+            stands,
+            reason,
+            ..
+        } => {
+            e.decide_program(at(n), program, stands, Decider::Human, reason)?;
+        }
+        // The link is written with its job's end, by the call that ends a hyalOS job.
+        Event::RecordLinked {
+            job,
+            task,
+            program,
+            record,
+            outcome,
+        } => {
+            let link = hyalos_engine::RecordLink {
+                task,
+                program,
+                record,
+                outcome,
+            };
+            e.end_os_job(at(n), job, JobOutcome::Succeeded, why(), Some(link))?;
+        }
         other => {
             e.submit(at(n), Origin::Engine, other)?;
         }
@@ -405,6 +429,21 @@ fn ready(name: &str, kind: &str) -> Res<(Engine, Event)> {
                 grant: hyalos_types::Grant::read_only(),
             }
         }
+        "program.decided" => Event::ProgramDecided {
+            program: d(7),
+            stands: true,
+            by: Resolution::Human,
+            reason: why(),
+            signed: hyalos_types::Signed::Unrecorded,
+        },
+        // A running hyalOS job: its link is written by the call that ends it.
+        "record.linked" => Event::RecordLinked {
+            job: e.start_os_job(at(1), d(1))?,
+            task: d(2),
+            program: d(7),
+            record: d(3),
+            outcome: why(),
+        },
         "archive.pruned" => {
             // Only an archive the log made can be named, so compact first and name where it ended.
             go(&mut e, 1, Event::TaskCreated { request: d(1) })?;
@@ -455,6 +494,20 @@ fn the_broker_may_submit_nothing_but_a_gate_answer() -> Res {
 
         // The very same event is accepted from the engine, so the refusal was about the origin alone.
         accept(&mut e, 10, event)?;
+    }
+    Ok(())
+}
+
+/// S-05.3.e2: the loops over every kind above reach both kinds schema 27 added.
+#[test]
+fn engine_s_05_3_e2_the_all_kinds_loop_reaches_program_decided_and_record_linked() -> Res {
+    for kind in ["program.decided", "record.linked"] {
+        assert!(Event::KINDS.contains(&kind), "{kind}");
+        let (mut e, event) = ready("new-kinds", kind)?;
+        assert_eq!(event.kind(), kind);
+        accept(&mut e, 10, event)?;
+        let last = e.head()?.ok_or("nothing written")?;
+        assert_eq!(e.state().last_seq(), last.seq);
     }
     Ok(())
 }
