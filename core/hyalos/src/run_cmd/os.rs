@@ -54,6 +54,8 @@ pub type Stop<'a> = (&'a Interrupt, fn() -> Instant, Duration, Duration);
 
 /// How a job ends: its outcome, its reason, and the record it links.
 type JobEnd = (JobOutcome, ReasonCode, Option<RecordLink>);
+/// A marker's job, and its monitor's pid, start time and boot id once written.
+type Marker<'a> = (u64, Option<(i32, u64, &'a str)>);
 
 /// A run past preflight: the install's `task-kernel`, C8's variables, the staging directory holding
 /// the copies, and their facts.
@@ -230,7 +232,7 @@ const BOOT: &str = "/proc/sys/kernel/random/boot_id";
 
 /// The marker's `key value` lines (C3): its job, and once the monitor started, its pid, start time
 /// and boot.
-fn parse_marker(text: &str) -> Option<(u64, Option<(i32, u64, &str)>)> {
+fn parse_marker(text: &str) -> Option<Marker<'_>> {
     match text.split_whitespace().collect::<Vec<_>>()[..] {
         ["job", job] => Some((job.parse().ok()?, None)),
         ["job", job, "pid", pid, "start", start, "boot", boot] => {
