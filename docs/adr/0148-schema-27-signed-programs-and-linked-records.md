@@ -1,6 +1,6 @@
 # ADR-0148: Schema 27: the operator signs a hyalOS program, the engine links a job's record, and a hyalOS job holds its credentials by descriptor
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
