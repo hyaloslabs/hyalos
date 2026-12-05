@@ -30,6 +30,13 @@
 //! run one at a time, from the first machine each makes (8.2), so the descriptors one test's run
 //! hands its monitor can reach no other test's stub.
 //!
+//! Slice 9 adds the source connector `hyalos os fetch` starts: [`Machine::fetch_ready`] writes a stub
+//! `hyalos-source-osv` to the install directory, and a package list, a contract and a code file. The
+//! stub lists its shell's descriptors first, then records its `$0`, its arguments and its
+//! environment, and its pid in `<root>/source.pid`; then it does what `<root>/source` says
+//! ([`Machine::source`]): `hang`, `fail` (exit 1), `empty` (exit 2), `other` (exit 7) or `signal`,
+//! or by default writes [`FETCHED`] to its second argument and exits 0.
+//!
 //! The stub needs `/bin/sh` and `/proc`, and Slice 7's scenarios `setsid` and `perl`. Without them
 //! [`Machine::new`] fails.
 
@@ -861,4 +868,82 @@ pub fn started_lines(start: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What the stub `hyalos-source-osv` writes as the framed inputs (Slice 9).
+pub const FETCHED: &str = "FETCHED-INPUTS with CANARY-7f3a\n";
+
+/// The stub `hyalos-source-osv`. It lists its shell's descriptors before it opens anything, by a
+/// simple command whose redirection is the child's, so the list is what it was started with.
+const SOURCE: &str = r#"#!/bin/sh
+ls -l /proc/$$/fd > 'ROOT/source.fds'
+{ printf 'argv0 %s\n' "$0"; printf 'argv %s\n' "$*"; tr '\0' '\n' < /proc/$$/environ | sed 's/^/env /'; sed 's/^/lsfd /' 'ROOT/source.fds'; } >> 'ROOT/source.log'
+echo $$ > 'ROOT/source.pid'
+case "$(cat 'ROOT/source' 2>/dev/null)" in
+  hang) exec sleep 30 ;;
+  fail) exit 1 ;;
+  empty) exit 2 ;;
+  other) exit 7 ;;
+  signal) kill -9 $$ ;;
+esac
+printf 'FETCHED-INPUTS with CANARY-7f3a\n' > "$2"
+"#;
+
+/// Slice 9: the source connector `hyalos os fetch` starts.
+impl Machine {
+    /// A machine [`Machine::ready`] with the stub `hyalos-source-osv` in its install directory, a
+    /// package list, a contract and a code file. It writes no log.
+    pub fn fetch_ready(&self) -> Res {
+        self.ready()?;
+        self.stub(&self.source_bin(), SOURCE)?;
+        for (name, text) in [
+            ("packages", "STUB-PACKAGES\n"),
+            ("contract", "STUB-CONTRACT\n"),
+            ("code.py", "STUB-CODE\n"),
+        ] {
+            std::fs::write(self.root.join(name), text)?;
+        }
+        Ok(())
+    }
+
+    pub fn source_bin(&self) -> PathBuf {
+        self.install().join("hyalos-source-osv")
+    }
+
+    /// Where the fetch writes the framed inputs.
+    pub fn fetched(&self) -> PathBuf {
+        self.root.join("fetched.input")
+    }
+
+    /// What the stub connector does (see [`SOURCE`]).
+    pub fn source(&self, scenario: &str) -> Res {
+        std::fs::write(self.root.join("source"), scenario)?;
+        Ok(())
+    }
+
+    /// The arguments of `hyalos os fetch`: the package list, the output, the contract and its code
+    /// file, then `--guest` and the guest.
+    pub fn fetch_args(&self) -> Vec<String> {
+        [
+            self.root.join("packages"),
+            self.fetched(),
+            self.root.join("contract"),
+            self.root.join("code.py"),
+        ]
+        .iter()
+        .map(|p| p.display().to_string())
+        .chain(["--guest".to_string(), self.guest().display().to_string()])
+        .collect()
+    }
+
+    /// `hyalos os fetch`, in this process, with the connector limit `limit`.
+    pub fn os_fetch(&self, limit: Duration) -> Result<String, (u8, String)> {
+        let env = self.env();
+        hyalos::os_cmd::fetch(&self.fetch_args(), &env, limit)
+    }
+
+    /// Everything the stub connector recorded; empty when it never started.
+    pub fn sources(&self) -> String {
+        std::fs::read_to_string(self.root.join("source.log")).unwrap_or_default()
+    }
 }

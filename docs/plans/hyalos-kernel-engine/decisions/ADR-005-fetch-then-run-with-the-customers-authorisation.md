@@ -1,6 +1,6 @@
 # ADR-005: The joint use is fetch, then run, with the customer's authorisation passed in
 
-**Status:** accepted (developer, 2026-12-04)
+**Status:** accepted (developer, 2026-12-04); amended by ADR-014, a run over inputs other than those authorised is refused by the audit, not by the notary
 
 **Proposed by:** author (spec); accepted by the Facilitator for the developer, who delegated planning checkpoints, at the spec acceptance checkpoint
 

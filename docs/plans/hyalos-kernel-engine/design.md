@@ -1,6 +1,6 @@
 # Design — hyalOS: the v1 engine runs hyalOS tasks
 
-This design says how the prd is built. It changes nothing the prd asks. Each contract, flow and state names the criteria it serves. Existing code is cited to `context.md` by section; code `context.md` does not name is cited by `path:line` at `f11959f`. Every accepted ADR in `decisions/` is followed: ADR-001 (the first joint use and its command path), ADR-002 (program digest and Cedar), ADR-003 (credentials by descriptor), ADR-004 (how a step ends and the link event), ADR-005 (fetch, then run), ADR-006 (setup in v1's config directory), ADR-007 (the 1,000-line cap), ADR-008 (admitting on the installed `task-kernel`'s facts), ADR-009 (the monitor's ledger directory), ADR-010 (interrupts and held programs), ADR-011 (the monitor's one bindings line), ADR-012 (every hyalOS job's tier) and ADR-013 (an unreadable record is not linked).
+This design says how the prd is built. It changes nothing the prd asks. Each contract, flow and state names the criteria it serves. Existing code is cited to `context.md` by section; code `context.md` does not name is cited by `path:line` at `f11959f`. Every accepted ADR in `decisions/` is followed: ADR-001 (the first joint use and its command path), ADR-002 (program digest and Cedar), ADR-003 (credentials by descriptor), ADR-004 (how a step ends and the link event), ADR-005 (fetch, then run), ADR-006 (setup in v1's config directory), ADR-007 (the 1,000-line cap), ADR-008 (admitting on the installed `task-kernel`'s facts), ADR-009 (the monitor's ledger directory), ADR-010 (interrupts and held programs), ADR-011 (the monitor's one bindings line), ADR-012 (every hyalOS job's tier), ADR-013 (an unreadable record is not linked) and ADR-014 (the audit, not the notary, refuses altered inputs).
 
 ## 1. Architecture
 
@@ -341,7 +341,7 @@ Level of each example row:
 | S-06.1.e1, S-06.2.e1, S-06.3.e1, S-06.3.e2 | integration (engine): existing `fix_issue`, actor and workflow tests unchanged, plus one run with no C6 file and no KVM device |
 | S-07.1.e1, S-07.2.e1, S-07.4.e1, S-07.5.e1, S-07.6.e1 | developer's run. S-07.4.e1 also integration (engine) for `os show` |
 | S-07.3.e1 | integration (engine): a stub exits 1 with no record. Developer's run with the notary stopped |
-| S-07.5.e2 | integration (hyalOS) against a local notary |
+| S-07.5.e2 | integration (hyalOS) against a local notary: the audit refuses a record served on inputs one byte different from those authorised (ADR-014) |
 | S-08.1.e1, S-08.1.e2, S-08.2.e1, S-08.3.e1, S-08.4.e1, S-08.4.e2 | structural (S-08.4.e2 at slicing) |
 | S-09.1.e1, S-09.1.e2, S-09.2.e1, S-09.2.e2 | integration (engine). S-09.2 also integration (hyalOS) for `ledger-init` |
 | S-09.4.e1, S-09.4.e2 | integration (hyalOS) |
@@ -408,7 +408,7 @@ S-09.3 has no example row. Its operations page is checked structurally: it exist
 | `task-kernel task` | C10 five lines | Unparseable contract, malformed output, a hang | 30 seconds on the engine's monotonic clock, then `SIGKILL` and `os.helper_timeout` (group A); no retry | The same stub prints fixed lines |
 | `attest pinned` | C19: credential on standard input, exit 0 or 1 | Refused credential, missing binary, a hang | Exit 1 is `failed os.model_credential_refused`; a missing binary is preflight's `os.binary_missing`; a spawn failure, a signal or another exit is `failed os.helper_failed`; after 30 seconds, `SIGKILL` and `failed os.helper_timeout` (group B); no retry | Stub `attest` |
 | `hyalos-source-osv` | C1: `<packages> <out> <whole-file>...`, exit 0, 1 or 2 | OSV down (1), no advisory (2), a hang | 300 seconds, then `SIGKILL` and `os.fetch_failed`; the fetch command never retries | Stub connector; the real one in the developer's run |
-| Customer's notary | Settings from C6; authorisation identifier from C3 | Unreachable, refusal (spent or wrong identity) | Owned by `attest` and the monitor today; the engine adds none | A local notary as `forgery_tests.rs` builds one (integration (hyalOS)); a stopped notary in the developer's run (S-07.3) |
+| Customer's notary | Settings from C6; authorisation identifier from C3 | Unreachable, refusal (identifier unknown, spent, not this run's or not the newest round). It never sees the run's inputs, so inputs other than those authorised are served and refused by the audit afterwards (ADR-014) | Owned by `attest` and the monitor today; the engine adds none | A local notary as `forgery_tests.rs` builds one (integration (hyalOS)); a stopped notary in the developer's run (S-07.3) |
 | Public log and timestamp calendar | The monitor's, unchanged | Unreachable | The monitor's own; on failure after the record, the link names it with the failure code (ADR-004) | Not faked by the engine; the hyalOS job's existing tests |
 | Model provider and effect destinations | Unchanged from the connectors pack | 401, outage, 35-second tool limit | The tools' own | The connectors pack's stand-ins; the developer's run |
 

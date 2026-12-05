@@ -2225,3 +2225,9 @@ fn capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_cou
     // Through the world's own audit too, which keeps the refused record as a fixture case.
     assert_eq!(world.refused(), failure.message);
 }
+
+// S-07.5.e2 of `docs/plans/hyalos-kernel-engine` (that pack's ADR-014), on this file's world. It is a
+// module of its own because this file's refusing tests are exactly the verifier's fixture corpus
+// (`CORPUS`, checked by `fixture_tests::local_4_2_generate`).
+#[path = "forgery_engine_tests.rs"]
+mod engine_tests;

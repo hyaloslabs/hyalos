@@ -863,7 +863,7 @@ Issue: #596 · Depends on: Slice 6 · Stories: S-07 · Map: Use it end to end
 ### Acceptance
 
 - **S-07.4**
-- **S-07.5** (fetch side): the fetch writes the inputs and prints the identity, the customer's identifier lets the run proceed (S-07.5.e1 at the engine level), and inputs one byte different from those authorised are refused by a local notary (S-07.5.e2 at the hyalOS level).
+- **S-07.5** (fetch side): the fetch writes the inputs and prints the identity, the customer's identifier lets the run proceed (S-07.5.e1 at the engine level), and a record served on inputs one byte different from those authorised is refused by the audit against a local notary, whose ticket names the authorised task (S-07.5.e2 at the hyalOS level; restated by ADR-014, developer, 2026-12-05: the notary does not see the run's inputs, so it does not refuse before serving).
 - **9.1** `hyalos os fetch` writes no event, opens no credential, and starts the connector with exactly C1's two-variable environment and no descriptors (C1 Invariants).
 - **9.2** Connector exit 1 gives `os.fetch_failed`, exit 2 gives `os.fetch_empty`, and fact lines that do not parse give `os.facts_unreadable` (C1 Errors).
 - **9.3** `hyalos os show` never opens the record, and for a held job it prints the program digest (C4; `design.md` §8 P6).
@@ -895,7 +895,7 @@ cargo xtask lines
 
 1. Exit 0, and at least one test runs for each of S-07.4.e1 (engine level) and S-07.5.e1 (engine level). The S-07.4.e1 test's expected record hash is a literal from `sha256sum` of the stub's fixed record bytes, never the engine's own hash helper.
 2. Exit 0, and at least one test runs for each of 9.1 to 9.4.
-3. Exit 0: S-07.5.e2 against a local notary.
+3. Exit 0: S-07.5.e2 against a local notary (the audit's refusal, ADR-014).
 4. Exit 0.
 5. No output.
 6. Exit 0. `trusted core:` is at or below 29,459.

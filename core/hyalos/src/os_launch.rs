@@ -3,8 +3,8 @@
 //! A binary is started by its path in the install directory, which `OsSettings::binary` checked,
 //! never by a name looked up on `PATH`. Its environment is cleared and holds only a fixed `PATH` of
 //! system directories, for the `openssl` its ledger runs, so no `HYALOS_TRUST_*` or `HYALOS_TEST_*`
-//! variable of the engine's reaches it; the monitor is given C8's list of variables besides. Only
-//! safe `std` and `rustix` are used.
+//! variable of the engine's reaches it; the monitor is given C8's list of variables besides, and the
+//! source connector `HOME=/nonexistent` (C1). Only safe `std` and `rustix` are used.
 //!
 //! The monitor alone inherits descriptors: the credentials and bindings line the engine opened
 //! from v1's store (C8 of the plan pack's design), each named by its `HYALOS_*_FD` variable. They are
@@ -35,6 +35,10 @@ pub const PATH: &str = "/usr/bin:/bin";
 /// pass a short one; the commands pass this.
 pub const HELPER_LIMIT: Duration = Duration::from_secs(30);
 
+/// How long the source connector may run before it is killed (C1). A parameter of [`connector`];
+/// `hyalos os fetch` passes this.
+pub const FETCH_LIMIT: Duration = Duration::from_secs(300);
+
 /// C8's variables for the monitor, and the descriptors it inherits, each with the `HYALOS_*_FD`
 /// variable that names it.
 pub type Vars = [(&'static str, OsString)];
@@ -48,10 +52,24 @@ pub type Ended = (Option<i32>, Vec<u8>);
 /// terminal. It is killed after `wait` (`os.helper_timeout`); one that cannot be started or waited
 /// for is `os.helper_failed`.
 pub fn helper(bin: &Path, args: &[&OsStr], stdin: Stdio, wait: Duration) -> Result<Ended, Refused> {
-    let failed = || refused("os.helper_failed", "the helper");
     let mut command = Command::new(bin);
     command.args(args).env_clear().env("PATH", PATH);
-    let spawned = command.stdin(stdin).stdout(Stdio::piped()).spawn();
+    waited(command.stdin(stdin), wait)
+}
+
+/// Runs the source connector `bin` with `args` as [`helper`] runs a helper, with C1's environment of
+/// `PATH` and `HOME=/nonexistent` alone and no standard input, killed after `wait`.
+pub fn connector(bin: &Path, args: &[&OsStr], wait: Duration) -> Result<Ended, Refused> {
+    let mut command = Command::new(bin);
+    command.args(args).env_clear().env("PATH", PATH);
+    command.env("HOME", "/nonexistent");
+    waited(command.stdin(Stdio::null()), wait)
+}
+
+/// Starts `command` and gives how it ended and the first 64 KiB it printed, killing it after `wait`.
+fn waited(command: &mut Command, wait: Duration) -> Result<Ended, Refused> {
+    let failed = || refused("os.helper_failed", "the helper");
+    let spawned = command.stdout(Stdio::piped()).spawn();
     let mut child = spawned.map_err(|_| failed())?;
     let start = Instant::now();
     let ended = loop {

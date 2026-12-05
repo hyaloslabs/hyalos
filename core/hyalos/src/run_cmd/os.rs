@@ -375,11 +375,7 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
         copied.map_err(|_| unwritable())?;
     }
     let [guest, inputs] = copies;
-    let args = [OsStr::new("task"), guest.as_os_str(), inputs.as_os_str()];
-    let (status, out) = os_launch::helper(&kernel, &args, Stdio::null(), HELPER_LIMIT)?;
-    let text = String::from_utf8(out).ok().filter(|_| status == Some(0));
-    let facts = text.and_then(|text| Facts::parse(&text));
-    let facts = facts.ok_or_else(|| refused("os.facts_unreadable", "task-kernel"))?;
+    let facts = read_facts(&kernel, &guest, &inputs)?;
     let [address, transport, signer] = settings.notary.map(OsString::from);
     let vars = vec![
         ("HYALOS_KERNEL", image.into_os_string()),
@@ -391,6 +387,17 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
         ("HYALOS_NOTARY_AUTHORISATION", id.into()),
     ];
     Ok((kernel, vars, staging, facts))
+}
+
+/// The facts the install's `task-kernel task` prints about `guest` and `inputs` (C10), under
+/// `hyalos os run` and `hyalos os fetch` alike: it is killed after the helper limit, and any exit
+/// but 0 or lines out of their forms are `os.facts_unreadable`.
+pub fn read_facts(kernel: &Path, guest: &Path, inputs: &Path) -> Result<Facts, Refused> {
+    let args = [OsStr::new("task"), guest.as_os_str(), inputs.as_os_str()];
+    let (status, out) = os_launch::helper(kernel, &args, Stdio::null(), HELPER_LIMIT)?;
+    let text = String::from_utf8(out).ok().filter(|_| status == Some(0));
+    let facts = text.and_then(|text| Facts::parse(&text));
+    facts.ok_or_else(|| refused("os.facts_unreadable", "task-kernel"))
 }
 
 /// Starts the monitor on the run directory's copies (C8), handing it `fds`, whose copies the engine
