@@ -1,6 +1,6 @@
 # ADR-0149: Cedar admits a hyalOS program only when the operator's decision on it stands
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
