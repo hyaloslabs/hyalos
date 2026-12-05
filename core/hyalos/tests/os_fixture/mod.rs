@@ -11,7 +11,16 @@
 //! write the fixed record [`STUB_RECORD`] or not, exit 0 or 1, or kill itself. The fixture signs
 //! with a throwaway operator key it makes from a seed, never `operator.key`.
 //!
-//! The stub needs `/bin/sh` and `/proc`. Without them [`Machine::new`] fails.
+//! Slice 7 adds the scenarios a step must be stopped in. `sleep` and `quick` make the stub lead a
+//! session of its own with `setsid`, as the monitor does (C9), start a runner stand-in in its own
+//! process group and a tool's grandchild in a group of its own (with `perl`'s `setpgrp`, which no
+//! terminal is needed for), write the record and `<root>/started`, then sleep (`sleep`) or exit 0
+//! (`quick`). The stub writes the pids to `<root>/session`, `<root>/runner` and `<root>/tool`.
+//! `still` sleeps 5 seconds, writes the record and exits 0. [`Reaper`] kills whatever a test left,
+//! even when the test fails.
+//!
+//! The stub needs `/bin/sh` and `/proc`, and Slice 7's scenarios `setsid` and `perl`. Without them
+//! [`Machine::new`] fails.
 
 #![allow(dead_code)]
 
@@ -19,11 +28,15 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use hyalos::clock::SystemClock;
+use hyalos::interrupt::Interrupt;
+use hyalos::run_cmd::os::{Stop, WAIT};
 use hyalos_engine::{Decider, Engine};
 use hyalos_log::{Log, LogKey};
 use hyalos_types::{Clock, Event, OperatorKey, ReasonCode};
+use rustix::process::{Pid, Signal, kill_process};
 
 pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -91,8 +104,21 @@ case "$1" in
       fifo) mkfifo "$4" ;;
       dir) mkdir "$4" ;;
       link) ln -s "$3" "$4" ;;
+      sleep|quick) exec setsid "$0" session "$@" ;;
+      still) sleep 5; printf 'STUB-RECORD\n' > "$4" ;;
       *) exit 9 ;;
     esac
+    ;;
+  session)
+    echo $$ > 'ROOT/session'
+    sleep 30 >/dev/null 2>&1 &
+    echo $! > 'ROOT/runner'
+    perl -e 'setpgrp(0, 0); exec "sleep", "30"' >/dev/null 2>&1 &
+    echo $! > 'ROOT/tool'
+    printf 'STUB-RECORD\n' > "$5"
+    touch 'ROOT/started'
+    [ "$(cat 'ROOT/live')" = quick ] && exit 0
+    exec sleep 30
     ;;
   *) exit 2 ;;
 esac
@@ -111,7 +137,12 @@ impl Machine {
     }
 
     pub fn new(name: &str) -> Res<Self> {
-        for needed in ["/bin/sh", "/proc/self/environ"] {
+        for needed in [
+            "/bin/sh",
+            "/proc/self/environ",
+            "/usr/bin/setsid",
+            "/usr/bin/perl",
+        ] {
             if !Path::new(needed).exists() {
                 return Err(format!("the stub install directory needs {needed}").into());
             }
@@ -313,10 +344,52 @@ impl Machine {
         ]
     }
 
-    /// `hyalos os run`, in this process, with `args` and this machine's KVM stand-in.
+    /// `hyalos os run`, in this process, with `args` and this machine's KVM stand-in, no interrupt,
+    /// a 30-minute deadline and the commands' waits.
     pub fn os_run_with(&self, args: &[String]) -> Result<String, (u8, String)> {
+        let interrupt = Interrupt::none();
+        let deadline = Duration::from_secs(30 * 60);
+        let stop: Stop = (&interrupt, Instant::now, deadline, WAIT);
+        self.os_run_stop(args, &stop)
+    }
+
+    /// `hyalos os run`, in this process, with `args`, this machine's KVM stand-in and `stop`.
+    pub fn os_run_stop(&self, args: &[String], stop: &Stop) -> Result<String, (u8, String)> {
         let env = self.env();
-        hyalos::run_cmd::os::run(args, &env, &self.kvm())
+        hyalos::run_cmd::os::run(args, &env, &self.kvm(), stop)
+    }
+
+    /// `hyalos os run` of this machine's guest and inputs with `interrupt`, the monotonic clock
+    /// `clock`, `deadline`, and a 1-second wait for a stopped monitor and a leftover's processes.
+    pub fn os_run_until(
+        &self,
+        interrupt: &Interrupt,
+        clock: fn() -> Instant,
+        deadline: Duration,
+    ) -> Result<String, (u8, String)> {
+        let stop: Stop = (interrupt, clock, deadline, Duration::from_secs(1));
+        self.os_run_stop(&self.run_args(), &stop)
+    }
+
+    /// Runs `hyalos os run` on a thread, with `deadline` and the cancel file `<root>/cancel` watched
+    /// (an operator's interrupt, `Interrupt::watch`), calls `meanwhile` once the stub has started,
+    /// and gives the run's result once it returns.
+    pub fn os_run_while(
+        &self,
+        deadline: Duration,
+        meanwhile: impl FnOnce() -> Res,
+    ) -> Res<Result<String, (u8, String)>> {
+        std::thread::scope(|s| -> Res<Result<String, (u8, String)>> {
+            let run = s.spawn(|| {
+                let mut interrupt = Interrupt::none();
+                interrupt.watch(self.root.join("cancel"));
+                self.os_run_until(&interrupt, Instant::now, deadline)
+            });
+            let during = self.wait_started().and_then(|()| meanwhile());
+            let result = run.join().map_err(|_| "the run panicked")?;
+            during?;
+            Ok(result)
+        })
     }
 
     /// `hyalos os run` of this machine's guest and inputs.
@@ -462,4 +535,142 @@ pub fn text(output: &Output) -> (String, String) {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+/// Slice 7: the processes a step starts.
+impl Machine {
+    /// The pid the stub wrote to `<root>/<name>`: `session`, `runner` or `tool`.
+    pub fn pid(&self, name: &str) -> Option<i32> {
+        let text = std::fs::read_to_string(self.root.join(name)).ok()?;
+        text.trim().parse().ok()
+    }
+
+    /// Waits for the stub's `<root>/started`.
+    pub fn wait_started(&self) -> Res {
+        wait_for("the stub to start", || self.root.join("started").exists())
+    }
+
+    /// A guard that kills, when it is dropped, the stub's session, runner and tool, and each of
+    /// `extra` with its session.
+    pub fn reaper(&self, extra: Vec<i32>) -> Reaper {
+        Reaper {
+            root: self.root.clone(),
+            extra,
+        }
+    }
+
+    /// `<data>/hyalos-os/job`, the marker (C3).
+    pub fn marker(&self) -> PathBuf {
+        self.data().join("hyalos-os/job")
+    }
+
+    /// Writes the marker `text`.
+    pub fn write_marker(&self, text: &str) -> Res {
+        std::fs::create_dir_all(self.data().join("hyalos-os"))?;
+        std::fs::write(self.marker(), text)?;
+        Ok(())
+    }
+
+    /// A job a killed engine left: `task.created` and `job.started` (`descriptor_held`), with no
+    /// end, and its run directory. Its sequence number.
+    pub fn leftover(&self) -> Res<u64> {
+        let request = hyalos_types::Digest::parse(TASK).ok_or("a digest")?;
+        let job = self.engine()?.start_os_job(SystemClock.now(), request)?;
+        std::fs::create_dir_all(self.run_dir(job.seq()))?;
+        Ok(job.seq())
+    }
+}
+
+/// Kills what a test left when it is dropped, so no process outlives a failing test.
+pub struct Reaper {
+    root: PathBuf,
+    extra: Vec<i32>,
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        let m = Machine::at(self.root.clone());
+        let mut pids = self.extra.clone();
+        pids.extend(
+            ["session", "runner", "tool"]
+                .iter()
+                .filter_map(|n| m.pid(n)),
+        );
+        for pid in pids {
+            for p in in_session(pid).into_iter().chain([pid]) {
+                if let Some(p) = Pid::from_raw(p) {
+                    let _ = kill_process(p, Signal::KILL);
+                }
+            }
+        }
+    }
+}
+
+/// A process's state, process group, session and start time, from `/proc/<pid>/stat`.
+pub fn stat_of(pid: i32) -> Option<(char, i32, i32, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let f: Vec<&str> = text.rsplit_once(") ")?.1.split(' ').collect();
+    Some((
+        f.first()?.chars().next()?,
+        f.get(2)?.parse().ok()?,
+        f.get(3)?.parse().ok()?,
+        f.get(19)?.parse().ok()?,
+    ))
+}
+
+/// Whether `pid` is a live process, not a zombie.
+pub fn alive(pid: i32) -> bool {
+    stat_of(pid).is_some_and(|s| s.0 != 'Z')
+}
+
+/// Every process in `/proc` whose session is `sid`, zombies included.
+pub fn in_session(sid: i32) -> Vec<i32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return vec![];
+    };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|&p| stat_of(p).is_some_and(|s| s.2 == sid))
+        .collect()
+}
+
+/// Polls `done` every 20 ms for up to 10 seconds; an error naming `what` if it never holds.
+pub fn wait_for(what: &str, done: impl Fn() -> bool) -> Res {
+    let began = Instant::now();
+    while !done() {
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err(format!("timed out waiting for {what}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// The boot id, as the marker holds it.
+pub fn boot_id() -> Res<String> {
+    Ok(std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+        .trim()
+        .to_string())
+}
+
+/// A `sleep` started in `dir` by a shell that has exited, so its parent is not this process.
+/// With `leader`, it calls `setsid` and leads a session of its own with no terminal, as the
+/// monitor does. Its pid, once it is in that state.
+pub fn orphan(dir: &Path, leader: bool) -> Res<i32> {
+    let sleep = if leader {
+        "setsid sleep 30"
+    } else {
+        "sleep 30"
+    };
+    let out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("{sleep} >/dev/null 2>&1 & echo $!"))
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()?;
+    let pid: i32 = String::from_utf8(out.stdout)?.trim().parse()?;
+    wait_for("the orphan to settle", || {
+        stat_of(pid).is_some_and(|s| !leader || s.2 == pid)
+    })?;
+    Ok(pid)
 }
