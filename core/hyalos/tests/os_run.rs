@@ -9,9 +9,16 @@
 //! a throwaway operator key, except S-02.9's, which run the `hyalos` binary as the operator does.
 //! S-01.7.e1 and S-09.1.e1 run their own test again in a child process whose environment holds
 //! variables the monitor must not see. No test here passes without running.
+//!
+//! Slice 8's tests (at the end) give v1's store made-up credentials and read what the stubs saw:
+//! the descriptors the monitor and `attest pinned` hold, their offsets and their contents' digests.
+//! inotify watches show what no process opened or read. The tests of this file run one at a time
+//! (the fixture's lock, 8.2).
 
+use std::fs::File;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,11 +26,13 @@ use std::time::{Duration, Instant};
 
 use hyalos::interrupt::Interrupt;
 use hyalos::run_cmd::os::{Facts, KINDS, os_request};
+use hyalos::run_cmd::request_digest_of;
 use hyalos_log::{Log, LogKey};
 use hyalos_types::{
     CredentialTier, Digest, Event, Gate, JobOutcome, Origin, ReasonCode, Resolution, Signed,
     SubstrateName, Timestamp,
 };
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 mod os_fixture;
 
@@ -32,6 +41,10 @@ use os_fixture::*;
 /// A permit for programs that forbids effect kind 1 (S-02.4.e1).
 const FORBID_KIND_1: &str = r#"permit (principal, action == Action::"run_program", resource);
 forbid (principal, action == Action::"run_program", resource) when { resource.name == "effect.1" };"#;
+
+/// A permit for programs that forbids effect kind 0 (S-02.1.e1).
+const FORBID_KIND_0: &str = r#"permit (principal, action == Action::"run_program", resource);
+forbid (principal, action == Action::"run_program", resource) when { resource.name == "effect.0" };"#;
 
 /// A permit for programs that forbids every effect kind (S-02.4.e2).
 const FORBID_EVERY_KIND: &str = r#"permit (principal, action == Action::"run_program", resource);
@@ -789,26 +802,7 @@ fn engine_s_09_1_e1_start_side_the_monitor_starts_from_the_install_directory_not
     }
 }
 
-// 6.1 to 6.8.
-
-#[test]
-fn engine_6_1_run_side_a_program_that_needs_a_credential_fails_closed_before_its_monitor() -> Res {
-    for (may_touch, questions, reason) in [
-        ("0", 0, "os.effect_credential_missing"),
-        ("1", 0, "os.effect_credential_missing"),
-        ("none", 2, "os.model_credential_missing"),
-    ] {
-        let m = Machine::new(&format!("6-1-{may_touch}-{questions}"))?;
-        m.signed()?;
-        m.facts(TASK, PROGRAM, may_touch, questions)?;
-        report(m.os_run());
-        assert!(m.lives().is_empty(), "{reason}");
-        let events = run_events(&m)?;
-        assert_eq!(ended(&events), [(JobOutcome::Failed, reason.to_string())]);
-        assert!(links(&events).is_empty());
-    }
-    Ok(())
-}
+// 6.2 to 6.8 (Slice 8's 8.1 replaces 6.1).
 
 #[test]
 fn engine_6_2_run_side_the_monitor_is_given_the_copies_the_facts_were_read_from() -> Res {
@@ -1343,5 +1337,752 @@ fn engine_7_4_clock_side_a_clock_that_stands_still_never_reaches_the_deadline() 
         ended(&run_events(&m)?),
         [(JobOutcome::Succeeded, "os.ok".to_string())]
     );
+    Ok(())
+}
+
+// Slice 8: the step's credentials come from v1's store by descriptor.
+
+/// A signed machine with v1's store written, whose program may touch `may_touch` and ask
+/// `questions`.
+fn stored(name: &str, may_touch: &str, questions: u32) -> Res<Machine> {
+    let m = Machine::new(name)?;
+    m.signed()?;
+    m.store_credentials()?;
+    m.facts(TASK, PROGRAM, may_touch, questions)?;
+    Ok(m)
+}
+
+/// The SHA-256 of `bytes` in hex, as `sha256sum` prints it.
+fn sha(bytes: &[u8]) -> String {
+    request_digest_of(bytes).to_string()
+}
+
+/// The one `live` start of a run, which must have started its monitor once.
+fn one_live(m: &Machine) -> Res<String> {
+    let mut lives = m.lives();
+    match lives.len() {
+        1 => Ok(lives.remove(0)),
+        n => Err(format!("{n} monitor starts").into()),
+    }
+}
+
+/// The descriptor the variable `name` named in `start`: its `pos:`, its contents' digest and the
+/// file it is open on.
+fn handed(start: &str, name: &str) -> Res<(String, String, String)> {
+    let found = handed_of(start).into_iter().find(|h| h.0 == name);
+    let found = found.ok_or_else(|| format!("no descriptor for {name}"))?;
+    Ok((found.1, found.2, found.3))
+}
+
+/// The variables named in `start`'s `fd` lines, in the stub's order.
+fn handed_names(start: &str) -> Vec<String> {
+    handed_of(start).into_iter().map(|h| h.0).collect()
+}
+
+/// The value of the variable `name` in one start's environment.
+fn var(start: &str, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    env_of(start)
+        .into_iter()
+        .find_map(|v| v.strip_prefix(&prefix).map(String::from))
+}
+
+/// The files one start's descriptors are open on.
+fn targets(start: &str) -> Vec<String> {
+    fds_of(start).into_iter().map(|f| f.1).collect()
+}
+
+/// No made-up credential is in `said` or the log.
+fn no_credential_in(m: &Machine, said: &str) {
+    let log = m.log_bytes();
+    let model = model_key();
+    for (n, secret) in [TOKEN_KIND0, TOKEN_KIND1, TRANSPORT_KEY, model.as_str()]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(!said.contains(secret), "credential {n} is in the report");
+        assert!(!holds(&log, secret), "credential {n} is in the log");
+    }
+}
+
+/// A run that ended `failed` for `reason` before its monitor started: no monitor, no link, the
+/// task completed, the report names the reason, and no credential is in the report or the log.
+fn failed_before_monitor(m: &Machine, said: &str, reason: &str) -> Res {
+    assert!(m.lives().is_empty(), "the monitor started despite {reason}");
+    let events = run_events(m)?;
+    assert_eq!(ended(&events), [(JobOutcome::Failed, reason.to_string())]);
+    assert!(links(&events).is_empty());
+    assert!(matches!(events.last(), Some(Event::TaskCompleted { .. })));
+    assert!(
+        said.contains(&format!("reason {reason}\n")),
+        "the report names {reason}"
+    );
+    no_credential_in(m, said);
+    Ok(())
+}
+
+/// An inotify watch for `events` on each of `paths`.
+fn watch(paths: &[PathBuf], events: WatchFlags) -> Res<File> {
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+    for path in paths {
+        inotify::add_watch(&fd, path.as_path(), events)?;
+    }
+    Ok(File::from(fd))
+}
+
+/// Whether an event is waiting on `watch`.
+fn fired(watch: &File) -> Res<bool> {
+    let mut reader = watch;
+    let mut buf = [0u8; 4096];
+    match reader.read(&mut buf) {
+        Ok(n) => Ok(n > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[test]
+fn engine_s_01_6_e1_run_side_the_kind_0_token_is_in_neither_the_monitors_environment_nor_cmdline()
+-> Res {
+    let m = stored("s-01-6-e1", "0", 0)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    assert!(
+        line(&start, "cmdline").is_some(),
+        "the stub read its command line"
+    );
+    assert_eq!(
+        handed_names(&start),
+        ["HYALOS_BINDINGS_FD", "HYALOS_EFFECT_FD"]
+    );
+    assert!(
+        !started_lines(&start).contains(TOKEN_KIND0),
+        "the kind 0 token is in the monitor's environment or command line"
+    );
+    assert!(
+        !start.contains(TOKEN_KIND0),
+        "the kind 0 token is in what the stub saw"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_01_6_e2_run_side_an_anthropic_key_the_operators_shell_exports_is_not_in_the_monitors_environment()
+-> Res {
+    match std::env::var(CHILD) {
+        Ok(root) => child_run(&root),
+        Err(_) => {
+            let m = stored("s-01-6-e2", "none", 1)?;
+            let said = respawned(
+                &m,
+                "engine_s_01_6_e2_run_side_an_anthropic_key_the_operators_shell_exports_is_not_in_the_monitors_environment",
+            )?;
+            assert!(
+                said.contains("outcome Succeeded"),
+                "the child's run did not succeed"
+            );
+            let start = one_live(&m)?;
+            let attests = m.attests();
+            assert_eq!(attests.len(), 1, "attest pinned ran once");
+            for (who, lines) in [
+                ("the monitor", started_lines(&start)),
+                ("attest pinned", started_lines(&attests[0])),
+            ] {
+                assert!(
+                    !lines.contains("ANTHROPIC"),
+                    "an Anthropic variable reached {who}"
+                );
+                assert!(
+                    !lines.contains("not-a-real-key"),
+                    "the exported key reached {who}"
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn engine_s_03_1_e1_run_side_the_kind_1_credential_reaches_the_monitor_on_its_descriptor() -> Res {
+    // The descriptor level; the tool's post with it is Slice 10's developer run.
+    let m = stored("s-03-1-e1", "1", 0)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let (pos, sum, file) = handed(&start, "HYALOS_EFFECT_FD")?;
+    assert_eq!(file, m.kind_file(1).display().to_string());
+    assert_eq!(pos, "0");
+    assert_eq!(sum, sha(format!("{TOKEN_KIND1}\n").as_bytes()));
+    // The variable names the descriptor the monitor holds on it.
+    let n = var(&start, "HYALOS_EFFECT_FD").ok_or("the variable")?;
+    assert!(fds_of(&start).contains(&(n, file)));
+    assert_eq!(
+        ended(&run_events(&m)?),
+        [(JobOutcome::Succeeded, "os.ok".to_string())]
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_2_e1_run_side_with_may_touch_0_only_kind_0s_credential_is_opened() -> Res {
+    // The dry run (`-- --nocapture` prints the monitor's descriptors).
+    let m = stored("s-03-2-e1", "0", 0)?;
+    let opened = watch(&[m.kind_file(1)], WatchFlags::OPEN | WatchFlags::ACCESS)?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the run did not succeed"
+    );
+    let start = one_live(&m)?;
+    println!("the monitor's descriptors:");
+    for (fd, target) in fds_of(&start) {
+        println!("  {fd} -> {target}");
+    }
+    let (pos, sum, file) = handed(&start, "HYALOS_EFFECT_FD")?;
+    assert_eq!(file, m.kind_file(0).display().to_string());
+    assert_eq!(pos, "0");
+    assert_eq!(sum, sha(format!("{TOKEN_KIND0}\n").as_bytes()));
+    let (_, sum, file) = handed(&start, "HYALOS_BINDINGS_FD")?;
+    assert!(
+        file.starts_with("/memfd:"),
+        "the bindings descriptor is not a memfd"
+    );
+    assert_eq!(sum, sha(m.binding_line(0).as_bytes()));
+    let held = targets(&start);
+    let kind1 = m.kind_file(1).display().to_string();
+    let bindings = m.store().join("bindings").display().to_string();
+    assert!(!held.contains(&kind1), "kind 1's credential is handed");
+    assert!(
+        !held.contains(&bindings),
+        "the bindings file itself is handed"
+    );
+    let store = m.store().display().to_string();
+    assert!(
+        !started_lines(&start).contains(&store),
+        "the monitor is told a store path"
+    );
+    assert!(!fired(&opened)?, "a process opened kind 1's credential");
+    assert!(m.attests().is_empty(), "attest pinned ran with no question");
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_3_e1_run_side_no_kind_1_credential_fails_closed_before_the_monitor() -> Res {
+    let m = stored("s-03-3-e1", "1", 0)?;
+    std::fs::remove_file(m.kind_file(1))?;
+    let said = report(m.os_run());
+    failed_before_monitor(&m, &said, "os.effect_credential_missing")
+}
+
+#[test]
+fn engine_s_03_3_e2_run_side_an_unusable_kind_0_credential_fails_closed_and_is_never_echoed() -> Res
+{
+    for case in ["empty", "large", "group", "link", "fifo", "dir"] {
+        let m = stored(&format!("s-03-3-e2-{case}"), "0", 0)?;
+        let file = m.kind_file(0);
+        std::fs::remove_file(&file)?;
+        match case {
+            "empty" => m.private(&file, "")?,
+            // Over 4,096 bytes.
+            "large" => m.private(&file, &TOKEN_KIND0.repeat(200))?,
+            "group" => {
+                m.private(&file, TOKEN_KIND0)?;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640))?;
+            }
+            "link" => {
+                let real = m.root.join("kind0.real");
+                m.private(&real, TOKEN_KIND0)?;
+                std::os::unix::fs::symlink(&real, &file)?;
+            }
+            "fifo" => {
+                let made = Command::new("/usr/bin/mkfifo").arg(&file).status()?;
+                assert!(made.success(), "mkfifo failed");
+            }
+            _ => std::fs::create_dir(&file)?,
+        }
+        let said = report(m.os_run());
+        failed_before_monitor(&m, &said, "os.effect_credential_unusable")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_4_e1_run_side_a_token_only_under_hyalos_spike_is_never_used() -> Res {
+    for case in ["no-bindings", "outside", "dot-dot", "no-line"] {
+        let m = stored(&format!("s-03-4-e1-{case}"), "0", 0)?;
+        let spike = m.root.join("home/.config/hyalos-spike");
+        std::fs::create_dir_all(&spike)?;
+        let token = spike.join("kind0.token");
+        m.private(&token, TOKEN_KIND0)?;
+        let bindings = m.store().join("bindings");
+        let bind = |path: &Path| format!("0 {DESTINATION_KIND0} {}\n", path.display());
+        match case {
+            "no-bindings" => {
+                m.private(&spike.join("bindings"), &bind(token.as_path()))?;
+                std::fs::remove_file(&bindings)?;
+            }
+            "outside" => m.private(&bindings, &bind(token.as_path()))?,
+            "dot-dot" => {
+                let back = m
+                    .store()
+                    .join("../../home/.config/hyalos-spike/kind0.token");
+                m.private(&bindings, &bind(back.as_path()))?;
+            }
+            _ => m.private(&bindings, &m.binding_line(1))?,
+        }
+        let opened = watch(&[token], WatchFlags::OPEN)?;
+        let said = report(m.os_run());
+        failed_before_monitor(&m, &said, "os.bindings_unusable")?;
+        assert!(!fired(&opened)?, "the hyalos-spike credential was opened");
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_5_e1_run_side_an_empty_may_touch_and_no_question_open_no_credential() -> Res {
+    let m = stored("s-03-5-e1", "none", 0)?;
+    let files = [
+        m.kind_file(0),
+        m.kind_file(1),
+        m.store().join("model.key"),
+        m.store().join("transport.key"),
+        m.store().join("bindings"),
+    ];
+    let opened = watch(&files, WatchFlags::OPEN)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    assert!(handed_names(&start).is_empty(), "a descriptor is handed");
+    assert_eq!(env_of(&start), m.monitor_env());
+    assert!(!fired(&opened)?, "a credential or the bindings was opened");
+    assert!(m.attests().is_empty(), "attest pinned ran with no question");
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_6_engine_side_each_credential_is_opened_and_never_read() -> Res {
+    let m = stored("s-03-6", "1", 1)?;
+    let credentials = [
+        m.kind_file(1),
+        m.store().join("model.key"),
+        m.store().join("transport.key"),
+    ];
+    let read = watch(&credentials, WatchFlags::ACCESS)?;
+    // Stubs that read nothing: then no process, the engine included, may read a credential.
+    m.quiet(true)?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the quiet run did not succeed"
+    );
+    assert_eq!(m.lives().len(), 1);
+    assert!(!fired(&read)?, "a credential was read");
+    // The positive control: the recording stubs read each credential through an open of their own,
+    // and the watch sees it.
+    m.quiet(false)?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the recording run did not succeed"
+    );
+    assert!(fired(&read)?, "the watch did not see a stub's read");
+    // Nothing was read through a handed descriptor: each is still at offset 0.
+    let lives = m.lives();
+    let start = lives.last().ok_or("the recording run's start")?;
+    for name in ["HYALOS_EFFECT_FD", "HYALOS_MODEL_FD", "HYALOS_TRANSPORT_FD"] {
+        assert_eq!(handed(start, name)?.0, "0", "{name}");
+    }
+    // `attest pinned` read an open of its own, from its start.
+    let attests = m.attests();
+    assert_eq!(attests.len(), 2);
+    assert!(attests.iter().all(|a| line(a, "pos") == Some("0")));
+    Ok(())
+}
+
+#[test]
+fn engine_s_03_6_e1_run_side_the_monitor_holds_kind_1s_credential_and_line_and_no_store_path() -> Res
+{
+    let m = stored("s-03-6-e1", "1", 0)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let held = targets(&start);
+    let kind1 = m.kind_file(1).display().to_string();
+    let store = m.store().display().to_string();
+    assert_eq!(held.iter().filter(|t| **t == kind1).count(), 1);
+    assert_eq!(held.iter().filter(|t| t.starts_with(&store)).count(), 1);
+    assert_eq!(held.iter().filter(|t| t.starts_with("/memfd:")).count(), 1);
+    // The bindings descriptor holds kind 1's line alone, byte for byte.
+    let (_, sum, _) = handed(&start, "HYALOS_BINDINGS_FD")?;
+    assert_eq!(sum, sha(m.binding_line(1).as_bytes()));
+    assert!(
+        !started_lines(&start).contains(&store),
+        "the monitor is told a store path"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_1_e1_engine_side_model_key_is_the_only_model_credential_handed_over() -> Res {
+    let m = stored("s-04-1-e1", "none", 1)?;
+    let provider = m.config().join("provider.keys");
+    m.private(&provider, "anthropic = TOKEN-PROVIDER-stub\n")?;
+    let opened = watch(&[provider], WatchFlags::OPEN)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let model = m.store().join("model.key").display().to_string();
+    let transport = m.store().join("transport.key").display().to_string();
+    let (_, sum, file) = handed(&start, "HYALOS_MODEL_FD")?;
+    assert_eq!(file, model);
+    assert_eq!(sum, sha(format!("{}\n", model_key()).as_bytes()));
+    let attests = m.attests();
+    assert_eq!(attests.len(), 1);
+    assert_eq!(line(&attests[0], "stdin"), Some(sum.as_str()));
+    let store = m.store().display().to_string();
+    let mut in_store: Vec<String> = targets(&start)
+        .into_iter()
+        .filter(|t| t.starts_with(&store))
+        .collect();
+    in_store.sort();
+    assert_eq!(in_store, [model, transport]);
+    assert!(!fired(&opened)?, "provider.keys was opened");
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_2_e1_start_side_no_credential_bytes_start_the_monitor_or_attest_pinned() -> Res {
+    let m = stored("s-04-2-e1", "1", 1)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let attests = m.attests();
+    assert_eq!(attests.len(), 1);
+    assert_eq!(line(&attests[0], "argv"), Some("pinned"));
+    assert_eq!(env_of(&attests[0]), ["PATH=/usr/bin:/bin"]);
+    let model = model_key();
+    for (who, lines) in [
+        ("the monitor", started_lines(&start)),
+        ("attest pinned", started_lines(&attests[0])),
+    ] {
+        for (n, secret) in [TOKEN_KIND1, TRANSPORT_KEY, model.as_str()]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                !lines.contains(secret),
+                "credential {n} is in {who}'s start"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_3_e1_run_side_a_key_attest_pinned_refuses_fails_closed_before_the_monitor() -> Res {
+    let m = stored("s-04-3-e1", "none", 3)?;
+    let key = format!("sk-ant-api03-{}", "x".repeat(20));
+    m.private(&m.store().join("model.key"), &format!("{key}\n"))?;
+    m.pinned(1)?;
+    let said = report(m.os_run());
+    failed_before_monitor(&m, &said, "os.model_credential_refused")?;
+    assert_eq!(m.attests().len(), 1, "attest pinned ran once");
+    assert!(!said.contains(&key), "the refused key is in the report");
+    assert!(
+        !holds(&m.log_bytes(), &key),
+        "the refused key is in the log"
+    );
+    // Any other end of `attest pinned` is the helper's failure (C18).
+    let m = stored("s-04-3-e1-other", "none", 3)?;
+    m.pinned(3)?;
+    let said = report(m.os_run());
+    failed_before_monitor(&m, &said, "os.helper_failed")
+}
+
+#[test]
+fn engine_s_04_3_e2_run_side_a_107_byte_credential_fails_closed_and_is_never_echoed() -> Res {
+    let m = stored("s-04-3-e2", "none", 3)?;
+    let key = format!("TOKEN-MODEL-{}", "s".repeat(95));
+    assert_eq!(key.len(), 107);
+    m.private(&m.store().join("model.key"), &format!("{key}\n"))?;
+    m.pinned(1)?;
+    let said = report(m.os_run());
+    failed_before_monitor(&m, &said, "os.model_credential_refused")?;
+    assert!(
+        !said.contains(&key),
+        "the refused credential is in the report"
+    );
+    assert!(
+        !holds(&m.log_bytes(), &key),
+        "the refused credential is in the log"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_6_e1_engine_side_the_transport_key_comes_from_v1s_store_on_its_descriptor() -> Res {
+    let m = stored("s-04-6-e1", "none", 1)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let (pos, sum, file) = handed(&start, "HYALOS_TRANSPORT_FD")?;
+    assert_eq!(file, m.store().join("transport.key").display().to_string());
+    assert_eq!(pos, "0");
+    assert_eq!(sum, sha(format!("{TRANSPORT_KEY}\n").as_bytes()));
+    let n = var(&start, "HYALOS_TRANSPORT_FD").ok_or("the variable")?;
+    assert!(fds_of(&start).contains(&(n, file)));
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_7_e1_run_side_questions_with_no_usable_model_credential_or_transport_key_fail_closed()
+-> Res {
+    for (case, reason) in [
+        ("model-missing", "os.model_credential_missing"),
+        ("model-open", "os.model_credential_unusable"),
+        ("transport-missing", "os.transport_key_missing"),
+        ("transport-open", "os.transport_key_unusable"),
+    ] {
+        let m = stored(&format!("s-04-7-e1-{case}"), "none", 17)?;
+        let model = case.starts_with("model");
+        let file = m
+            .store()
+            .join(if model { "model.key" } else { "transport.key" });
+        if case.ends_with("missing") {
+            std::fs::remove_file(&file)?;
+        } else {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+        }
+        let said = report(m.os_run());
+        failed_before_monitor(&m, &said, reason)?;
+        assert_eq!(m.attests().is_empty(), model, "{case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_s_04_7_e2_run_side_no_question_needs_no_model_credential() -> Res {
+    let m = stored("s-04-7-e2", "none", 0)?;
+    std::fs::remove_file(m.store().join("model.key"))?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the run did not succeed"
+    );
+    let start = one_live(&m)?;
+    assert!(handed_names(&start).is_empty(), "a descriptor is handed");
+    assert!(m.attests().is_empty(), "attest pinned ran with no question");
+    Ok(())
+}
+
+#[test]
+fn engine_s_05_2_e2_destination_side_neither_the_webhook_url_nor_the_effect_body_is_in_the_log()
+-> Res {
+    let m = stored("s-05-2-e2", "1", 0)?;
+    m.live("effect")?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the run did not succeed"
+    );
+    let job = run_events(&m)?
+        .iter()
+        .find_map(|e| match e {
+            Event::JobEnded { job, .. } => Some(job.seq()),
+            _ => None,
+        })
+        .ok_or("a job")?;
+    // The run has returned and closed the log. The search covers the WAL, and finds the job.
+    let log = m.log_bytes();
+    assert!(
+        holds(&log, &format!("\"job\":{job}")),
+        "the search reads the log"
+    );
+    // Each needle is where the run left it, so the search is not vacuous.
+    let bindings = std::fs::read(m.store().join("bindings"))?;
+    let body = std::fs::read(m.run_dir(job).join("effect-body"))?;
+    let token = std::fs::read(m.kind_file(1))?;
+    assert!(
+        holds(&bindings, "discord"),
+        "the destination is not in the bindings"
+    );
+    assert!(
+        holds(&body, EFFECT_BODY),
+        "the body is not in the run directory"
+    );
+    assert!(
+        holds(&token, TOKEN_KIND1),
+        "the webhook URL is not in its file"
+    );
+    assert!(!holds(&log, "discord"), "the destination is in the log");
+    assert!(!holds(&log, EFFECT_BODY), "the effect body is in the log");
+    no_credential_in(&m, &said);
+    Ok(())
+}
+
+/// The advisory-triage program's facts: effect kind 1 and questions, as its contract grants.
+fn triage(m: &Machine) -> Res<String> {
+    m.store_credentials()?;
+    m.facts(TASK, PROGRAM, "1", 17)?;
+    let said = report(m.os_run());
+    assert!(
+        said.contains("outcome Succeeded"),
+        "the run did not succeed"
+    );
+    let start = one_live(m)?;
+    assert_eq!(
+        handed_names(&start),
+        [
+            "HYALOS_BINDINGS_FD",
+            "HYALOS_EFFECT_FD",
+            "HYALOS_MODEL_FD",
+            "HYALOS_TRANSPORT_FD"
+        ]
+    );
+    Ok(said)
+}
+
+#[test]
+fn engine_s_01_1_e1_credential_side_the_advisory_triage_program_starts_its_monitor() -> Res {
+    let m = Machine::new("s-01-1-e1")?;
+    m.signed()?;
+    triage(&m)?;
+    let events = run_events(&m)?;
+    assert_eq!(
+        kinds(&events),
+        [
+            "task.created",
+            "job.started",
+            "job.ended",
+            "record.linked",
+            "task.completed"
+        ]
+    );
+    let substrate = SubstrateName::new("hyalos").ok_or("a substrate name")?;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::JobStarted { substrate: s, .. } if *s == substrate
+    )));
+    Ok(())
+}
+
+#[test]
+fn engine_s_02_1_e1_credential_side_a_signed_program_whose_kind_1_the_policy_allows_is_admitted()
+-> Res {
+    let m = Machine::new("s-02-1-e1")?;
+    m.ready()?;
+    m.approve(FORBID_KIND_0)?;
+    m.decide(PROGRAM, true)?;
+    triage(&m)?;
+    assert_eq!(
+        ended(&run_events(&m)?),
+        [(JobOutcome::Succeeded, "os.ok".to_string())]
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_s_02_6_e1_credential_side_the_signed_program_over_strangers_records_is_admitted() -> Res {
+    let m = Machine::new("s-02-6-e1")?;
+    m.ready()?;
+    m.approve(&format!(
+        r#"{PERMIT_PROGRAMS}
+forbid (principal, action == Action::"run_program", resource) unless {{ principal.tainted && !context.writers_only }};"#
+    ))?;
+    m.decide(PROGRAM, true)?;
+    std::fs::write(m.inputs(), "OSV records strangers wrote\n")?;
+    triage(&m)?;
+    assert_eq!(
+        ended(&run_events(&m)?),
+        [(JobOutcome::Succeeded, "os.ok".to_string())]
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_8_1_run_side_a_program_with_its_credentials_in_v1s_store_reaches_the_monitor() -> Res {
+    for (may_touch, questions, names) in [
+        ("0", 0, ["HYALOS_BINDINGS_FD", "HYALOS_EFFECT_FD"]),
+        ("1", 0, ["HYALOS_BINDINGS_FD", "HYALOS_EFFECT_FD"]),
+        ("none", 2, ["HYALOS_MODEL_FD", "HYALOS_TRANSPORT_FD"]),
+    ] {
+        let m = stored(
+            &format!("8-1-{may_touch}-{questions}"),
+            may_touch,
+            questions,
+        )?;
+        let said = report(m.os_run());
+        assert!(
+            said.contains("outcome Succeeded"),
+            "{may_touch} {questions}"
+        );
+        assert_eq!(handed_names(&one_live(&m)?), names);
+        let events = run_events(&m)?;
+        assert_eq!(
+            ended(&events),
+            [(JobOutcome::Succeeded, "os.ok".to_string())]
+        );
+        assert_eq!(links(&events).len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_8_2_descriptor_side_only_the_monitor_inherits_the_handed_descriptors() -> Res {
+    let m = stored("8-2", "1", 1)?;
+    report(m.os_run());
+    let start = one_live(&m)?;
+    let store = m.store().display().to_string();
+    let held = |start: &str| -> Vec<(String, String)> {
+        let mut held: Vec<(String, String)> = fds_of(start)
+            .into_iter()
+            .filter(|(_, t)| t.starts_with(&store) || t.starts_with("/memfd:"))
+            .collect();
+        held.sort();
+        held
+    };
+    // `attest pinned` started while the bindings line and kind 1's credential were open, and holds
+    // none of them: only its standard input, its own open of the model credential.
+    let attests = m.attests();
+    assert_eq!(attests.len(), 1);
+    let model = m.store().join("model.key").display().to_string();
+    assert_eq!(held(attests[0].as_str()), [("0".to_string(), model)]);
+    // The monitor holds exactly the four its variables name.
+    let mut named: Vec<(String, String)> = handed_of(&start)
+        .into_iter()
+        .map(|(name, _, _, file)| (var(&start, &name).unwrap_or_default(), file))
+        .collect();
+    named.sort();
+    assert_eq!(named.len(), 4);
+    assert_eq!(held(start.as_str()), named);
+    // In safe code: `core/` has no `pre_exec` and no `unsafe` for it.
+    for source in [
+        include_str!("../src/os_launch.rs"),
+        include_str!("../src/run_cmd/os.rs"),
+    ] {
+        let code = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+        assert!(!code.clone().any(|l| l.contains("pre_exec")));
+        assert!(!code.clone().any(|l| l.contains("unsafe")));
+    }
+    Ok(())
+}
+
+#[test]
+fn engine_8_3_engine_side_once_the_run_returns_the_engine_holds_no_credential_descriptor() -> Res {
+    for (name, pinned, said_what) in [
+        ("8-3-ran", 0, "outcome Succeeded"),
+        ("8-3-refused", 1, "reason os.model_credential_refused"),
+    ] {
+        let m = stored(name, "1", 1)?;
+        m.pinned(pinned)?;
+        let said = report(m.os_run());
+        assert!(said.contains(said_what), "{name}");
+        let store = m.store().display().to_string();
+        let held: Vec<String> = std::fs::read_dir("/proc/self/fd")?
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .map(|t| t.display().to_string())
+            .filter(|t| t.starts_with(&store) || t.starts_with("/memfd:bindings"))
+            .collect();
+        assert!(
+            held.is_empty(),
+            "{name}: the engine holds {} descriptors",
+            held.len()
+        );
+    }
     Ok(())
 }

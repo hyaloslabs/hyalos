@@ -17,20 +17,30 @@
 //! job a killed engine left is ended `failed engine.restarted` before preflight (R8), and the
 //! monitor is stopped at the deadline, read from the monotonic clock alone, or on the operator's
 //! interrupt, and every process of its session is killed however it ended (Flow 4).
+//!
+//! The step's credentials come from v1's store, `<config>/hyalos-os/`, by descriptor (Slice 8;
+//! ADR-0151). For an admitted program the engine opens only what its contract needs: with an effect
+//! kind, that kind's one bindings line, copied unchanged into a sealed memfd, and the credential file
+//! the line names; with questions, the model credential, which `attest pinned` checks first on an
+//! open of its own, and the transport key. It never reads a credential, only `fstat`s it. The
+//! monitor inherits the open descriptors, named by the `HYALOS_*_FD` variables, and the engine
+//! closes its copies once the monitor is started. A credential that is missing, unusable or refused
+//! ends the job `failed` with its reason code before the monitor starts.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path};
+use std::process::Stdio;
 use std::time::Instant;
 
 use hyalos_engine::{Admission, RecordLink};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{MemfdFlags, Mode, OFlags, SealFlags, fchmod, fcntl_add_seals, memfd_create};
 use rustix::process::geteuid;
 
 use super::*;
-use crate::os_launch::{self, HELPER_LIMIT};
+use crate::os_launch::{self, HELPER_LIMIT, Vars};
 use crate::os_settings::{self, OsSettings, Refused, refused};
 
 const USAGE: &str = "usage: hyalos os run <guest> <inputs> --authorisation <id> [--minutes <n>]";
@@ -56,6 +66,9 @@ pub type Stop<'a> = (&'a Interrupt, fn() -> Instant, Duration, Duration);
 type JobEnd = (JobOutcome, ReasonCode, Option<RecordLink>);
 /// A marker's job, and its monitor's pid, start time and boot id once written.
 type Marker<'a> = (u64, Option<(i32, u64, &'a str)>);
+
+/// The descriptors the monitor inherits, each with the `HYALOS_*_FD` variable that names it (C8).
+type Handed = Vec<(&'static str, File)>;
 
 /// A run past preflight: the install's `task-kernel`, C8's variables, the staging directory holding
 /// the copies, and their facts.
@@ -139,7 +152,7 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path, stop: &Stop) -> Result<Str
     restart(env, stop.3)?;
     let prepared = prepare(&files, &id, env, kvm).map_err(|r| (1, format!("{}: {}", r.0, r.1)))?;
     let (kernel, vars, staging, facts) = prepared;
-    let Facts(task, program, may_touch, questions) = facts;
+    let Facts(task, program, may_touch, _) = facts;
     let mut engine = crate::policy_cmd::open(env).map_err(|e| (1, e))?;
     engine.stamp_forward();
     let started = engine.start_os_job(SystemClock.now(), os_request(task, program));
@@ -155,10 +168,10 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path, stop: &Stop) -> Result<Str
         _ if !moved => failed("os.run_dir_failed"),
         Admission::Unsigned => (JobOutcome::Held, code("os.program_unsigned"), None),
         Admission::Forbidden(reason) => (JobOutcome::Failed, reason, None),
-        // No credential is handed over yet (Slice 8), so a program that needs one fails closed.
-        Admission::Admitted if may_touch.is_some() => failed("os.effect_credential_missing"),
-        Admission::Admitted if questions > 0 => failed("os.model_credential_missing"),
-        Admission::Admitted => monitor(&kernel, &vars, facts, &dir, stop),
+        Admission::Admitted => match credentials(&config, &kernel, facts) {
+            Ok(handed) => monitor(&kernel, &vars, handed, facts, &dir, stop),
+            Err(reason) => failed(&reason),
+        },
     };
     let (v1, n, record) = (job.seq() - 1, job.seq(), dir.join("record"));
     let record = record.display();
@@ -248,6 +261,89 @@ fn failed(reason: &str) -> JobEnd {
     (JobOutcome::Failed, code(reason), None)
 }
 
+/// What an admitted program's step needs from v1's store, `<config>/hyalos-os/` (C7, C8), opened and
+/// never read: with a kind, its bindings line in a sealed memfd and the credential file the line
+/// names; with questions, the model credential, opened once for the install's `attest pinned` (C19)
+/// and once for the monitor, and the transport key. A refusal is a reason code alone.
+fn credentials(config: &Path, kernel: &Path, facts: Facts) -> Result<Handed, String> {
+    let store = config.join(os_settings::OS_DIR);
+    let attest = kernel.with_file_name("attest");
+    let mut handed = Handed::new();
+    if let Some(kind) = facts.2 {
+        let (line, path) = binding(&store, kind).ok_or("os.bindings_unusable")?;
+        let line = sealed(&line).ok_or("os.bindings_unusable")?;
+        handed.push(("HYALOS_BINDINGS_FD", line));
+        handed.push(("HYALOS_EFFECT_FD", credential(&path, "effect_credential")?));
+    }
+    if facts.3 > 0 {
+        let model = store.join("model.key");
+        let own = Stdio::from(credential(&model, "model_credential")?);
+        let pinned = os_launch::helper(&attest, &[OsStr::new("pinned")], own, HELPER_LIMIT);
+        match pinned.map_err(|r| r.0.as_str().to_string())?.0 {
+            Some(0) => {}
+            Some(1) => return Err("os.model_credential_refused".into()),
+            _ => return Err("os.helper_failed".into()),
+        }
+        handed.push(("HYALOS_MODEL_FD", credential(&model, "model_credential")?));
+        let transport = credential(&store.join("transport.key"), "transport_key")?;
+        handed.push(("HYALOS_TRANSPORT_FD", transport));
+    }
+    Ok(handed)
+}
+
+/// `kind`'s line of `<store>/bindings`, with its newline, and the credential path it names, if the
+/// file passes [`credential`]'s rule and has C7's structure, as the monitor's parser checks it but
+/// for the place, and the path is in `store` with no `..`.
+fn binding(store: &Path, kind: u32) -> Option<(String, PathBuf)> {
+    let mut text = String::new();
+    let file = credential(&store.join("bindings"), "bindings").ok();
+    file?.read_to_string(&mut text).ok()?;
+    let (mut seen, mut found) = (Vec::new(), None);
+    for line in text.strip_suffix('\n')?.split('\n') {
+        let [k, _, path] = line.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let number = k.parse::<u32>().ok();
+        let k = number.filter(|v| v.to_string() == k && KINDS.contains(v))?;
+        (Path::new(path).is_absolute() && !seen.contains(&k)).then_some(())?;
+        seen.push(k);
+        if k == kind {
+            found = Some((format!("{line}\n"), PathBuf::from(path)));
+        }
+    }
+    let (line, path) = found?;
+    let inside = path.starts_with(store) && !path.components().any(|c| c == Component::ParentDir);
+    inside.then_some((line, path))
+}
+
+/// `line` alone in a memfd of mode 600, which the monitor's owner and mode check passes, sealed
+/// against any change (C8).
+fn sealed(line: &str) -> Option<File> {
+    let fd = memfd_create("bindings", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING);
+    let mut file = File::from(fd.ok()?);
+    fchmod(&file, Mode::from_raw_mode(0o600)).ok()?;
+    file.write_all(line.as_bytes()).ok()?;
+    let seals = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+    fcntl_add_seals(&file, seals).ok().map(|()| file)
+}
+
+/// `what`'s file at `path`, opened close-on-exec without following a link or blocking, if `fstat`
+/// alone finds it usable (C18): a regular file of the engine's user, closed to group and others, of
+/// 1 to 4,096 bytes. One that does not exist is `os.<what>_missing`, else `os.<what>_unusable`.
+fn credential(path: &Path, what: &str) -> Result<File, String> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Err(e) if e == rustix::io::Errno::NOENT => return Err(format!("os.{what}_missing")),
+        opened => opened.ok().map(File::from),
+    };
+    let user = geteuid().as_raw();
+    let usable = |m: std::fs::Metadata| {
+        m.is_file() && m.uid() == user && m.mode() & 0o077 == 0 && (1..=4096).contains(&m.len())
+    };
+    let file = file.filter(|f| f.metadata().is_ok_and(usable));
+    file.ok_or_else(|| format!("os.{what}_unusable"))
+}
+
 /// C18's group A, in Flow 3's order, before anything is written: the settings, the install's
 /// binaries and kernel image, `kvm`, the ledger key; then the guest and inputs copied, mode 600,
 /// into a fresh `<data>/hyalos-os/staging`, and the facts `task-kernel task` prints about the
@@ -280,7 +376,7 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
     }
     let [guest, inputs] = copies;
     let args = [OsStr::new("task"), guest.as_os_str(), inputs.as_os_str()];
-    let (status, out) = os_launch::helper(&kernel, &args, HELPER_LIMIT)?;
+    let (status, out) = os_launch::helper(&kernel, &args, Stdio::null(), HELPER_LIMIT)?;
     let text = String::from_utf8(out).ok().filter(|_| status == Some(0));
     let facts = text.and_then(|text| Facts::parse(&text));
     let facts = facts.ok_or_else(|| refused("os.facts_unreadable", "task-kernel"))?;
@@ -297,14 +393,16 @@ fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<P
     Ok((kernel, vars, staging, facts))
 }
 
-/// Starts the monitor on the run directory's copies (C8), adds it to the marker, and waits for it,
-/// polling every 100 ms: at the deadline or on an interrupt it is stopped (Flow 4), and however it
+/// Starts the monitor on the run directory's copies (C8), handing it `fds`, whose copies the engine
+/// closes once it is started (R6), adds it to the marker, and waits for it, polling every 100 ms: at the deadline or on an interrupt it is stopped (Flow 4), and however it
 /// ended every process left in its session is killed. How the job ends comes from its exit alone,
 /// and a record it left is linked by its hash if the engine can read it.
-fn monitor(bin: &Path, vars: &[(&str, OsString)], facts: Facts, dir: &Path, stop: &Stop) -> JobEnd {
+fn monitor(bin: &Path, vars: &Vars, fds: Handed, facts: Facts, dir: &Path, stop: &Stop) -> JobEnd {
     let Facts(task, program, may_touch, _) = facts;
     let kind = may_touch.map_or_else(|| "none".into(), |k| k.to_string());
-    let Ok(mut child) = os_launch::live(bin, dir, &kind, vars) else {
+    let spawned = os_launch::live(bin, dir, &kind, vars, &fds);
+    drop(fds);
+    let Ok(mut child) = spawned else {
         return failed("os.monitor_start_failed");
     };
     let (pid, began) = (child.id() as i32, (stop.1)());

@@ -6,16 +6,24 @@
 //! variable of the engine's reaches it; the monitor is given C8's list of variables besides. Only
 //! safe `std` and `rustix` are used.
 //!
+//! The monitor alone inherits descriptors: the credentials and bindings line the engine opened
+//! from v1's store (C8 of the plan pack's design), each named by its `HYALOS_*_FD` variable. They are
+//! opened close-on-exec, and only for the monitor's spawn is that cleared, on them alone, in safe
+//! code; no `pre_exec` is used.
+//!
 //! The monitor leads a session of its own, and none of its tools does (C9, R4 of the plan pack's
 //! design), so a session, read from `/proc`, holds everything a step started. A start time no
 //! earlier than the monitor's keeps a reused pid out.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::os_settings::{Refused, refused};
@@ -27,23 +35,29 @@ pub const PATH: &str = "/usr/bin:/bin";
 /// pass a short one; the commands pass this.
 pub const HELPER_LIMIT: Duration = Duration::from_secs(30);
 
+/// C8's variables for the monitor, and the descriptors it inherits, each with the `HYALOS_*_FD`
+/// variable that names it.
+pub type Vars = [(&'static str, OsString)];
+pub type Fds = [(&'static str, File)];
+
 /// A helper's exit code, `None` for a signal, and the first 64 KiB it printed.
 pub type Ended = (Option<i32>, Vec<u8>);
 
-/// Runs `binary` with `args`, no standard input and the environment `PATH` alone, and gives how
-/// it ended. Its standard error goes to the operator's terminal. It is killed after `limit`
-/// (`os.helper_timeout`); one that cannot be started or waited for is `os.helper_failed`.
-pub fn helper(binary: &Path, args: &[&OsStr], limit: Duration) -> Result<Ended, Refused> {
+/// Runs `bin` with `args`, `stdin` (where `attest pinned` reads the model credential, C19) and the
+/// environment `PATH` alone, and gives how it ended. Its standard error goes to the operator's
+/// terminal. It is killed after `wait` (`os.helper_timeout`); one that cannot be started or waited
+/// for is `os.helper_failed`.
+pub fn helper(bin: &Path, args: &[&OsStr], stdin: Stdio, wait: Duration) -> Result<Ended, Refused> {
     let failed = || refused("os.helper_failed", "the helper");
-    let mut command = Command::new(binary);
+    let mut command = Command::new(bin);
     command.args(args).env_clear().env("PATH", PATH);
-    let spawned = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    let spawned = command.stdin(stdin).stdout(Stdio::piped()).spawn();
     let mut child = spawned.map_err(|_| failed())?;
     let start = Instant::now();
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(10)),
             Ok(None) => break Err("os.helper_timeout"),
             Err(_) => break Err("os.helper_failed"),
         }
@@ -59,18 +73,22 @@ pub fn helper(binary: &Path, args: &[&OsStr], limit: Duration) -> Result<Ended, 
     Ok((status.code(), out))
 }
 
-/// Starts `task-kernel live` (C8) on the run directory `dir`'s copies, as `binary live <dir>/guest
+/// Starts `task-kernel live` (C8) on the run directory `dir`'s copies, as `bin live <dir>/guest
 /// <dir>/inputs <dir>/record <kind>`, in `dir`, its environment cleared but for `PATH`,
 /// `HOME=/nonexistent` and `vars`. It stays in the engine's process group, so the monitor can lead
 /// a session of its own, and what it prints goes to the operator's terminal: the engine reads only
-/// how it exits.
-pub fn live(binary: &Path, dir: &Path, kind: &str, vars: &[(&str, OsString)]) -> io::Result<Child> {
+/// how it exits. It inherits `fds`, each named by its variable; the caller closes them after.
+pub fn live(bin: &Path, dir: &Path, kind: &str, vars: &Vars, fds: &Fds) -> io::Result<Child> {
     let copies = ["guest", "inputs", "record"].map(|name| dir.join(name));
-    let mut command = Command::new(binary);
+    let mut command = Command::new(bin);
     command.arg("live").args(copies).arg(kind);
     command.current_dir(dir).env_clear().env("PATH", PATH);
     let vars = vars.iter().map(|(name, value)| (*name, value.as_os_str()));
     command.env("HOME", "/nonexistent").envs(vars);
+    for (name, file) in fds {
+        fcntl_setfd(file, FdFlags::empty())?;
+        command.env(name, file.as_raw_fd().to_string());
+    }
     command.stdin(Stdio::null()).spawn()
 }
 

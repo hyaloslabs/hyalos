@@ -13,7 +13,7 @@
 //! tool either: only the operator starts one.
 
 use std::ffi::OsStr;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use hyalos_engine::Decider;
@@ -86,7 +86,7 @@ pub fn ledger(which: &str, env: Env<'_>, limit: Duration) -> Result<String, (u8,
         _ => {}
     }
     let args = [OsStr::new(verb), ledger.as_os_str()];
-    let (code, out) = os_launch::helper(&kernel, &args, limit).map_err(say)?;
+    let (code, out) = os_launch::helper(&kernel, &args, Stdio::null(), limit).map_err(say)?;
     let pem = String::from_utf8(out).ok().filter(|p| p.starts_with(PEM));
     match (code, pem) {
         (Some(0), _) if which == "init" => Ok("made the hyalOS ledger key\n".into()),

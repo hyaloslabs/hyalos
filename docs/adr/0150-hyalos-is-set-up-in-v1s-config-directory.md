@@ -1,6 +1,6 @@
 # ADR-0150: hyalOS is set up in v1's config directory: the settings file, the store layout and the ledger directory
 
-**Status:** Accepted
+**Status:** Accepted. Superseded in part by [ADR-0151](0151-hyalos-credentials-leave-v1s-store-only-by-descriptor.md), under which `attest pinned` takes the model credential as its standard input.
 
 ## Context
 
