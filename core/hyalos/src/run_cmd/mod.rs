@@ -57,6 +57,7 @@ use crate::workflow_run::{self, Runnable, Supplied, Values};
 
 mod actor;
 mod drive;
+pub mod os;
 mod parse;
 mod plan;
 mod release;
