@@ -14,6 +14,10 @@
 //! the descriptors the monitor and `attest pinned` hold, their offsets and their contents' digests.
 //! inotify watches show what no process opened or read. The tests of this file run one at a time
 //! (the fixture's lock, 8.2).
+//!
+//! Slice 9's tests (at the end) fetch with the fixture's stub `hyalos-source-osv`, in this process,
+//! with a short connector limit where the limit is what is tested (9.4), and run `hyalos os show`
+//! as the operator does, through the `hyalos` binary.
 
 use std::fs::File;
 use std::io::Read;
@@ -25,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hyalos::interrupt::Interrupt;
+use hyalos::os_launch::FETCH_LIMIT;
 use hyalos::run_cmd::os::{Facts, KINDS, os_request};
 use hyalos::run_cmd::request_digest_of;
 use hyalos_log::{Log, LogKey};
@@ -2084,5 +2089,272 @@ fn engine_8_3_engine_side_once_the_run_returns_the_engine_holds_no_credential_de
             held.len()
         );
     }
+    Ok(())
+}
+
+// Slice 9: `hyalos os fetch` and `hyalos os show` (C1, C4).
+
+/// A machine ready to fetch, with no log.
+fn fetching(name: &str) -> Res<Machine> {
+    let m = Machine::new(name)?;
+    m.fetch_ready()?;
+    Ok(m)
+}
+
+/// What a fetch of the stub prints: the stub `task-kernel`'s task identity and program.
+fn fetch_said() -> String {
+    format!("task {TASK}\nprogram {PROGRAM}\n")
+}
+
+/// `result` is exit 1 naming `reason` first.
+fn refused_with(result: Result<String, (u8, String)>, reason: &str) -> Res {
+    match result {
+        Err((1, said)) if said.starts_with(&format!("{reason}: ")) => Ok(()),
+        other => Err(format!("not refused {reason}: {other:?}").into()),
+    }
+}
+
+/// The v1 task the run's events completed.
+fn task_of(events: &[Event]) -> Res<u64> {
+    let task = events.iter().find_map(|e| match e {
+        Event::TaskCompleted { task } => Some(task.seq()),
+        _ => None,
+    });
+    Ok(task.ok_or("a completed task")?)
+}
+
+/// `hyalos os show <task>` through the binary: its exit code, standard output and error.
+fn show(m: &Machine, task: &str) -> Res<(Option<i32>, String, String)> {
+    let out = m.run(&["os", "show", task])?;
+    let (said, error) = text(&out);
+    Ok((out.status.code(), said, error))
+}
+
+#[test]
+fn engine_s_07_4_e1_show_side_os_show_names_the_task_identity_the_outcome_and_the_record() -> Res {
+    // The dry run (`-- --nocapture` prints what `hyalos os show` printed).
+    let (m, _, events) = run_scenario("s-07-4-e1", "ok")?;
+    let task = task_of(&events)?;
+    let (code, said, error) = show(&m, &task.to_string())?;
+    println!("hyalos os show {task}:\n{said}");
+    assert_eq!(code, Some(0), "{error}");
+    // The record's hash is `printf 'STUB-RECORD\n' | sha256sum`.
+    let expected = format!(
+        "task {task} Completed\njob {} Succeeded os.ok descriptor_held\nhyalos task {TASK}\nprogram {PROGRAM}\nrecord 54e3a2a12ebd352e3e8bbd79351527b6302c1c15b437f02cd955d7fbc3d77852\nlink os.ok\n",
+        task + 1
+    );
+    assert_eq!(said, expected);
+    // A run that failed says so, and links no record.
+    let (m, _, events) = run_scenario("s-07-4-e1-fail", "fail")?;
+    let task = task_of(&events)?;
+    let (code, said, _) = show(&m, &task.to_string())?;
+    assert_eq!(code, Some(0));
+    let job = format!(
+        "job {} Failed os.monitor_failed descriptor_held\n",
+        task + 1
+    );
+    assert_eq!(said, format!("task {task} Completed\n{job}"));
+    Ok(())
+}
+
+#[test]
+fn engine_s_07_4_show_side_a_task_with_no_hyalos_job_is_os_no_such_task() -> Res {
+    let m = Machine::new("s-07-4")?;
+    m.ready()?;
+    // With no log there is no task, and none is made.
+    let (code, _, error) = show(&m, "1")?;
+    assert_eq!(code, Some(1));
+    assert!(error.contains("os.no_such_task: "), "{error}");
+    assert!(!m.log_path().exists(), "show makes no log");
+    // A v1 task with no hyalOS job, and a task the log does not hold.
+    let request = digest(TASK)?;
+    let at = Timestamp::from_millis(1_000);
+    let created = Event::TaskCreated { request };
+    let seq = m.engine()?.submit(at, Origin::Engine, created)?.seq;
+    for task in [seq, seq + 1] {
+        let (code, _, error) = show(&m, &task.to_string())?;
+        assert_eq!(code, Some(1), "task {task}");
+        assert!(error.contains("os.no_such_task: "), "task {task}: {error}");
+    }
+    // A task that is not a number is bad usage.
+    let (code, _, _) = show(&m, "first")?;
+    assert_eq!(code, Some(2));
+    Ok(())
+}
+
+#[test]
+fn engine_s_07_5_fetch_side_the_fetch_writes_the_inputs_and_prints_the_identity() -> Res {
+    let m = fetching("s-07-5-fetch")?;
+    assert_eq!(m.os_fetch(FETCH_LIMIT), Ok(fetch_said()));
+    assert_eq!(std::fs::read_to_string(m.fetched())?, FETCHED);
+    // The connector started from the install directory on the package list, the output, the
+    // contract and its code file, in order.
+    let sources = m.sources();
+    let bin = m.source_bin().display().to_string();
+    assert_eq!(line(&sources, "argv0"), Some(bin.as_str()));
+    let named = m.fetch_args()[..4].join(" ");
+    assert_eq!(line(&sources, "argv"), Some(named.as_str()));
+    // Then `task-kernel task` read the guest and what the connector wrote.
+    let task = format!(
+        "argv0 {}\nargv task {} {}\n",
+        m.task_kernel().display(),
+        m.guest().display(),
+        m.fetched().display()
+    );
+    assert!(m.stub_log().contains(&task), "{}", m.stub_log());
+    Ok(())
+}
+
+#[test]
+fn engine_s_07_5_e1_fetch_side_the_customers_identifier_for_the_fetched_task_lets_the_run_proceed()
+-> Res {
+    let m = fetching("s-07-5-e1")?;
+    let said = m.os_fetch(FETCH_LIMIT).map_err(|e| format!("{e:?}"))?;
+    let task = line(&said, "task").ok_or("a task line")?;
+    let program = line(&said, "program").ok_or("a program line")?;
+    // The operator signs the printed program; the customer authorises the printed task and gives
+    // the operator its identifier, `AUTHORISATION`.
+    m.approve(PERMIT_PROGRAMS)?;
+    m.decide(program, true)?;
+    let args = [
+        m.guest().display().to_string(),
+        m.fetched().display().to_string(),
+        "--authorisation".to_string(),
+        AUTHORISATION.to_string(),
+    ];
+    let ran = report(m.os_run_with(&args));
+    assert!(ran.contains("outcome Succeeded"), "{ran}");
+    assert!(ran.contains(&format!("hyalos task {task}\n")), "{ran}");
+    let lives = m.lives();
+    let identifier = format!("HYALOS_NOTARY_AUTHORISATION={AUTHORISATION}");
+    assert!(env_of(&lives[0]).contains(&identifier));
+    // The monitor ran on a copy of exactly what the fetch wrote.
+    assert_eq!(
+        std::fs::read_to_string(m.run_dir(4).join("inputs"))?,
+        FETCHED
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_9_1_fetch_side_no_event_no_credential_and_exactly_c1s_environment() -> Res {
+    let m = fetching("9-1")?;
+    m.store_credentials()?;
+    let keys = [
+        m.store().join("bindings"),
+        m.kind_file(0),
+        m.kind_file(1),
+        m.store().join("model.key"),
+        m.store().join("transport.key"),
+        m.config().join("engine.key"),
+        m.ledger().join("ledger-key.pem"),
+    ];
+    let opened = watch(&keys, WatchFlags::OPEN | WatchFlags::ACCESS)?;
+    let said = m.os_fetch(FETCH_LIMIT);
+    assert_eq!(said, Ok(fetch_said()));
+    assert!(!fired(&opened)?, "no credential or key was opened");
+    assert!(!m.log_path().exists(), "no event was written");
+    let sources = m.sources();
+    assert_eq!(
+        env_of(&sources),
+        ["HOME=/nonexistent", "PATH=/usr/bin:/bin"]
+    );
+    // Standard input is `/dev/null`, and no descriptor the engine opened reached the connector:
+    // beyond its standard streams it holds only its shell's own open of the script.
+    let fds = fds_of(&sources);
+    let null = ("0".to_string(), "/dev/null".to_string());
+    assert!(fds.contains(&null), "{fds:?}");
+    let (root, script) = (m.root.display().to_string(), m.source_bin());
+    let script = script.display().to_string();
+    let ours: Vec<&(String, String)> = fds
+        .iter()
+        .filter(|(_, t)| t.starts_with(&root) && *t != script)
+        .collect();
+    assert!(ours.is_empty(), "{ours:?}");
+    Ok(())
+}
+
+#[test]
+fn engine_9_2_fetch_side_connector_exits_and_unreadable_facts_give_their_codes() -> Res {
+    for (case, reason) in [
+        ("fail", "os.fetch_failed"),
+        ("empty", "os.fetch_empty"),
+        ("other", "os.fetch_failed"),
+        ("signal", "os.fetch_failed"),
+    ] {
+        let m = fetching(&format!("9-2-{case}"))?;
+        m.source(case)?;
+        refused_with(m.os_fetch(FETCH_LIMIT), reason)?;
+        assert!(!m.sources().is_empty(), "{case}: the connector started");
+        assert!(m.stub_log().is_empty(), "{case}: task-kernel never started");
+        assert!(!m.log_path().exists(), "{case}: nothing is written");
+    }
+    // Fact lines out of their forms, and a `task-kernel task` that fails.
+    let m = fetching("9-2-junk")?;
+    m.facts_text("not facts\n")?;
+    refused_with(m.os_fetch(FETCH_LIMIT), "os.facts_unreadable")?;
+    let m = fetching("9-2-kernel")?;
+    m.scenario("fail")?;
+    refused_with(m.os_fetch(FETCH_LIMIT), "os.facts_unreadable")?;
+    assert!(!m.log_path().exists(), "nothing is written");
+    Ok(())
+}
+
+#[test]
+fn engine_9_3_show_side_never_opens_the_record_and_a_held_job_prints_its_program() -> Res {
+    let (m, _, events) = run_scenario("9-3", "ok")?;
+    let task = task_of(&events)?.to_string();
+    let record = m.run_dir(4).join("record");
+    let opened = watch(
+        &[record.clone(), m.run_dir(4)],
+        WatchFlags::OPEN | WatchFlags::ACCESS,
+    )?;
+    let (code, said, error) = show(&m, &task)?;
+    assert_eq!(code, Some(0), "{error}");
+    assert!(
+        said.contains(&format!("record {STUB_RECORD_SHA256}\n")),
+        "{said}"
+    );
+    assert!(
+        !fired(&opened)?,
+        "the run directory and record were never opened"
+    );
+    // With the record gone it prints the same: it reads the log alone.
+    std::fs::remove_file(&record)?;
+    assert_eq!(show(&m, &task)?.1, said);
+    // A held job has no link: its program comes from its hold (P6).
+    let m = Machine::new("9-3-held")?;
+    m.ready()?;
+    m.approve(PERMIT_PROGRAMS)?;
+    let ran = report(m.os_run());
+    let task = line(&ran, "task").ok_or("a task line")?;
+    let (code, said, error) = show(&m, task)?;
+    assert_eq!(code, Some(0), "{error}");
+    let job = format!(
+        "job {} Held os.program_unsigned descriptor_held\n",
+        line(&ran, "job").ok_or("a job line")?
+    );
+    assert_eq!(
+        said,
+        format!("task {task} Held\n{job}held program {PROGRAM}\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_9_4_fetch_side_a_connector_past_its_limit_is_killed_and_is_os_fetch_failed() -> Res {
+    let m = fetching("9-4")?;
+    m.source("hang")?;
+    let began = Instant::now();
+    let result = m.os_fetch(Duration::from_secs(2));
+    let took = began.elapsed();
+    let said = format!("{result:?}");
+    refused_with(result, "os.fetch_failed")?;
+    assert!(!said.contains("os.helper_timeout"), "{said}");
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let pid = m.pid("source.pid").ok_or("the connector's pid")?;
+    assert!(!alive(pid), "the connector was killed");
+    assert!(m.stub_log().is_empty(), "task-kernel never started");
     Ok(())
 }
