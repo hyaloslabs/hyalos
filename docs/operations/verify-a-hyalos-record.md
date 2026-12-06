@@ -9,7 +9,7 @@ This guide is for a customer who wants to check a Hyalos run without trusting th
 Find the newest `verifier-v*` release at <https://github.com/hyaloslabs/hyalos/releases>, then download it with GitHub's CLI:
 
 ```
-tag=verifier-v0.1.0
+tag=verifier-v0.2.0
 gh release download "$tag" --repo hyaloslabs/hyalos --pattern hyalos-verify-x86_64-linux --pattern SHA256SUMS
 sha256sum -c SHA256SUMS
 chmod +x hyalos-verify-x86_64-linux
