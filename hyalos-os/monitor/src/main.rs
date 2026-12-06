@@ -756,6 +756,20 @@ fn load_backend() -> Result<Backend, String> {
     }
 }
 
+/// Test-only: `HYALOS_TEST_KEEP_DUMPABLE` leaves a `live` run dumpable, so a test's stand-in can
+/// see what the monitor holds. A build without the `test-switches` feature reads no such variable
+/// (`tests/release_switches.rs`).
+#[cfg(feature = "test-switches")]
+fn keep_dumpable() -> bool {
+    switches::keep_dumpable()
+}
+
+/// A release build is always made non-dumpable.
+#[cfg(not(feature = "test-switches"))]
+fn keep_dumpable() -> bool {
+    false
+}
+
 fn main_inner() -> Result<bool, String> {
     let args: Vec<String> = env::args().collect();
     let arg = |i: usize| {
@@ -792,8 +806,15 @@ fn main_inner() -> Result<bool, String> {
             Ok(true)
         }
         "live" => {
-            // An engine-started run (C9 of docs/plans/hyalos-kernel-engine) is set up before
-            // anything else. A hand run names none of the engine's variables and gets `None`.
+            // Non-dumpable first, on every run (#619): an engine-started run holds the descriptors
+            // it was handed from its start, and a run that only asks questions holds the model
+            // credential and the transport key, so no other process of this user may open them
+            // through `/proc/<pid>/fd` (design §2.16 A1 of docs/plans/hyalos-kernel-connectors).
+            if !keep_dumpable() {
+                live::not_dumpable()?;
+            }
+            // An engine-started run (C9 of docs/plans/hyalos-kernel-engine) is set up next. A hand
+            // run names none of the engine's variables and gets `None`.
             let mut handed = live::Handed::take()?;
             // Any other form is refused here, before an input is read, a notary reached or a link
             // written. A real run names the effect kind it expects, or `none`; a stub run, `stub` and
@@ -850,7 +871,6 @@ fn main_inner() -> Result<bool, String> {
                         .ok_or_else(|| {
                             format!("effect kind {kind}'s tool is not installed beside the monitor")
                         })?;
-                    live::not_dumpable()?;
                     tool = match handed.as_mut() {
                         Some(handed) => bindings::prepare_handed(&contract, handed, &exe_dir)?,
                         None => bindings::prepare(&contract, &home, &exe_dir)?,

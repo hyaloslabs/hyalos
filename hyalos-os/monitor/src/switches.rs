@@ -17,3 +17,9 @@ pub(crate) fn huge() -> bool {
 pub(crate) fn selftest_kernel() -> Option<String> {
     std::env::var("HYALOS_SELFTEST_KERNEL").ok()
 }
+
+/// `HYALOS_TEST_KEEP_DUMPABLE`: a `live` run stays dumpable, so a test's stand-in child can list
+/// the monitor's descriptors through `/proc` (5.2 and 5.4 of `docs/plans/hyalos-kernel-engine`).
+pub(crate) fn keep_dumpable() -> bool {
+    std::env::var_os("HYALOS_TEST_KEEP_DUMPABLE").is_some()
+}
