@@ -316,11 +316,10 @@ Each of these is known and accepted for now. A finding that one is worse than st
   unconfined, as the operator's user, as the engine does (ADR-0132, ADR-0151). The descriptors
   limit what each is handed, not what it could open by path: a flaw in any of them could read any
   file the operator's user can, the credential store included.
-- The holder makes itself non-dumpable, so no other process of that user can open its descriptors
-  through `/proc` (`hyalos-os/monitor/src/live.rs::not_dumpable`), only when the contract grants an
-  effect kind, at its bindings preflight. A run that only asks questions holds the model credential
-  and transport key while dumpable, and in engine mode the handed descriptors are open from the
-  monitor's start, before that call (#619).
+- The holder makes itself non-dumpable as the first thing a `live` run does, on every run and before
+  it takes a handed descriptor (`hyalos-os/monitor/src/live.rs::not_dumpable`, #619), so no other
+  process of that user can open its descriptors through `/proc`. Until then, for the instant between
+  `exec` and that call, the descriptors the engine handed it are open in a dumpable process.
 - In engine mode the monitor trusts the engine to hand the right files: it checks that each named
   descriptor is an open regular file, and the bindings line's owner and mode, not where they came
   from.
@@ -343,8 +342,8 @@ Each of these is known and accepted for now. A finding that one is worse than st
   Every version 5 report says so (`hyalos-os/audit/src/report.rs::SOURCE_LIMIT`).
 - The notary must be upgraded with the operator's tools: `attest` is 0.3.0, and a notary or tool of
   another release refuses every session `release`, spending nothing (`CHANGES.md`).
-- The released verifier, `verifier-v0.1.0`, predates record version 5, so a customer needs a new
-  verifier release to audit a current run. Tagging one is the operator's decision (ADR-0131, #617).
+- The released verifier `verifier-v0.2.0` reads record versions 1 to 5. A customer still holding
+  `verifier-v0.1.0` cannot audit a version 5 record, so a current run needs the new release.
 - The deadline's call time was measured on the one-process path only; the two-machine path is not
   measured, and the question ceiling of 200 is provisional (ADR-0140).
 - `RECORD.md`'s "What a pass does not prove" lists the rest, including the hidden bytes of a
@@ -428,29 +427,27 @@ No bare-metal host has been measured.
 - #615: `hyalos-os/monitor/src/live_tests.rs::connectors_7_1_monitor_the_tool_has_no_core_file_and_a_failed_step_starts_nothing`,
   the leaked-descriptor test, failed once in CI and passed on the rerun. The cause is not
   diagnosed: an `ETXTBSY` race in the test, or the leaked descriptor reaching another test's child.
-- #617: releasing `verifier-v0.2.0` and the engine with `hyalos os`, so customers can audit current
-  runs.
 - #441 and #442: the other request shapes that fit in a request's hidden bytes, and whether to prove
   in zero knowledge that they hold no line break.
-- #616: hyalOS is at about 11,500 of its 12,000 lines.
 
 ## Commit under review
 
-`9978ff999a8554306503851d36caabfa7da5e33f`
+`2ba10d5c23a009cde204bf3ba6cd768a291a8b9c`
 
-This is `main` when this package was re-pinned, the merge-base of the pull request that re-pins it,
+This is `main` when this package was re-pinned, and the commit the releases `v0.1.10` and
+`verifier-v0.2.0` were built from: the merge-base of the pull request that re-pins it,
 since a file cannot name the commit that adds it. The code under review is that commit. The pull
 request changes only this file, so on the commit that merges it this prints nothing:
 
 ```bash
-git diff --stat 9978ff999a8554306503851d36caabfa7da5e33f HEAD -- hyalos-os ':(exclude)hyalos-os/review/README.md'
+git diff --stat 2ba10d5c23a009cde204bf3ba6cd768a291a8b9c HEAD -- hyalos-os ':(exclude)hyalos-os/review/README.md'
 ```
 
 A clone of `main` is at a later commit. Run the commands below from it, since the commit under
 review holds the previous version of this file, and run the command above first: while it prints
 nothing, hyalOS's code in the clone is the code under review. If it prints anything, the code has
 moved since: read the commit above in a separate worktree
-(`git worktree add ../under-review 9978ff999a8554306503851d36caabfa7da5e33f`), and treat what
+(`git worktree add ../under-review 2ba10d5c23a009cde204bf3ba6cd768a291a8b9c`), and treat what
 changed after it as out of scope. The MicroPython guest is outside `hyalos-os/`; check it the same
 way with `git diff --stat <commit> HEAD -- spikes/438/micropython spikes/438/guests`.
 
@@ -510,10 +507,10 @@ cargo run --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel
 cargo run --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel -- probe-host
 ```
 
-The four test runs must pass. On the commit under review CI (run `47598777929`) reported, for the
-workspace, 850 passed and 6 ignored over 43 test binaries (the ignored ones rewrite committed
-evidence and are run only by hand), `release_switches` 8, the connectors' release test 3 and the
-audit's default-build tests 4; the workspace step took about eight and a half minutes with a warm
+The four test runs must pass. On the commit under review CI (run `47664953873`) reported, for the
+workspace, 853 passed and 6 ignored over 44 test binaries (the ignored ones rewrite committed
+evidence and are run only by hand), `release_switches` 9, the connectors' release test 3 and the
+audit's default-build tests 4; the workspace step took about nine and a half minutes with a warm
 build cache. The fuzzer ends with exit 0 and a line `100000 random requests: …, no crash`. The
 probe prints five lines and exits 0 when all five are blocked or 1 when any is reachable; both are
 results, to compare with the table under **Limits**. Exit 2 means it could not test.
