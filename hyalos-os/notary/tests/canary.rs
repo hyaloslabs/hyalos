@@ -4,6 +4,8 @@
 // One of the files allowed `unsafe` (`UNSAFE_FILES` in crates/xtask/src/hyalos.rs, ADR-0133).
 #![allow(unsafe_code)]
 
+// The rigs `attest`'s tests share: the stand-in, a scratch directory and the programs (ADR-0153).
+#[path = "../../attest/tests/common/mod.rs"]
 mod common;
 
 use attest::CREDENTIAL_LENGTHS;
@@ -683,7 +685,10 @@ fn probe(label: &str, canary_exit: u8, kernel_built: bool, check_exit: u8) -> Op
     let key = scratch.0.join("notary.pub");
     fs::write(&key, format!("02{}\n", "0".repeat(64))).unwrap();
     let path = format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap());
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/probes/two_machines.sh");
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../attest/probes/two_machines.sh"
+    );
     let mut command = Command::new("bash");
     command
         .arg(script)

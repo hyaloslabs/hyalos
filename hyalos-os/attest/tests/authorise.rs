@@ -28,7 +28,7 @@ fn directory(scratch: &Scratch) -> PathBuf {
 }
 
 fn authorize(dir: &Path, task: &str, attempts: &str, again: bool) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_notary"));
+    let mut command = Command::new(common::program("notary"));
     command
         .args(["authorize", "--dir"])
         .arg(dir)
@@ -84,7 +84,7 @@ fn count(dir: &Path) -> usize {
 }
 
 fn tickets(dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_notary"))
+    Command::new(common::program("notary"))
         .args(["tickets", "--dir"])
         .arg(dir)
         .output()

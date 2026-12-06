@@ -2,7 +2,8 @@
 //!
 //! * `cargo xtask layout` fails if the workspace breaks a dependency or placement rule.
 //! * `cargo xtask lines` reports the trusted-core size and fails if it passes the budget. It also
-//!   reports hyalOS's own code against its separate budget (ADR-0133).
+//!   reports hyalOS's own code against its separate budgets, the operator's side and the notary
+//!   crate, and fails a non-dev dependency on a hyalOS test kit (ADR-0133, ADR-0153).
 //! * `cargo xtask hyalos-unsafe` fails if `unsafe` appears in hyalOS outside a listed file or with
 //!   no `SAFETY` comment (ADR-0133).
 //! * `cargo xtask docs` fails if a security page cites code or a test that is not there (#333).

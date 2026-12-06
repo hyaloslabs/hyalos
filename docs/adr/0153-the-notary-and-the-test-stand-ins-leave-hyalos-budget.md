@@ -1,6 +1,6 @@
 # ADR-0153: The notary and the test stand-ins leave hyalOS's budget
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

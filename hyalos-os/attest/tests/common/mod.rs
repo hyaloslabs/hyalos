@@ -36,6 +36,24 @@ pub fn intent_hex(run: &str) -> String {
     hex::encode(intent_link(run))
 }
 
+/// A program of this workspace, from the build these tests are part of: `target/<profile>/`, the
+/// directory above the test's own `deps/`. `attest`, `notary` and `canary`, and `standin` are three
+/// packages' programs (ADR-0153), and Cargo builds each package's programs for its own integration
+/// tests, so `cargo test --workspace` builds them all before any test runs.
+pub fn program(name: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("a test runs from target/<profile>/deps")
+        .join(name);
+    assert!(
+        path.is_file(),
+        "{name} is not built beside this test: run cargo test --manifest-path hyalos-os/Cargo.toml --workspace"
+    );
+    path
+}
+
 /// A session costs seconds and several hundred megabytes, so tests take them one at a time.
 pub fn one_at_a_time() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
@@ -80,7 +98,7 @@ pub struct Standin {
 /// Starts a stand-in provider for `NAME`, with the given controls.
 pub fn standin(dir: &Path, controls: &[&str]) -> Standin {
     let root = dir.join("root.der");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_standin"))
+    let mut child = Command::new(program("standin"))
         .arg(&root)
         .arg(NAME)
         .args(controls)
@@ -176,12 +194,7 @@ impl Notary {
 /// Starts a notary, or returns what it said when it refused to start.
 pub fn try_notary(dir: &Path, operator: &str, root: &Path) -> Result<Notary, String> {
     canary_pass(dir);
-    start_notary(
-        Command::new(env!("CARGO_BIN_EXE_notary")),
-        dir,
-        operator,
-        root,
-    )
+    start_notary(Command::new(program("notary")), dir, operator, root)
 }
 
 /// Writes the customer's provider check state, as `canary` would.
@@ -288,7 +301,7 @@ pub fn forging_notary(
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release/forging-notary");
     assert!(
         path.exists(),
-        "forging-notary is not built: cargo build --release --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary"
+        "forging-notary is not built: cargo build --release --manifest-path hyalos-os/Cargo.toml -p hyalos-testkit --features forge-ticket --bin forging-notary"
     );
     canary_pass(dir);
     let mut program = Command::new(path);
@@ -306,7 +319,7 @@ fn authorised(dir: &Path) -> String {
     {
         return entry.unwrap().file_name().into_string().unwrap();
     }
-    let made = Command::new(env!("CARGO_BIN_EXE_notary"))
+    let made = Command::new(program("notary"))
         .args(["authorize", "--dir"])
         .arg(dir)
         .args(["--task", TASK, "--attempts", "100"])
@@ -336,7 +349,7 @@ pub fn operator(home: &Path) -> Operator {
     )
     .unwrap();
     let key = home.join("operator-transport.key");
-    let made = Command::new(env!("CARGO_BIN_EXE_attest"))
+    let made = Command::new(program("attest"))
         .arg("link-key")
         .arg(&key)
         .output()
@@ -363,7 +376,7 @@ pub fn tool(
     signing: &str,
     authorisation: &str,
 ) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_attest"));
+    let mut command = Command::new(program("attest"));
     command
         .env("HOME", &who.home)
         .env("HYALOS_TRUST_SERVER_NAME", NAME)

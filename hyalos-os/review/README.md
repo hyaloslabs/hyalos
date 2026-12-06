@@ -51,7 +51,7 @@ The holder's engine mode is in scope.
 | Audit and replay | `hyalos-os/audit/` | `Host`, the call limits, the contract (`contract.rs`), the program digest, replay, and what an audit states (`report.rs`) |
 | Verifier | `hyalos-os/verify/` | `hyalos-verify`, the customer's program |
 | Profile | `hyalos-os/profile/` | The execution profiles `hyalos.profile/1` and `/2` |
-| Attestation | `hyalos-os/attest/`, `hyalos-os/attest-check/` | `attest` (`ask`, `check`, `pinned`, `link-key`), the customer's `notary` and `canary`, and the stand-in provider `standin` the tests run, over TLSNotary. The notary checks each run's intent link against the authorisation (ADR-0152) |
+| Attestation | `hyalos-os/attest/`, `hyalos-os/attest-check/`, `hyalos-os/notary/`, `hyalos-os/testkit/` | `attest` (`ask`, `check`, `pinned`, `link-key`), over TLSNotary; the customer's `notary` and `canary`, in their own crate, `hyalos-notary`, on `attest`'s library; and the stand-in provider `standin` the tests run, in the test kit `hyalos-testkit` (ADR-0153). The notary checks each run's intent link against the authorisation (ADR-0152) |
 | Connectors | `hyalos-os/connect/` | `hyalos-effect-github` (kind `0`) and `hyalos-effect-discord` (kind `1`), each reading its one credential from descriptor 3 and making one fixed-shape request, and `hyalos-source-osv`, which needs no credential and writes the framed inputs or nothing. [`EFFECTS.md`](../EFFECTS.md) states each kind |
 | Tasks and the SDK generator | `hyalos-os/tasks/`, `hyalos-os/generate/generate.py` | The digest, triage and advisory tasks' contracts, scripts and generated SDKs, and the contract corpus (`tasks/corpus/`). The generator is Python, outside the monitor; its output travels as a code record, bound into the task identity |
 
@@ -71,8 +71,10 @@ connectors and bindings) and `hyalos-kernel-engine` (the engine handoff).
 
 ## Scope
 
-**Our own code.** All of `hyalos-os/`: about 11,500 lines of non-test Rust against a budget of
-12,000 (`cargo xtask lines`, ADR-0133), and the Python SDK generator. `unsafe` is allowed only in
+**Our own code.** All of `hyalos-os/`: about 9,500 lines of non-test Rust on the operator's side
+against a budget of 12,000 (ADR-0133), and about 1,700 in the customer's notary crate against a
+budget of its own of 2,500 (`cargo xtask lines`, ADR-0153), and the Python SDK generator. The test
+kit, `hyalos-os/testkit/`, is test code, not counted, like the tests. `unsafe` is allowed only in
 the eleven files of `crates/xtask/src/hyalos.rs::UNSAFE_FILES`, each use with a `SAFETY` comment
 (`cargo xtask hyalos-unsafe`); the connectors' library and tools forbid it outright. Since this
 package's first pin (`7a6e648`, 2026-11-25) that code has gained the task contract and
@@ -83,9 +85,9 @@ guest's port and patch under `spikes/438/micropython/` are in scope as a guest, 
 model treats as hostile.
 
 The test-only code behind Cargo features is in scope too, since a mistake there could leak into a
-release build: the monitor's `test-switches` and `test-trust`, the audit's `test-trust`, `attest`'s
-`forge-ticket`, `canary-test-hooks` and `free-text`, the connectors' `test-switches`, and the kernel
-image's `selftest`. The checks that a default build holds none of it are
+release build: the monitor's `test-switches` and `test-trust`, the audit's `test-trust`, the
+notary's `forge-ticket` and `canary-test-hooks`, `attest`'s `free-text`, the test kit's
+`forge-ticket` and `free-text`, the connectors' `test-switches`, and the kernel image's `selftest`. The checks that a default build holds none of it are
 `hyalos-os/monitor/tests/release_switches.rs`, `hyalos-os/connect/tests/release.rs`, and
 `hyalos-os/audit/tests/no_stand_in.rs`, `no_stand_in_v5.rs` and `no_spike_profile.rs`.
 
@@ -281,7 +283,7 @@ other's self-signed certificate (`Pin` in `hyalos-os/attest/src/lib.rs`; ADR-009
 `hyalos-kernel-notary`). The operator's first message is `<release> <run> <authorisation> <intent
 link>`, the intent link's exact bytes in hex, at most 1,024 bytes
 (`hyalos-os/attest/src/lib.rs::MAX_INTENT_LINK`). The notary checks them
-(`hyalos-os/attest/src/lib.rs::intended_task`, `hyalos-os/attest/src/bin/notary.rs::spend`) and
+(`hyalos-os/attest/src/lib.rs::intended_task`, `hyalos-os/notary/src/bin/notary.rs::spend`) and
 answers one word. [`RECORD.md`](../RECORD.md), "The link", states the message, every word and the
 order of the checks (ADR-0152).
 
@@ -303,9 +305,9 @@ Each of these is known and accepted for now. A finding that one is worse than st
   the internals of `rustls`, `rustls-webpki`, `tokio-rustls`, `ring`, `rcgen`, `ureq`, `sha2`,
   `p256` and `k256` (ADR-008 of `hyalos-kernel-core`), and the excluded utility crates
   (`scope.toml`). TLSNotary stays pinned at `v0.1.0-beta.1`.
-- `attest`'s `forge-ticket` and `canary-test-hooks` features are test-only and off by default, and
+- The notary's `forge-ticket` and `canary-test-hooks` features are test-only and off by default, and
   so are the other test-only features (**Scope**). The reviewed binaries are built without them, the `attacks` command exists only in a test build, and `forging-notary` and `free-text-ask`
-  build only with their features.
+  build only with the test kit's features of those names.
 - No `auditor` findings are linked, since none have been run on this code.
 
 **The holder, `attest` and the tools.**
@@ -472,9 +474,10 @@ git clone https://github.com/hyaloslabs/hyalos.git && cd hyalos
 rustup toolchain install
 rustup target add x86_64-unknown-none wasm32-unknown-unknown
 # The attestation tests run these programs, so they are built first.
-cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --bins
-cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features forge-ticket --bin forging-notary
-cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest --features free-text --bin free-text-ask
+cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p attest -p hyalos-notary --bins
+cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-testkit --bin standin
+cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-testkit --features forge-ticket --bin forging-notary
+cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-testkit --features free-text --bin free-text-ask
 ```
 
 **On a KVM host.** You need read and write access to `/dev/kvm` (usually membership of the `kvm`

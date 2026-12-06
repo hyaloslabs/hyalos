@@ -15,7 +15,7 @@
 
 use attest::Ticket;
 
-#[path = "notary.rs"]
+#[path = "../../../notary/src/bin/notary.rs"]
 mod notary;
 
 /// The ticket extensions to sign in place of the real one.

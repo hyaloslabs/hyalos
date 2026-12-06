@@ -407,8 +407,8 @@ fn s_01_4_e1_t_2_3_the_operators_program_has_no_notary_key_and_the_layout_holds(
     for file in [
         "src/lib.rs",
         "src/main.rs",
-        "src/bin/notary.rs",
-        "src/bin/standin.rs",
+        "../notary/src/bin/notary.rs",
+        "../testkit/src/bin/standin.rs",
     ] {
         assert!(crate_dir.join(file).is_file(), "{file}");
     }
@@ -975,7 +975,7 @@ fn canary_s_02_3_e1_a_credential_beside_the_notary_is_not_needed() {
 
 #[test]
 fn canary_s_02_3_e2_the_notarys_source_names_no_credential() {
-    let source = include_str!("../src/bin/notary.rs");
+    let source = include_str!("../../notary/src/bin/notary.rs");
     for banned in ["pinned_credential", "anthropic.key"] {
         assert!(!source.contains(banned), "the notary names {banned}");
     }
@@ -1139,7 +1139,7 @@ fn adr_0152_the_rig_runs_are_their_links_hashes() {
 
 /// `notary public --dir <dir>` (10.7 of `docs/plans/hyalos-kernel-capsules`).
 fn notary_public(dir: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_notary"))
+    Command::new(common::program("notary"))
         .args(["public", "--dir"])
         .arg(dir)
         .stdin(std::process::Stdio::null())

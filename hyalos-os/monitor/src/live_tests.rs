@@ -75,14 +75,17 @@ pub(crate) fn built(program: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/release")
         .join(program);
-    let features = match program {
-        "forging-notary" => " --features forge-ticket --bin forging-notary",
-        "free-text-ask" => " --features free-text --bin free-text-ask",
-        _ => "",
+    // The package each program is built from (ADR-0153).
+    let package = match program {
+        "notary" | "canary" => "hyalos-notary --bins",
+        "standin" => "hyalos-testkit --bin standin",
+        "forging-notary" => "hyalos-testkit --features forge-ticket --bin forging-notary",
+        "free-text-ask" => "hyalos-testkit --features free-text --bin free-text-ask",
+        _ => "attest --bins",
     };
     assert!(
         path.exists(),
-        "{program} is not built: run cargo build --release --manifest-path hyalos-os/Cargo.toml -p attest{features}"
+        "{program} is not built: run cargo build --release --manifest-path hyalos-os/Cargo.toml -p {package}"
     );
     path
 }
