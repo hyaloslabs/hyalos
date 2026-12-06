@@ -1,6 +1,6 @@
 # ADR-0154: v1's trusted core stays at 30,000 lines, and a change pays for its lines
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
