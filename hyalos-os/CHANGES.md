@@ -2,6 +2,21 @@
 
 The changes a customer running a notary must act on, newest first.
 
+## Unreleased: the notary and the canary build from their own crate (ADR-0153)
+
+The `notary` and `canary` programs moved out of the `attest` crate into a crate of their own,
+`hyalos-os/notary/` (package `hyalos-notary`). Their code, their options and what they write are
+unchanged, and so is the release string, so a notary built from either crate at the same commit
+serves the same operator's tools. The stand-in provider `standin` the tests run is no longer in
+`attest`; it is in the test kit, `hyalos-testkit`, which is never in a release build.
+
+What to do:
+
+1. Build the notary and the canary from the new package:
+   `cargo build --release --locked --manifest-path hyalos-os/Cargo.toml -p hyalos-notary --bins`,
+   in place of `-p attest --bins`. The programs are still `target/release/notary` and
+   `target/release/canary`, under the same names, so install them as before.
+
 ## Unreleased: the notary refuses a run whose task is not the authorised one (ADR-0152)
 
 The operator's first line on the link now carries the run's intent link, and the notary refuses a

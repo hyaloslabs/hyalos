@@ -97,7 +97,7 @@ if ! $print_task; then
     [ ! -e "$config/ledger-key.pem" ] || refuse "refused: a ledger key already exists under HOME"
     [ -x /usr/bin/time ] || refuse "refused: no /usr/bin/time"
     command -v openssl > /dev/null || refuse "refused: no openssl"
-    [ -x "$notary" ] && [ -x "$canary" ] || refuse "refused: no notary build: run cargo build --release --locked -p attest --bins"
+    [ -x "$notary" ] && [ -x "$canary" ] || refuse "refused: no notary build: run cargo build --release --locked -p hyalos-notary --bins"
     # The customer's canary pass, read before anything is published.
     "$canary" status --dir "$state" > /dev/null 2>&1 || refuse "refused: no fresh canary pass"
     authorisation=$(< "$state/authorisation")

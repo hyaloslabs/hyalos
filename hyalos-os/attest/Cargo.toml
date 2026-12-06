@@ -21,43 +21,17 @@ libc = "0.2"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 tokio-util = { version = "0.7", features = ["compat"] }
-# The link between the two programs, and the stand-in provider: TLS and self-signed certificates.
+# The link between the operator's tool and the notary: TLS and self-signed certificates.
 rcgen = "0.13"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
-# The stand-in has no tests of its own: the integration tests run it.
-[[bin]]
-name = "standin"
-path = "src/bin/standin.rs"
-test = false
-
-# The notary has no unit tests either: the integration tests run it as a program.
-[[bin]]
-name = "notary"
-path = "src/bin/notary.rs"
-test = false
-
-# Signs bad tickets for the audit's tests. Off by default, and `notary` does not compile with it on.
+# The notary and the canary are the customer's programs, in `hyalos-notary`, and the test-only
+# programs are in `hyalos-testkit` (ADR-0153).
 [features]
-forge-ticket = []
-# Lets a test fail the rename of a staged canary result. A default build ignores the setting.
-canary-test-hooks = []
-# Builds `free-text-ask`, the one test client that sends a request other than the template.
+# The `attest` tool does not compile with this on: `free-text-ask`, in `hyalos-testkit`, includes
+# the tool's source with that crate's own `free-text` feature and defines the hook (ADR-028). A
+# default build, and every release build, has it off.
 free-text = []
-
-[[bin]]
-name = "forging-notary"
-path = "src/bin/forging-notary.rs"
-required-features = ["forge-ticket"]
-test = false
-
-# Sends a file's bytes in place of the request template, for the audit's tests (ADR-028). Off by
-# default, and the `attest` tool does not compile with it on.
-[[bin]]
-name = "free-text-ask"
-path = "src/bin/free-text-ask.rs"
-required-features = ["free-text"]
-test = false
 
 [lints]
 workspace = true

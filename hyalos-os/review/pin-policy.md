@@ -2,7 +2,7 @@
 
 hyalOS pins TLSNotary (`tlsn`, `tlsn-core`, `tlsn-attestation`) at tag `v0.1.0-beta.1`, locked at
 commit `40a069565a2eaecbb5e691dbc634be20e8498daf` (`attest/Cargo.toml`, `attest-check/Cargo.toml`,
-`Cargo.lock`). This policy is ADR-005 of `docs/plans/hyalos-kernel-core`, "Leaving the beta pin",
+`notary/Cargo.toml`, `testkit/Cargo.toml`, `Cargo.lock`). This policy is ADR-005 of `docs/plans/hyalos-kernel-core`, "Leaving the beta pin",
 written out for whoever proposes a move. It applies to any change of the tag or of the locked
 commit: to a stable release, to another beta, or to a new commit under the same tag.
 
@@ -19,12 +19,12 @@ The move proceeds only when every item holds, and the pull request shows each on
    assessment under `advisories/` whose versions move. Nothing else.
 2. **The forgery corpus passes on the new version.** Every forged presentation in
    `verify/tests/corpus.rs` and `monitor/src/forgery_tests.rs`, and every one `forging-notary`
-   (`attest/src/bin/forging-notary.rs`) makes, is still refused, each with the same reason.
+   (`testkit/src/bin/forging-notary.rs`) makes, is still refused, each with the same reason.
 3. **The presentation differential passes.** Presentations made under the old pin and the new one
    are judged alike by the verifier, and every committed record still audits unchanged. No such
    test exists at this pin; the first move adds it, in the same pull request, and it must pass
    there before the move does.
-4. **A fresh provider canary passes** on the new version (`attest/src/bin/canary.rs`), run by the
+4. **A fresh provider canary passes** on the new version (`notary/src/bin/canary.rs`), run by the
    operator in a terminal of their own, with its result named in the pull request.
 5. **A changelog read.** The pull request names every change between the two tags to the
    presentation format: the bytes a presentation or attestation holds, how they are encoded, and

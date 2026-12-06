@@ -1,8 +1,10 @@
-//! hyalOS's line budget and its rules for `unsafe` (ADR-0133).
+//! hyalOS's line budgets and its rules for `unsafe` (ADR-0133, ADR-0153).
 //!
 //! hyalOS is its own workspace (ADR-0130), so its code is not part of the trusted core's count. It
-//! has a budget of its own, counted by `count_rust`'s rules over its non-test code, and `unsafe` is
-//! allowed only in the files on [`UNSAFE_FILES`], each use with a `SAFETY` comment.
+//! has budgets of its own, counted by `count_rust`'s rules over its non-test code: the operator's
+//! side, and the customer's notary crate apart from it. The test kits are not counted, and no other
+//! crate may depend on one except as a dev-dependency. `unsafe` is allowed only in the files on
+//! [`UNSAFE_FILES`], each use with a `SAFETY` comment.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,8 +12,22 @@ use std::path::{Path, PathBuf};
 
 use crate::count_rust;
 
-/// hyalOS's own non-test code may not pass this (ADR-0133). Raising it takes a new ADR.
+/// hyalOS's own non-test code, the notary crate left out, may not pass this (ADR-0133). Raising it
+/// takes a new ADR.
 pub const BUDGET: usize = 12_000;
+
+/// The crate under `hyalos-os/` that holds the customer's programs, the notary and the canary,
+/// counted against [`NOTARY_BUDGET`] and not against [`BUDGET`] (ADR-0153).
+pub const NOTARY: &str = "notary";
+
+/// The notary crate's non-test code may not pass this (ADR-0153). Raising it, or moving code
+/// between the two budgets, takes a new ADR.
+pub const NOTARY_BUDGET: usize = 2_500;
+
+/// The crates under `hyalos-os/` that hold only programs for tests (ADR-0153). They are not
+/// counted, are never in a release build, and no other crate may depend on one except under
+/// `[dev-dependencies]` ([`test_kit_findings`]).
+pub const TEST_KITS: &[&str] = &["testkit"];
 
 /// The files under `hyalos-os/` that may use `unsafe`. A file joins this list in review, with a
 /// reason; the lint table's `unsafe_code = "deny"` keeps it out of every other file.
@@ -27,10 +43,10 @@ pub const UNSAFE_FILES: &[&str] = &[
     // The machine runner: `close_range`, and in a `test-switches` build its hostile acts.
     "monitor/src/runner.rs",
     // The notary's system calls: a file lock, `getrandom`, `getrusage`.
-    "attest/src/bin/notary.rs",
+    "notary/src/bin/notary.rs",
     // The canary's file lock, and its test's.
-    "attest/src/bin/canary.rs",
-    "attest/tests/canary.rs",
+    "notary/src/bin/canary.rs",
+    "notary/tests/canary.rs",
     // Tests that set the environment or confine a child before it runs: the standard library offers
     // no safe form of `env::set_var` or `pre_exec`.
     "audit/tests/no_stand_in.rs",
@@ -41,14 +57,19 @@ pub const UNSAFE_FILES: &[&str] = &[
 /// How many lines above a use its `SAFETY` comment may be.
 const SAFETY_REACH: usize = 3;
 
-/// Whether a file under `hyalos-os/` is counted: Rust, outside any `tests/` directory, and not a
-/// `*_tests.rs` file. `count_rust` then leaves out everything after `#[cfg(test)]`.
+/// Whether a file under `hyalos-os/` is counted: Rust, outside a test kit and any `tests/`
+/// directory, and not a `*_tests.rs` file. `count_rust` then leaves out everything after
+/// `#[cfg(test)]`.
 pub fn counted(rel: &str) -> bool {
     let mut parts: Vec<&str> = rel.split('/').collect();
     let Some(name) = parts.pop() else {
         return false;
     };
-    name.ends_with(".rs") && !name.ends_with("_tests.rs") && !parts.contains(&"tests")
+    let in_test_kit = parts.first().is_some_and(|krate| TEST_KITS.contains(krate));
+    name.ends_with(".rs")
+        && !name.ends_with("_tests.rs")
+        && !parts.contains(&"tests")
+        && !in_test_kit
 }
 
 /// Counted lines per crate, the crate being the first directory under `hyalos-os/`.
@@ -129,6 +150,80 @@ pub fn within_budget(total: usize) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Refuses a notary crate count over its budget, naming the budget.
+pub fn notary_within_budget(total: usize) -> Result<(), String> {
+    if total > NOTARY_BUDGET {
+        Err(format!(
+            "the notary crate is {} lines over its budget of {NOTARY_BUDGET} (ADR-0153)",
+            total - NOTARY_BUDGET
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The operator's side and the notary crate, from [`per_crate`]'s counts: every crate but the
+/// notary counts against [`BUDGET`], and the notary against [`NOTARY_BUDGET`].
+pub fn split_counts(counts: &BTreeMap<String, usize>) -> (usize, usize) {
+    let notary = counts.get(NOTARY).copied().unwrap_or_default();
+    (counts.values().sum::<usize>() - notary, notary)
+}
+
+/// Every non-dev dependency on a test kit, as `path:line: what`, from `(crate/Cargo.toml, text)`
+/// pairs relative to `hyalos-os/`. A line of a `[dependencies]`, `[build-dependencies]` or
+/// `[target.….dependencies]` table, or its header, that names a test kit in any form, by package
+/// name, path or rename, fails: the check errs towards failing. A test kit's own manifest is not
+/// read, and comments are left out.
+pub fn test_kit_findings(manifests: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (rel, text) in manifests {
+        if rel
+            .split('/')
+            .next()
+            .is_some_and(|krate| TEST_KITS.contains(&krate))
+        {
+            continue;
+        }
+        let mut in_dependencies = false;
+        for (i, line) in text.lines().enumerate() {
+            let code = line.split('#').next().unwrap_or_default().trim();
+            if code.starts_with('[') {
+                in_dependencies = code
+                    .trim_matches(['[', ']'])
+                    .split('.')
+                    .any(|part| part == "dependencies" || part == "build-dependencies");
+            }
+            if in_dependencies && TEST_KITS.iter().any(|kit| code.contains(kit)) {
+                out.push(format!(
+                    "{rel}:{}: depends on a test kit other than as a dev-dependency (ADR-0153)",
+                    i + 1
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Each crate's manifest under `hyalos-os/`, as `(crate/Cargo.toml, text)`.
+pub fn read_manifests(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let base = root.join("hyalos-os");
+    let mut entries: Vec<_> = fs::read_dir(&base)
+        .and_then(|dir| dir.collect::<Result<_, _>>())
+        .map_err(|e| format!("could not read hyalos-os/: {e}"))?;
+    entries.sort_by_key(|e| e.file_name());
+    let mut out = Vec::new();
+    for e in entries {
+        let manifest = e.path().join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let rel = format!("{}/Cargo.toml", e.file_name().to_string_lossy());
+        let text = fs::read_to_string(&manifest).map_err(|e| format!("hyalos-os/{rel}: {e}"))?;
+        out.push((rel, text));
+    }
+    Ok(out)
 }
 
 /// Every breach of the `unsafe` rules, as `path:line: what`. Paths are relative to `hyalos-os/`.
@@ -242,23 +337,41 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `cargo xtask lines`' hyalOS half: reports the count against the budget and fails above it.
+/// `cargo xtask lines`' hyalOS half: reports the operator's side and the notary crate against their
+/// budgets and fails above either, and fails a non-dev dependency on a test kit.
 pub fn lines(root: &Path) -> Result<(), String> {
     let files = read(root)?;
     let counts = per_crate(&files);
-    let total: usize = counts.values().sum();
+    let (total, notary) = split_counts(&counts);
     println!(
-        "hyalOS: {total} / {BUDGET} lines ({:.1}%)",
+        "hyalOS: {total} / {BUDGET} lines ({:.1}%), the notary apart",
         total as f64 * 100.0 / BUDGET as f64
     );
-    for (name, n) in &counts {
+    for (name, n) in counts.iter().filter(|(name, _)| name.as_str() != NOTARY) {
         println!("  {name:<12} {n}");
     }
+    println!(
+        "hyalOS's notary: {notary} / {NOTARY_BUDGET} lines ({:.1}%)",
+        notary as f64 * 100.0 / NOTARY_BUDGET as f64
+    );
+    println!("  not counted, test kits: {}", TEST_KITS.join(", "));
     let hidden = hidden_findings(&files);
     if !hidden.is_empty() {
         return Err(format!("{}\n(ADR-0133)", hidden.join("\n")));
     }
-    within_budget(total)
+    let kits = test_kit_findings(&read_manifests(root)?);
+    if !kits.is_empty() {
+        return Err(kits.join("\n"));
+    }
+    let problems: Vec<String> = [within_budget(total), notary_within_budget(notary)]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 /// `cargo xtask hyalos-unsafe`.
@@ -297,7 +410,7 @@ mod tests {
         assert!(counted("attest/build.rs"));
         assert!(!counted("monitor/src/runner_tests.rs"));
         assert!(!counted("verify/tests/common/mod.rs"));
-        assert!(!counted("attest/tests/canary.rs"));
+        assert!(!counted("notary/tests/canary.rs"));
         assert!(!counted("ABI.md"));
         let files = [
             file(
@@ -383,9 +496,117 @@ mod tests {
     #[test]
     fn core_s_05_1_hyalos_os_is_within_its_budget() {
         let files = read(&crate::repo_root()).unwrap();
-        let total: usize = per_crate(&files).values().sum();
+        let (total, notary) = split_counts(&per_crate(&files));
         assert!(total > 0, "no hyalOS code was found");
+        assert!(notary > 0, "no notary code was found");
         assert_eq!(within_budget(total), Ok(()));
+        assert_eq!(notary_within_budget(notary), Ok(()));
+    }
+
+    #[test]
+    fn adr_0153_the_notary_counts_against_its_own_budget() {
+        let counts = per_crate(&[
+            file("monitor/src/main.rs", &lines_of(BUDGET)),
+            file("notary/src/bin/notary.rs", &lines_of(NOTARY_BUDGET)),
+            file("notary/tests/canary.rs", &lines_of(50)),
+        ]);
+        assert_eq!(split_counts(&counts), (BUDGET, NOTARY_BUDGET));
+        assert_eq!(within_budget(BUDGET), Ok(()));
+        assert_eq!(notary_within_budget(NOTARY_BUDGET), Ok(()));
+        let err = notary_within_budget(NOTARY_BUDGET + 1).unwrap_err();
+        assert!(
+            err.contains("1 lines over") && err.contains("2500") && err.contains("notary"),
+            "{err}"
+        );
+        // The notary's lines do not count against the operator's side, nor its room against it.
+        let (total, notary) = split_counts(&per_crate(&[
+            file("monitor/src/main.rs", &lines_of(BUDGET + 1)),
+            file("notary/src/bin/canary.rs", &lines_of(1)),
+        ]));
+        assert_eq!((total, notary), (BUDGET + 1, 1));
+        assert!(within_budget(total).is_err());
+    }
+
+    #[test]
+    fn adr_0153_a_test_kit_is_not_counted() {
+        assert!(!counted("testkit/src/bin/standin.rs"));
+        assert!(!counted("testkit/src/bin/forging-notary.rs"));
+        assert!(counted("notary/src/bin/notary.rs"));
+        assert!(counted("attest/src/main.rs"));
+        let counts = per_crate(&[
+            file("testkit/src/bin/standin.rs", &lines_of(BUDGET)),
+            file("attest/src/lib.rs", &lines_of(3)),
+        ]);
+        assert_eq!(counts.get("testkit"), None);
+        assert_eq!(split_counts(&counts), (3, 0));
+        // Nor is what follows a test kit's tests checked, since none of it is counted.
+        assert_eq!(
+            hidden_findings(&[file(
+                "testkit/src/bin/a.rs",
+                "#[cfg(test)]\nmod t;\nfn b() {}\n"
+            )]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn adr_0153_a_test_kit_is_only_a_dev_dependency() {
+        let fine = "[package]\nname = \"monitor\"\n\n[dependencies]\nattest = { path = \"../attest\" }\n\
+                    # hyalos-testkit is a dev-dependency only\n\n[dev-dependencies]\n\
+                    hyalos-testkit = { path = \"../testkit\" }\n\n\
+                    [target.'cfg(unix)'.dev-dependencies]\nhyalos-testkit = { path = \"../testkit\" }\n\n\
+                    [dev-dependencies.kit]\npackage = \"hyalos-testkit\"\n";
+        assert_eq!(
+            test_kit_findings(&[
+                file("monitor/Cargo.toml", fine),
+                file(
+                    "testkit/Cargo.toml",
+                    "[dependencies]\nhyalos-testkit = \"1\"\n"
+                ),
+            ]),
+            Vec::<String>::new()
+        );
+        for (text, at) in [
+            (
+                "[dependencies]\nhyalos-testkit = { path = \"../testkit\" }\n",
+                2,
+            ),
+            (
+                "[dependencies]\nkit = { package = \"hyalos-testkit\", path = \"../x\" }\n",
+                2,
+            ),
+            ("[dependencies]\nkit = { path = \"../testkit\" }\n", 2),
+            (
+                "[build-dependencies]\nhyalos-testkit = { path = \"../testkit\" }\n",
+                2,
+            ),
+            (
+                "[target.'cfg(unix)'.dependencies]\nhyalos-testkit.workspace = true\n",
+                2,
+            ),
+            (
+                "[dev-dependencies]\n\n[dependencies.hyalos-testkit]\npath = \"../t\"\n",
+                3,
+            ),
+        ] {
+            assert_eq!(
+                test_kit_findings(&[file("attest/Cargo.toml", text)]),
+                [format!(
+                    "attest/Cargo.toml:{at}: depends on a test kit other than as a dev-dependency (ADR-0153)"
+                )],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr_0153_hyalos_os_depends_on_no_test_kit_but_for_tests() {
+        let manifests = read_manifests(&crate::repo_root()).unwrap();
+        assert!(
+            manifests.iter().any(|(rel, _)| rel == "testkit/Cargo.toml"),
+            "the test kit's manifest was not found"
+        );
+        assert_eq!(test_kit_findings(&manifests), Vec::<String>::new());
     }
 
     #[test]

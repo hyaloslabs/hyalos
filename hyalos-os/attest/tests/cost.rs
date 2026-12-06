@@ -83,7 +83,7 @@ impl Rig {
 }
 
 fn report(dir: &Path, extra: &[&Path], flags: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_notary"));
+    let mut command = Command::new(common::program("notary"));
     command.arg("report").arg("--dir").arg(dir);
     for (flag, file) in flags.iter().zip(extra) {
         command.arg(flag).arg(file);

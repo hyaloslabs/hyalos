@@ -1107,8 +1107,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyalos-notary"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "attest",
+ "bincode",
+ "futures",
+ "hex",
+ "libc",
+ "serde_json",
+ "tlsn",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
+
+[[package]]
 name = "hyalos-profile"
 version = "0.1.0"
+
+[[package]]
+name = "hyalos-testkit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "attest",
+ "attest-check",
+ "bincode",
+ "futures",
+ "hex",
+ "libc",
+ "rcgen",
+ "serde_json",
+ "sha2",
+ "tlsn",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+]
 
 [[package]]
 name = "hyalos-verify"

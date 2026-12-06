@@ -6,7 +6,7 @@
 //! key of its own.
 
 #[allow(dead_code)]
-#[path = "../main.rs"]
+#[path = "../../../attest/src/main.rs"]
 mod tool;
 
 /// The request to send in place of the template: the named file's bytes, as text.

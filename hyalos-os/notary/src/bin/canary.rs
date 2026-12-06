@@ -489,11 +489,11 @@ mod tests {
     use super::*;
     use attest::CREDENTIAL_LENGTHS;
 
-    const PROBE: &str = include_str!("../../probes/hidden_header.py");
+    const PROBE: &str = include_str!("../../../attest/probes/hidden_header.py");
 
     #[test]
     fn capsules_6_2_the_canary_sends_its_committed_fixture() {
-        let fixture = include_str!("../../tests/common/canary-request");
+        let fixture = include_str!("../../../attest/tests/common/canary-request");
         assert_eq!(
             APPROVED, fixture,
             "the canary's request is not the committed fixture"
