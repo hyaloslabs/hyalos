@@ -2,6 +2,26 @@
 
 The changes a customer running a notary must act on, newest first.
 
+## Unreleased: the notary refuses a run whose task is not the authorised one (ADR-0152)
+
+The operator's first line on the link now carries the run's intent link, and the notary refuses a
+run whose intent names another task than the authorisation's, or whose intent link is not the
+run's, with the new word `task`, before it serves any session and before any ticket is spent. A
+run over inputs one byte different from those you authorised is now refused before its effect
+could be sent, where before only the audit refused its record afterwards. The `attest` tool's
+version moves to 0.3.0, so the release string changes.
+
+What to do:
+
+1. Upgrade the notary on its host when you upgrade the operator's tools, as for a template change:
+   stop it, install the new `notary` and `canary` programs, and start it again on the same `--dir`.
+   Until both sides are upgraded, every session is refused `release`, which the monitor reports as
+   `ReleaseMismatch`, and costs you no ticket. Your keys, authorisations, tickets and canary state
+   are kept.
+2. Nothing changes in how you authorise: authorise the task identity `task-kernel task` prints for
+   the run's guest and inputs, as before. A session refused `task` spent nothing; the monitor
+   reports it as `NoAuthorisation`.
+
 ## Unreleased: record version 5 and `hyalos.abi/2` are pinned (the task contract, Slice 11)
 
 `ABI.md`'s `hyalos.abi/2` section is pinned, and record version 5 with it. New runs write version

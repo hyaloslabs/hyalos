@@ -3,7 +3,7 @@
 
 mod common;
 
-use attest::{RELEASE, link};
+use attest::link;
 use common::{INTENT, Scratch};
 use std::{
     fs,
@@ -382,20 +382,19 @@ impl Serving {
         self.notary = Some(common::try_notary(&self.dir, &self.who.public, &self.root).unwrap());
     }
 
-    /// The one word the notary answers a session's first line with. The link is then dropped.
-    async fn word(&self, run: &str, authorisation: &str) -> String {
+    /// The one word the notary answers a session's first line with, for the run whose intent link
+    /// is `intent`. The link is then dropped.
+    async fn word(&self, intent: &[u8], authorisation: &str) -> String {
         let notary = self.notary.as_ref().unwrap();
         let seen = notary.lines().len();
         let me = link::Identity::load(&self.who.key).unwrap();
         let mut stream = link::connect(&notary.address, &me, &notary.transport)
             .await
             .unwrap();
-        link::write_line(
-            &mut stream,
-            &format!("{} {run} {authorisation}", RELEASE.as_str()),
-        )
-        .await
-        .unwrap();
+        let run = attest::run_of(intent);
+        link::write_line(&mut stream, &link::first_line(&run, authorisation, intent))
+            .await
+            .unwrap();
         let said = link::read_line(&mut stream, 16).await.unwrap();
         drop(stream);
         notary.line_after(seen);
@@ -418,15 +417,26 @@ impl Serving {
     }
 }
 
+/// Run `number`'s intent link, naming `task`.
+fn intent_of(task: &str, number: u64) -> Vec<u8> {
+    format!(r#"{{"v":5,"kind":"intent","task":"{task}","seq":{number},"prev":""}}"#).into_bytes()
+}
+
+/// Run `number` of `TASK`'s intent link, which the notary serves under an authorisation of `TASK`.
+fn intent(number: u64) -> Vec<u8> {
+    intent_of(TASK, number)
+}
+
+/// Run `number` of `TASK`: its intent link's hash.
 fn run(number: u64) -> String {
-    format!("{number:064x}")
+    attest::run_of(&intent(number))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn record_s_03_5_e1_an_authorisation_made_while_serving_is_used_at_once() {
     let serving = Serving::new("r-03-5-e1");
     let identifier = kept(&serving.dir, TASK, "1", false);
-    assert_eq!(serving.word(&run(1), &identifier).await, "ok");
+    assert_eq!(serving.word(&intent(1), &identifier).await, "ok");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -434,7 +444,7 @@ async fn record_s_03_5_e2_a_half_written_authorisation_opens_no_session() {
     let serving = Serving::new("r-03-5-e2");
     let identifier = "a".repeat(64);
     plant(&serving.dir, &identifier, "hyalos.authorisation/1\ntask");
-    assert_eq!(serving.word(&run(1), &identifier).await, "authorisation");
+    assert_eq!(serving.word(&intent(1), &identifier).await, "authorisation");
     assert_eq!(serving.held(&run(1)), None);
 }
 
@@ -442,7 +452,7 @@ async fn record_s_03_5_e2_a_half_written_authorisation_opens_no_session() {
 async fn record_s_04_1_e1_a_new_run_takes_ticket_0() {
     let serving = Serving::new("r-04-1-e1");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    assert_eq!(serving.word(&run(1), &identifier).await, "ok");
+    assert_eq!(serving.word(&intent(1), &identifier).await, "ok");
     assert_eq!(
         serving.held(&run(1)),
         Some((1, identifier, "0".to_string()))
@@ -453,8 +463,8 @@ async fn record_s_04_1_e1_a_new_run_takes_ticket_0() {
 async fn record_s_04_1_e2_another_new_run_takes_ticket_1() {
     let serving = Serving::new("r-04-1-e2");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &identifier).await;
-    assert_eq!(serving.word(&run(2), &identifier).await, "ok");
+    serving.word(&intent(1), &identifier).await;
+    assert_eq!(serving.word(&intent(2), &identifier).await, "ok");
     assert_eq!(
         serving.held(&run(2)),
         Some((1, identifier, "1".to_string()))
@@ -465,8 +475,8 @@ async fn record_s_04_1_e2_another_new_run_takes_ticket_1() {
 async fn record_s_04_2_e1_a_run_holding_a_ticket_takes_its_next_number() {
     let serving = Serving::new("r-04-2-e1");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &identifier).await;
-    assert_eq!(serving.word(&run(1), &identifier).await, "ok");
+    serving.word(&intent(1), &identifier).await;
+    assert_eq!(serving.word(&intent(1), &identifier).await, "ok");
     assert_eq!(
         serving.held(&run(1)),
         Some((2, identifier, "0".to_string()))
@@ -477,8 +487,8 @@ async fn record_s_04_2_e1_a_run_holding_a_ticket_takes_its_next_number() {
 async fn record_s_04_2_e2_a_known_run_needs_no_new_ticket_at_the_budget() {
     let serving = Serving::new("r-04-2-e2");
     let identifier = kept(&serving.dir, TASK, "1", false);
-    serving.word(&run(1), &identifier).await;
-    assert_eq!(serving.word(&run(1), &identifier).await, "ok");
+    serving.word(&intent(1), &identifier).await;
+    assert_eq!(serving.word(&intent(1), &identifier).await, "ok");
     assert_eq!(
         serving.held(&run(1)),
         Some((2, identifier, "0".to_string()))
@@ -489,8 +499,8 @@ async fn record_s_04_2_e2_a_known_run_needs_no_new_ticket_at_the_budget() {
 async fn record_s_04_3_e1_a_new_run_past_the_budget_hears_spent() {
     let serving = Serving::new("r-04-3-e1");
     let identifier = kept(&serving.dir, TASK, "1", false);
-    serving.word(&run(1), &identifier).await;
-    assert_eq!(serving.word(&run(2), &identifier).await, "spent");
+    serving.word(&intent(1), &identifier).await;
+    assert_eq!(serving.word(&intent(2), &identifier).await, "spent");
     assert_eq!(serving.held(&run(2)), None, "no sequence number is used");
 }
 
@@ -499,9 +509,9 @@ async fn record_s_04_3_e2_a_run_under_another_log_key_is_counted_the_same() {
     // The notary never sees a log key, so a run under a second key is one more new run to it.
     let serving = Serving::new("r-04-3-e2");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &identifier).await;
-    serving.word(&run(2), &identifier).await;
-    assert_eq!(serving.word(&run(3), &identifier).await, "spent");
+    serving.word(&intent(1), &identifier).await;
+    serving.word(&intent(2), &identifier).await;
+    assert_eq!(serving.word(&intent(3), &identifier).await, "spent");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -509,7 +519,7 @@ async fn record_s_04_4_e1_an_identifier_never_issued_is_refused() {
     let serving = Serving::new("r-04-4-e1");
     kept(&serving.dir, TASK, "1", false);
     assert_eq!(
-        serving.word(&run(1), &"c".repeat(64)).await,
+        serving.word(&intent(1), &"c".repeat(64)).await,
         "authorisation"
     );
     assert_eq!(serving.held(&run(1)), None);
@@ -520,10 +530,10 @@ async fn record_s_04_4_e2_a_malformed_identifier_is_refused() {
     let serving = Serving::new("r-04-4-e2");
     let identifier = kept(&serving.dir, TASK, "1", false);
     assert_eq!(
-        serving.word(&run(1), &identifier.to_uppercase()).await,
+        serving.word(&intent(1), &identifier.to_uppercase()).await,
         "authorisation"
     );
-    assert_eq!(serving.word(&run(1), "").await, "authorisation");
+    assert_eq!(serving.word(&intent(1), "").await, "authorisation");
     assert_eq!(serving.held(&run(1)), None);
 }
 
@@ -531,11 +541,13 @@ async fn record_s_04_4_e2_a_malformed_identifier_is_refused() {
 async fn record_s_04_5_e1_a_run_naming_another_authorisation_is_refused() {
     let serving = Serving::new("r-04-5-e1");
     let first = kept(&serving.dir, TASK, "2", false);
-    let second = kept(&serving.dir, OTHER_TASK, "2", false);
-    serving.word(&run(1), &first).await;
-    assert_eq!(serving.word(&run(1), &second).await, "authorisation");
+    assert_eq!(serving.word(&intent(1), &first).await, "ok");
+    // The task's next round, so the run's intent names the other authorisation's task too
+    // (ADR-0152): only the authorisation differs.
+    let second = kept(&serving.dir, TASK, "2", true);
+    assert_eq!(serving.word(&intent(1), &second).await, "authorisation");
     assert_eq!(serving.held(&run(1)), Some((1, first, "0".to_string())));
-    assert_eq!(serving.word(&run(2), &second).await, "ok");
+    assert_eq!(serving.word(&intent(2), &second).await, "ok");
     assert_eq!(
         serving.held(&run(2)),
         Some((1, second, "0".to_string())),
@@ -543,12 +555,40 @@ async fn record_s_04_5_e1_a_run_naming_another_authorisation_is_refused() {
     );
 }
 
+/// ADR-0152: a run whose intent link names another task than the authorisation's hears `task`, and
+/// holds no number and no ticket. The authorisation's first ticket is still free.
+#[tokio::test(flavor = "multi_thread")]
+async fn adr_0152_a_run_whose_intent_names_another_task_hears_task() {
+    let serving = Serving::new("adr-0152-task");
+    let identifier = kept(&serving.dir, OTHER_TASK, "1", false);
+    assert_eq!(serving.word(&intent(1), &identifier).await, "task");
+    assert_eq!(serving.held(&run(1)), None);
+    let other = intent_of(OTHER_TASK, 1);
+    assert_eq!(serving.word(&other, &identifier).await, "ok");
+    assert_eq!(
+        serving.held(&attest::run_of(&other)),
+        Some((1, identifier, "0".to_string()))
+    );
+}
+
+/// ADR-0152: an unknown authorisation is still `authorisation`, whatever the intent names, so the
+/// task an authorisation holds is never compared before it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn adr_0152_an_unknown_authorisation_hears_authorisation_before_task() {
+    let serving = Serving::new("adr-0152-unknown");
+    kept(&serving.dir, OTHER_TASK, "1", false);
+    assert_eq!(
+        serving.word(&intent(1), &"c".repeat(64)).await,
+        "authorisation"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn record_s_04_5_e2_a_run_naming_its_own_authorisation_is_served() {
     let serving = Serving::new("r-04-5-e2");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &identifier).await;
-    assert_eq!(serving.word(&run(1), &identifier).await, "ok");
+    serving.word(&intent(1), &identifier).await;
+    assert_eq!(serving.word(&intent(1), &identifier).await, "ok");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -572,7 +612,7 @@ async fn record_s_04_6_e1_a_session_left_after_its_reply_does_not_return_the_tic
     leaving.env("HYALOS_TEST_LEAVE_AFTER_REPLY", "1");
     let seen = notary.lines().len();
     assert!(
-        !common::run_ask(leaving, &scratch.0.join("left.presentation"), INTENT, 0)
+        !common::run_ask_link(leaving, &scratch.0.join("left.presentation"), &intent(1), 0)
             .status
             .success()
     );
@@ -586,7 +626,7 @@ async fn record_s_04_6_e1_a_session_left_after_its_reply_does_not_return_the_tic
         &notary.signing,
         &identifier,
     );
-    let said = common::run_ask(other, &scratch.0.join("again.presentation"), &run(9), 0);
+    let said = common::run_ask_link(other, &scratch.0.join("again.presentation"), &intent(9), 0);
     assert_eq!(common::word(&said), "spent");
 }
 
@@ -594,9 +634,9 @@ async fn record_s_04_6_e1_a_session_left_after_its_reply_does_not_return_the_tic
 async fn record_s_04_6_e2_a_restart_keeps_the_tickets() {
     let mut serving = Serving::new("r-04-6-e2");
     let identifier = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &identifier).await;
+    serving.word(&intent(1), &identifier).await;
     serving.restart();
-    assert_eq!(serving.word(&run(2), &identifier).await, "ok");
+    assert_eq!(serving.word(&intent(2), &identifier).await, "ok");
     assert_eq!(
         serving.held(&run(2)),
         Some((1, identifier, "1".to_string()))
@@ -609,11 +649,11 @@ async fn record_s_04_6_e3_a_save_that_fails_spends_nothing() {
     let identifier = kept(&serving.dir, TASK, "1", false);
     let blocked = serving.dir.join("sequences.new");
     fs::create_dir(&blocked).unwrap();
-    assert_eq!(serving.word(&run(1), &identifier).await, "sequence");
+    assert_eq!(serving.word(&intent(1), &identifier).await, "sequence");
     assert_eq!(serving.held(&run(1)), None);
     fs::remove_dir(&blocked).unwrap();
     assert_eq!(
-        serving.word(&run(1), &identifier).await,
+        serving.word(&intent(1), &identifier).await,
         "ok",
         "the ticket was not spent"
     );
@@ -629,7 +669,8 @@ async fn record_s_04_7_e2_a_run_from_old_state_is_refused() {
     let who = common::operator(&scratch.0.join("home"));
     let root = scratch.0.join("root.der");
     fs::write(&root, b"").unwrap();
-    let dir = old_state(&scratch, &format!("hyalos.sequences/1\n{RUN} 5\nend 1\n"));
+    let old = run(7);
+    let dir = old_state(&scratch, &format!("hyalos.sequences/1\n{old} 5\nend 1\n"));
     let notary = common::try_notary(&dir, &who.public, &root).unwrap();
     let identifier = kept(&dir, TASK, "3", false);
     let serving = Serving {
@@ -639,10 +680,10 @@ async fn record_s_04_7_e2_a_run_from_old_state_is_refused() {
         dir,
         notary: Some(notary),
     };
-    assert_eq!(serving.word(RUN, &identifier).await, "authorisation");
+    assert_eq!(serving.word(&intent(7), &identifier).await, "authorisation");
     assert_eq!(
         fs::read_to_string(serving.dir.join("sequences")).unwrap(),
-        format!("hyalos.sequences/2\n{RUN} 5 - -\nend 1\n"),
+        format!("hyalos.sequences/2\n{old} 5 - -\nend 1\n"),
         "its number is unchanged"
     );
 }
@@ -652,7 +693,7 @@ async fn record_s_04_9_e1_a_new_run_on_an_older_round_is_refused() {
     let serving = Serving::new("r-04-9-e1");
     let older = kept(&serving.dir, TASK, "2", false);
     kept(&serving.dir, TASK, "2", true);
-    assert_eq!(serving.word(&run(1), &older).await, "authorisation");
+    assert_eq!(serving.word(&intent(1), &older).await, "authorisation");
     assert_eq!(serving.held(&run(1)), None);
 }
 
@@ -661,16 +702,16 @@ async fn record_s_04_9_e2_a_new_run_on_the_newest_round_is_served() {
     let serving = Serving::new("r-04-9-e2");
     kept(&serving.dir, TASK, "2", false);
     let newest = kept(&serving.dir, TASK, "2", true);
-    assert_eq!(serving.word(&run(1), &newest).await, "ok");
+    assert_eq!(serving.word(&intent(1), &newest).await, "ok");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn record_s_04_9_e3_a_run_already_on_an_older_round_is_served_with_no_new_ticket() {
     let serving = Serving::new("r-04-9-e3");
     let older = kept(&serving.dir, TASK, "2", false);
-    serving.word(&run(1), &older).await;
+    serving.word(&intent(1), &older).await;
     kept(&serving.dir, TASK, "2", true);
-    assert_eq!(serving.word(&run(1), &older).await, "ok");
+    assert_eq!(serving.word(&intent(1), &older).await, "ok");
     assert_eq!(serving.held(&run(1)), Some((2, older, "0".to_string())));
 }
 

@@ -236,17 +236,9 @@ impl World {
             command,
             &["signing", "transport", "listening"],
         );
-        let task = if self.version == 1 {
-            crate::task_v2(&sha(&self.guest), &self.inputs()).unwrap()
-        } else {
-            crate::task_for(
-                self.version,
-                self.profile(),
-                &sha(&self.guest),
-                &self.inputs(),
-            )
-            .unwrap()
-        };
+        // The task the run's intent names: the notary serves a run only on an intent link naming
+        // the authorised task (ADR-0152).
+        let task = self.declared_task();
         let made = Command::new(built("notary"))
             .args(["authorize", "--dir"])
             .arg(self.rig.root.join(dir))
@@ -291,12 +283,12 @@ impl World {
     ) -> Value {
         let mut command = Command::new(built("attest"));
         command
-            .args(["ask", file, intent, &position.to_string()])
+            .args(["ask", file, &self.hex_link(intent), &position.to_string()])
             .args(self.answer_type())
             .env_clear()
             .envs(self.settings.iter().map(|(n, v)| (n, v)));
         if let Some(run) = told {
-            command.env("HYALOS_TEST_TOLD_RUN", run);
+            command.env("HYALOS_TEST_TOLD_INTENT", self.hex_link(run));
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -329,7 +321,7 @@ impl World {
     ) -> std::process::Output {
         let mut command = Command::new(built("attest"));
         command
-            .args(["ask", file, intent, &position.to_string()])
+            .args(["ask", file, &self.hex_link(intent), &position.to_string()])
             .env_clear()
             .envs(self.settings.iter().map(|(n, v)| (n, v)))
             .env("HYALOS_TEST_KEEP_PRESENTATION", "1");
@@ -419,12 +411,62 @@ impl World {
         }
     }
 
+    /// The task this world's intent names, which its notary authorises: version 1's identity for a
+    /// version 1 world, and the frame's otherwise.
+    fn declared_task(&self) -> String {
+        if self.version == 1 {
+            crate::task_of(&sha(&self.guest), &self.inputs())
+        } else {
+            self.frame().task
+        }
+    }
+
+    /// The exact bytes of the intent link whose hash is `intent`: one this world logged, or one it
+    /// kept with `undeclared`. `ask` sends them to the notary (ADR-0152).
+    fn link_of(&self, intent: &str) -> Vec<u8> {
+        if let Ok(kept) = fs::read(self.rig.root.join("intents").join(intent)) {
+            return kept;
+        }
+        let ledger = self.rig.root.join("ledger");
+        (0..)
+            .map(|seq| ledger.join(format!("{seq:05}.json")))
+            .take_while(|path| path.exists())
+            .map(|path| fs::read(path).unwrap())
+            .find(|link| sha(link) == intent)
+            .expect("no intent link has this hash")
+    }
+
+    /// `link_of`, in the lowercase hex `ask` takes.
+    fn hex_link(&self, intent: &str) -> String {
+        crate::hex(&self.link_of(intent))
+    }
+
+    /// Keeps an intent link this world does not log, as a forger can make one, and gives its hash.
+    fn undeclared(&self, link: &[u8]) -> String {
+        let kept = self.rig.root.join("intents");
+        fs::create_dir_all(&kept).unwrap();
+        let hash = sha(link);
+        fs::write(kept.join(&hash), link).unwrap();
+        hash
+    }
+
+    /// Another run of `task`, numbered `nonce`: an intent link naming it that is not logged.
+    fn another_run_of(&self, task: &str, nonce: u64) -> String {
+        let link =
+            json!({"v": self.version, "kind": "intent", "task": task, "seq": nonce, "prev": ""});
+        self.undeclared(link.to_string().as_bytes())
+    }
+
+    /// Another run of this world's task, which its notary serves.
+    fn another_run(&self, nonce: u64) -> String {
+        self.another_run_of(&self.declared_task(), nonce)
+    }
+
     /// Logs an intent for the frame's task and gives its hash.
     fn declare(&self) -> String {
         let frame = self.frame();
-        let inputs = self.inputs();
         let intent = if self.version == 1 {
-            json!({"v": 1, "kind": "intent", "task": crate::task_of(&frame.guest_sha256, &inputs), "guest_sha256": frame.guest_sha256})
+            json!({"v": 1, "kind": "intent", "task": self.declared_task(), "guest_sha256": frame.guest_sha256})
         } else {
             let key =
                 public_der(&fs::read_to_string(self.rig.path("operator.pub")).unwrap()).unwrap();
@@ -725,7 +767,8 @@ fn s_03_2_e2_s_04_4_e2_a_real_presentation_from_another_run_is_refused() {
     let _one = locked();
     let world = World::new("other-run");
     fs::create_dir_all(format!("{}.attest", world.record())).unwrap();
-    let earlier = "ab".repeat(32);
+    // Another run of the same task, which the notary serves: its intent link is not this record's.
+    let earlier = world.another_run(1);
     let said = world.ask(&world.presentation(0), &earlier, 0, QUESTIONS[0], None);
     let intent = world.declare();
     world.close(
@@ -800,7 +843,12 @@ fn adr_014_a_session_left_after_reading_the_reply_cannot_be_asked_again() {
     // The forger reads the answer, dislikes it, and leaves before the proof.
     let mut leaving = Command::new(built("attest"));
     leaving
-        .args(["ask", &world.scratch_file("left"), &intent, "0"])
+        .args([
+            "ask",
+            &world.scratch_file("left"),
+            &world.hex_link(&intent),
+            "0",
+        ])
         .env_clear()
         .envs(world.settings.iter().map(|(n, v)| (n, v)))
         .env("HYALOS_TEST_LEAVE_AFTER_REPLY", "1");
@@ -852,7 +900,8 @@ fn s_03_5_e5_an_operator_who_tells_the_notary_another_run_is_refused() {
     let intent = world.declare();
     fs::create_dir_all(format!("{}.attest", world.record())).unwrap();
     let before = now() - 1;
-    let other = "cd".repeat(32);
+    // Another run's intent link, of the same task, so the notary serves it and signs that run.
+    let other = world.another_run(1);
     let said = world.ask(
         &world.presentation(0),
         &intent,
@@ -1409,13 +1458,8 @@ fn record_s_05_7_e1_an_attestation_from_another_run_is_refused() {
     let intent = world.declare();
     let before = now() - 1;
     fs::create_dir_all(format!("{}.attest", world.record())).unwrap();
-    let said = world.ask(
-        &world.presentation(0),
-        &"a".repeat(64),
-        0,
-        QUESTIONS[0],
-        None,
-    );
+    let other = world.another_run(1);
+    let said = world.ask(&world.presentation(0), &other, 0, QUESTIONS[0], None);
     world.close(
         &intent,
         vec![answer_from(&said, QUESTIONS[0])],
@@ -1428,13 +1472,37 @@ fn record_s_05_7_e1_an_attestation_from_another_run_is_refused() {
 #[test]
 fn record_s_05_7_e2_a_varied_input_under_the_original_authorisation_is_refused() {
     let _one = locked();
-    let mut world = World::asking("r-05-7-e2", 2, 1);
-    // The notary authorised the original input. The record and its links name another.
+    // The task the customer authorised: this guest over the original input.
+    let original = crate::task_for(
+        2,
+        None,
+        &sha(&asking(&QUESTIONS[..1])),
+        &[b"one input".to_vec()],
+    )
+    .unwrap();
+    // A real notary now refuses a run whose intent names another task before serving it
+    // (ADR-0152, `engine_s_07_5_e2_…`), so the record this check meets comes from the test-only
+    // notary: it serves the varied input's run and signs the original authorisation's task.
+    let mut world = World::signing("r-05-7-e2", 2, 1, Some(&format!("task={original}")));
+    assert_eq!(world.declared_task(), original);
+    // The record and its links name another input.
     world.input = b"a varied input".to_vec();
-    let intent = world.declare();
-    let before = now() - 1;
-    let answers = world.honest(&intent, &QUESTIONS[..1]);
-    world.close(&intent, answers, before, now() + 1);
+    let made = Command::new(built("notary"))
+        .args(["authorize", "--dir"])
+        .arg(world.rig.root.join("notary"))
+        .args(["--task", &world.declared_task(), "--attempts", "1"])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    world.authorisation = String::from_utf8(made.stdout).unwrap().trim().to_string();
+    world
+        .settings
+        .retain(|(name, _)| name != "HYALOS_NOTARY_AUTHORISATION");
+    world.settings.push((
+        "HYALOS_NOTARY_AUTHORISATION".to_string(),
+        world.authorisation.clone(),
+    ));
+    let world = forged_world(world, 1);
     assert_eq!(world.refused(), "the ticket's task is not this record's");
 }
 
@@ -1481,14 +1549,14 @@ fn record_s_05_7_e4_a_second_log_key_gets_no_more_attempts() {
     // The notary never sees a log key: a run under a second key is one more new run to it.
     let first = world.try_ask(
         &world.scratch_file("first"),
-        &"1".repeat(64),
+        &world.another_run_of(&"e".repeat(64), 1),
         0,
         QUESTIONS[0],
     );
     assert!(first.status.success());
     let second = world.try_ask(
         &world.scratch_file("second"),
-        &"2".repeat(64),
+        &world.another_run_of(&"e".repeat(64), 2),
         0,
         QUESTIONS[0],
     );
@@ -1526,9 +1594,10 @@ fn record_s_05_7_e8_a_run_under_another_log_key_cannot_back_this_chain() {
     let link = fs::read_to_string(world.rig.root.join("ledger/00000.json")).unwrap();
     let key = public_der(&fs::read_to_string(world.rig.path("operator.pub")).unwrap()).unwrap();
     assert!(link.contains(&sha(&key)));
-    let other = sha(link
-        .replace(&sha(&key), &sha(b"a second operator key"))
-        .as_bytes());
+    let other = world.undeclared(
+        link.replace(&sha(&key), &sha(b"a second operator key"))
+            .as_bytes(),
+    );
     fs::create_dir_all(format!("{}.attest", world.record())).unwrap();
     let said = world.ask(&world.presentation(0), &other, 0, QUESTIONS[0], None);
     world.close(
@@ -2226,7 +2295,7 @@ fn capsules_s_07_3_e2_a_third_answer_from_the_same_session_is_refused_on_the_cou
     assert_eq!(world.refused(), failure.message);
 }
 
-// S-07.5.e2 of `docs/plans/hyalos-kernel-engine` (that pack's ADR-014), on this file's world. It is a
+// S-07.5.e2 of `docs/plans/hyalos-kernel-engine` (ADR-0152), on this file's world. It is a
 // module of its own because this file's refusing tests are exactly the verifier's fixture corpus
 // (`CORPUS`, checked by `fixture_tests::local_4_2_generate`).
 #[path = "forgery_engine_tests.rs"]

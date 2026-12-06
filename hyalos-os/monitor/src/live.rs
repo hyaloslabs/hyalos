@@ -6,7 +6,7 @@
 // One of the files allowed `unsafe` (`UNSAFE_FILES` in crates/xtask/src/hyalos.rs, ADR-0133).
 #![allow(unsafe_code)]
 
-use crate::{Reason, bindings::EffectTool, sha};
+use crate::{Reason, bindings::EffectTool, hex, sha};
 use hyalos_audit::{AnswerType, Contract};
 use serde_json::Value;
 use std::{
@@ -214,9 +214,10 @@ pub(crate) struct Live {
     /// With no notary configured, every model call is refused.
     attest: Option<Attest>,
     asked: usize,
-    /// The run's intent hash, once its intent link is in the public log. Every attested call
-    /// names it, with the call's position, inside the attested request.
-    intent: String,
+    /// The run's intent link's exact bytes, once it is in the public log. Every attested call names
+    /// their hash, the run, with the call's position inside the attested request, and gives the
+    /// notary the bytes, whose task it holds to the authorised one (ADR-0152).
+    intent: Vec<u8>,
     /// The second the first call may start, from the log's signed time for the intent link.
     not_before: Option<u64>,
     /// A version 5 run's contract, input record 0, whose canonical type each question names. `None`
@@ -258,6 +259,9 @@ pub(crate) fn refusal(said: &[u8]) -> Reason {
         b"release" => Reason::ReleaseMismatch,
         b"provider" => Reason::ProviderRefused,
         b"authorisation" => Reason::NoAuthorisation,
+        // The notary holds no authorisation for the task this run's intent names (ADR-0152). The
+        // guest's reasons are `hyalos.abi/2`'s pinned set, so it is told no new one.
+        b"task" => Reason::NoAuthorisation,
         b"spent" => Reason::AttemptsSpent,
         b"canary" => Reason::CanaryHeld,
         // A version 5 reply that is not a value of the question's type never reaches the guest.
@@ -439,7 +443,7 @@ impl Live {
         Self {
             attest,
             asked: 0,
-            intent: String::new(),
+            intent: Vec::new(),
             not_before: None,
             contract,
             effect,
@@ -464,10 +468,10 @@ impl Live {
         self.attest.is_some()
     }
 
-    /// Names the run every later attested call is made for, and the time the log signed for its
-    /// intent link. Without that time no call is made.
-    pub(crate) fn bind(&mut self, intent: &str, signed_time: Option<u64>) {
-        self.intent = intent.to_string();
+    /// Names the run every later attested call is made for, by its intent link's exact bytes, and
+    /// the time the log signed for that link. Without that time no call is made.
+    pub(crate) fn bind(&mut self, intent: &[u8], signed_time: Option<u64>) {
+        self.intent = intent.to_vec();
         self.not_before = signed_time.map(|time| time.saturating_add(PAST_INTENT));
     }
 
@@ -501,7 +505,7 @@ impl Live {
         self.asked += 1;
         let mut command = Command::new(&attest.tool);
         command
-            .args(["ask", &file, &self.intent, &position])
+            .args(["ask", &file, &hex(&self.intent), &position])
             .args(typed.as_ref().map(|(canonical, _)| canonical))
             .envs(attest.settings.iter().map(|(name, value)| (name, value)));
         // In engine mode `ask` finds both keys on its descriptors and is given no path to either.

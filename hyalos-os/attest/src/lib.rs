@@ -144,6 +144,31 @@ impl Trust {
     }
 }
 
+/// The most bytes of a run's intent link the operator may send the notary on a session's first line
+/// (ADR-0152). A link the monitor writes is under 400.
+pub const MAX_INTENT_LINK: usize = 1024;
+
+/// A run: the SHA-256 of its intent link's exact bytes, in lowercase hex (`RECORD.md`, "The chain").
+pub fn run_of(intent: &[u8]) -> String {
+    hex::encode(Sha256::digest(intent))
+}
+
+/// The task an intent link names, when its bytes are run `run`'s and it is an intent link: a JSON
+/// object whose `kind` is `intent` and whose `task` is 64 lowercase hex characters. Anything else is
+/// `None`, which the notary answers `task` before anything is spent (ADR-0152).
+pub fn intended_task(intent: &[u8], run: &str) -> Option<String> {
+    if intent.len() > MAX_INTENT_LINK || run_of(intent) != run {
+        return None;
+    }
+    let link: Value = serde_json::from_slice(intent).ok()?;
+    if link.get("kind").and_then(Value::as_str) != Some("intent") {
+        return None;
+    }
+    let task = link.get("task").and_then(Value::as_str)?;
+    binding(task, 0).ok()?;
+    Some(task.to_string())
+}
+
 /// A run's intent hash and a question's position in it, as they travel in the request.
 pub fn binding(intent: &str, position: u64) -> Result<String> {
     ensure!(
@@ -1083,6 +1108,8 @@ pub mod link {
         Spent,
         /// The notary holds no fresh pass of the customer's provider check.
         Canary,
+        /// The intent link sent is not the run's, or names another task than the authorisation's.
+        Task,
     }
 
     /// The operator's side of the handshake, accepting only the configured notary's key.
@@ -1161,19 +1188,33 @@ pub mod link {
         tokio::io::AsyncWriteExt::flush(stream).await
     }
 
-    /// The operator's first message. `Ok(true)` when the notary answered `ok`, `Ok(false)` when it
-    /// answered `release`.
+    /// The operator's first message: the release, the run, the authorisation and the run's intent
+    /// link's exact bytes in lowercase hex (ADR-0152).
+    pub fn first_line(run: &str, authorisation: &str, intent: &[u8]) -> String {
+        format!(
+            "{} {run} {authorisation} {}",
+            RELEASE.as_str(),
+            hex::encode(intent)
+        )
+    }
+
+    /// The most the notary reads of a first line: the release, a run and an authorisation of 64
+    /// characters each, the hex of the largest intent link and the three spaces between them.
+    pub fn first_line_limit() -> usize {
+        RELEASE.len() + 3 + 2 * 64 + 2 * crate::MAX_INTENT_LINK
+    }
+
+    /// Sends the operator's first message. `Ok(true)` when the notary answered `ok`, `Ok(false)`
+    /// when it answered `release`.
     pub async fn open<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         stream: &mut S,
         run: &str,
         authorisation: &str,
+        intent: &[u8],
     ) -> Result<bool, LinkFailure> {
-        write_line(
-            stream,
-            &format!("{} {run} {authorisation}", RELEASE.as_str()),
-        )
-        .await
-        .map_err(|error| classify(&error, false))?;
+        write_line(stream, &first_line(run, authorisation, intent))
+            .await
+            .map_err(|error| classify(&error, false))?;
         match read_line(stream, 16)
             .await
             .map_err(|error| classify(&error, false))?
@@ -1185,6 +1226,7 @@ pub mod link {
             "authorisation" => Err(LinkFailure::Authorisation),
             "spent" => Err(LinkFailure::Spent),
             "canary" => Err(LinkFailure::Canary),
+            "task" => Err(LinkFailure::Task),
             _ => Err(LinkFailure::Unreachable),
         }
     }
@@ -1357,6 +1399,68 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    /// An intent link naming `task`, in the fields the monitor writes.
+    fn intent_link(task: &str) -> Vec<u8> {
+        json!({"v": 5, "kind": "intent", "task": task, "guest_sha256": "c".repeat(64),
+               "operator": "d".repeat(64), "seq": 0, "prev": ""})
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn adr_0152_only_the_runs_own_intent_link_names_a_task() {
+        let task = "b".repeat(64);
+        let link = intent_link(&task);
+        assert_eq!(intended_task(&link, &run_of(&link)), Some(task.clone()));
+        // Bytes that are not this run's, even one changed.
+        assert_eq!(intended_task(&link, INTENT), None);
+        let mut changed = link.clone();
+        *changed.last_mut().unwrap() = b' ';
+        assert_eq!(intended_task(&changed, &run_of(&link)), None);
+        // Each its own run's, and still no task: a result link, no task, an uppercase task, not JSON.
+        let refused = [
+            json!({"v": 5, "kind": "result", "task": task}).to_string(),
+            json!({"v": 5, "kind": "intent"}).to_string(),
+            json!({"v": 5, "kind": "intent", "task": task.to_uppercase()}).to_string(),
+            "intent".to_string(),
+        ];
+        for bytes in refused {
+            assert_eq!(
+                intended_task(bytes.as_bytes(), &run_of(bytes.as_bytes())),
+                None
+            );
+        }
+        // A link over the limit is refused, one at it is read.
+        let at = |pad: usize| {
+            let mut padded: Value = serde_json::from_slice(&link).unwrap();
+            padded["pad"] = json!("");
+            let room = MAX_INTENT_LINK + pad - padded.to_string().len();
+            padded["pad"] = json!("p".repeat(room));
+            padded.to_string().into_bytes()
+        };
+        assert_eq!(at(0).len(), MAX_INTENT_LINK);
+        assert_eq!(intended_task(&at(0), &run_of(&at(0))), Some(task));
+        assert_eq!(intended_task(&at(1), &run_of(&at(1))), None);
+    }
+
+    #[test]
+    fn adr_0152_the_first_line_carries_the_intent_link_and_fits_the_notarys_limit() {
+        let link = intent_link(&"b".repeat(64));
+        let line = link::first_line(INTENT, &"a".repeat(64), &link);
+        assert_eq!(
+            line,
+            format!(
+                "{} {INTENT} {} {}",
+                RELEASE.as_str(),
+                "a".repeat(64),
+                hex::encode(&link)
+            )
+        );
+        let largest = vec![b'x'; MAX_INTENT_LINK];
+        let line = link::first_line(INTENT, &"a".repeat(64), &largest);
+        assert_eq!(line.len(), link::first_line_limit());
     }
 
     #[test]

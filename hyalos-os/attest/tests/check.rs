@@ -47,7 +47,7 @@ fn session(label: &str, answer_type: Option<&str>) -> Session {
     command
         .arg("ask")
         .arg(&presentation)
-        .args([INTENT, "0"])
+        .args([intent_hex(INTENT).as_str(), "0"])
         .args(answer_type);
     let output = finish(command);
     assert!(

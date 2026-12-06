@@ -1,6 +1,6 @@
 # ADR-014: The audit, not the notary, refuses a run over inputs other than those authorised
 
-**Status:** accepted (developer, 2026-12-05)
+**Status:** accepted (developer, 2026-12-05); superseded by repository ADR-0152 (#611)
 
 **Proposed by:** executor (Slice 9, `progress/slice-09.md`); accepted by the developer on 2026-12-05
 

@@ -180,7 +180,7 @@ Each command below is run in your terminal from the repository root. **Decision*
    notary authorize --dir <notary directory> --task <printed task> --attempts 1
    ```
 
-   The customer gives you the identifier it prints. It is not a secret. A task authorised before, such as the same inputs fetched again, needs `--again` for a new round; the notary then accepts only the newest round.
+   The customer gives you the identifier it prints. It is not a secret. A task authorised before, such as the same inputs fetched again, needs `--again` for a new round; the notary then accepts only the newest round. The notary serves a run under this identifier only when the run's intent names this exact task, so a run over any other inputs is refused before its first session and spends nothing ([ADR-0152](../adr/0152-the-notary-refuses-a-run-whose-task-is-not-the-authorised-one.md)).
 
 3. **Decision.** Sign the program the fetch printed. This is needed once per program digest; new inputs under the same contract, code and guest keep the digest.
 
@@ -221,9 +221,9 @@ Each command below is run in your terminal from the repository root. **Decision*
 
 ## What the notary checks, and what it does not
 
-During a run the notary checks only the authorisation: that its identifier is known and is this run's, that it is the task's newest round, and that its budget is not spent. It never sees the run's inputs or task identity. A run over inputs other than those the customer authorised is therefore served, and its effect may already have been sent. The audit refuses its record afterwards, because the ticket the notary signed names the authorised task and the record's task is another (`refused: the ticket's task is not this record's`). Refusing such a run before serving it is a planned hyalOS change, [#611](https://github.com/hyaloslabs/hyalos/issues/611).
+At each of a run's sessions the monitor's `attest` sends the notary the run's intent link, the bytes the ledger logged. The notary refuses the session, with the word `task`, unless the link's hash is the run and the task it names is the one the identifier authorises. Then it checks the authorisation: that its identifier is known and is this run's, that it is the task's newest round, and that its budget is not spent ([ADR-0152](../adr/0152-the-notary-refuses-a-run-whose-task-is-not-the-authorised-one.md)). So a run over inputs other than those the customer authorised is refused before any session is served: no ticket is spent, no effect is sent, and the run ends `refused:NoAuthorisation` with no record. The notary never sees an input, only the hashes in the intent link.
 
-Until then, what keeps the inputs the authorised ones is the order of the steps: fetch, the customer's check of the printed `task`, then the run over the same `<out>`. Do not change `<out>` between the fetch and the run. The engine copies the guest and inputs before it reads their facts and gives the monitor those copies, so a file changed after the run starts is not the one that runs.
+What the notary cannot check is an operator who lies about the intent: one that sends a link naming the authorised task while running other inputs is served. The audit refuses its record (`the notary was told another run`, or `the ticket's task is not this record's`), so keep the order of the steps anyway: fetch, the customer's check of the printed `task`, then the run over the same `<out>`. Do not change `<out>` between the fetch and the run. The engine copies the guest and inputs before it reads their facts and gives the monitor those copies, so a file changed after the run starts is not the one that runs.
 
 ## Run directories
 
@@ -243,6 +243,6 @@ The job ends with a reason code in the log, never the monitor's text, which goes
 | `os.program_unsigned` (held) | Cancel, sign and run again (step 4) |
 | `os.bindings_unusable`, `os.*_credential_missing`, `os.*_credential_unusable`, `os.transport_key_*` | Fix the file (step 4 and its rules) |
 | `os.model_credential_refused` | The model credential is not one `attest` sends: measure it (step 4) |
-| `os.monitor_failed` | Read the monitor's output in your terminal: a notary that refused or could not be reached, a malformed transport key, or a bad bindings place |
+| `os.monitor_failed` | Read the monitor's output in your terminal: a notary that refused or could not be reached, a malformed transport key, or a bad bindings place. `NoAuthorisation` means the notary holds no authorisation for this run: a wrong identifier, an older round, or inputs other than the ones the customer authorised (ADR-0152) |
 | `os.deadline`, `run.interrupted` | The deadline passed or you stopped it; every process of the run was stopped |
 | `engine.restarted` | A run whose engine was killed was ended by the next `hyalos os run` |

@@ -170,9 +170,11 @@ fn capsules_s_06_6_e1_a_notary_and_a_run_of_the_same_release_open_the_session() 
     let rig = Rig::new("s-06-6-e1", &["--answer", r#""security""#]);
     // The canonical type is `ask`'s fourth argument, after the file, the intent and the position.
     let mut ask = rig.command();
-    ask.arg("ask")
-        .arg(rig.file("v5.presentation"))
-        .args([INTENT, "0", DIGEST_TYPE]);
+    ask.arg("ask").arg(rig.file("v5.presentation")).args([
+        intent_hex(INTENT).as_str(),
+        "0",
+        DIGEST_TYPE,
+    ]);
     let output = run_typed(ask);
     assert!(
         output.status.success(),
@@ -333,7 +335,7 @@ fn s_01_3_e2_a_link_cut_at_any_point_is_never_logged_as_a_refused_server() {
         let mut child = command
             .arg("ask")
             .arg(rig.file("cut.presentation"))
-            .args([INTENT, "0"])
+            .args([intent_hex(INTENT).as_str(), "0"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -756,16 +758,27 @@ async fn t_link_a_second_connection_during_a_session_is_refused_busy() {
     let rig = Rig::new("t-link-busy", &[]);
     let mut open = enrolled(&rig).await;
     assert_eq!(
-        link::open(&mut open, INTENT, &rig.notary.authorisation).await,
+        link::open(
+            &mut open,
+            INTENT,
+            &rig.notary.authorisation,
+            INTENT_LINK.as_bytes()
+        )
+        .await,
         Ok(true)
     );
     let me = link::Identity::load(&rig.who.key).unwrap();
     let second = link::connect(&rig.notary.address, &me, &rig.notary.transport).await;
     if let Ok(mut second) = second {
         assert!(
-            link::open(&mut second, INTENT, &rig.notary.authorisation)
-                .await
-                .is_err(),
+            link::open(
+                &mut second,
+                INTENT,
+                &rig.notary.authorisation,
+                INTENT_LINK.as_bytes(),
+            )
+            .await
+            .is_err(),
             "the second connection is not served"
         );
     }
@@ -782,7 +795,13 @@ async fn t_link_a_session_above_the_size_limits_is_refused() {
     let rig = Rig::new("t-link-limits", &[]);
     let mut stream = enrolled(&rig).await;
     assert_eq!(
-        link::open(&mut stream, INTENT, &rig.notary.authorisation).await,
+        link::open(
+            &mut stream,
+            INTENT,
+            &rig.notary.authorisation,
+            INTENT_LINK.as_bytes()
+        )
+        .await,
         Ok(true)
     );
     let session = Session::new(stream.compat());
@@ -965,7 +984,7 @@ fn canary_s_02_3_e2_the_notarys_source_names_no_credential() {
 #[test]
 fn canary_2_2_an_older_tool_hears_release() {
     let _one = one_at_a_time();
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.3.0");
     let rig = Rig::new("canary-2-2-release", &[]);
     let answer = tokio::runtime::Runtime::new().unwrap().block_on(async {
         let mut stream = enrolled(&rig).await;
@@ -979,6 +998,143 @@ fn canary_2_2_an_older_tool_hears_release() {
     });
     assert_eq!(answer, "release");
     assert!(!recorded(&rig.notary.dir));
+}
+
+/// ADR-0152: the release before the intent link joined the first line was this crate's 0.2.0, whose
+/// line had three fields. A tool of that release hears `release` and spends nothing.
+#[test]
+fn adr_0152_a_tool_of_the_release_before_hears_release_and_spends_nothing() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("adr-0152-release", &[]);
+    let before = attest::RELEASE.replace("/0.3.0/", "/0.2.0/");
+    assert_ne!(before, *attest::RELEASE);
+    let answer = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut stream = enrolled(&rig).await;
+        link::write_line(
+            &mut stream,
+            &format!("{before} {INTENT} {}", rig.notary.authorisation),
+        )
+        .await
+        .unwrap();
+        link::read_line(&mut stream, 16).await.unwrap()
+    });
+    assert_eq!(answer, "release");
+    assert!(rig.notary.line_after(0).ends_with("refused release"));
+    assert!(!recorded(&rig.notary.dir));
+}
+
+/// The run sequences as they stand, or nothing before the first save.
+fn sequences(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("sequences")).unwrap_or_default()
+}
+
+/// ADR-0152: a run whose intent link names another task than the authorisation's is refused
+/// `task` at the first line, before the canary is read and before `spend`: it holds no number and
+/// no ticket. The authorised task's run is then served with ticket 0.
+#[test]
+fn adr_0152_an_intent_naming_another_task_is_refused_task_and_spends_nothing() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("adr-0152-task", &[]);
+    let other = INTENT_LINK.replace(TASK, &"8".repeat(64));
+    let run = attest::run_of(other.as_bytes());
+    let before = sequences(&rig.notary.dir);
+    let output = run_ask_link(
+        rig.command(),
+        &rig.file("never.presentation"),
+        other.as_bytes(),
+        0,
+    );
+    assert_eq!(word(&output), "task");
+    assert!(!rig.file("never.presentation").exists());
+    assert!(rig.notary.line_after(0).ends_with("refused task"));
+    assert_eq!(sequences(&rig.notary.dir), before, "something was spent");
+    assert!(!sequences(&rig.notary.dir).contains(&run));
+    let said = said(&rig.ask("one.presentation", INTENT, 0));
+    assert_eq!(said["sequence"], 0);
+    let report = verify(
+        &rig.who,
+        &rig.standin.root,
+        &rig.file("one.presentation"),
+        &rig.notary.signing,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            report["ticket"]["task"].as_str(),
+            report["ticket"]["ticket"].as_u64()
+        ),
+        (Some(TASK), Some(0))
+    );
+}
+
+/// ADR-0152: intent bytes whose hash is not the run told, or that are no intent link, are refused
+/// `task` and spend nothing. The run's own link opens the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn adr_0152_intent_bytes_that_are_not_the_runs_link_are_refused_task() {
+    let rig = Rig::new("adr-0152-hash", &[]);
+    let before = sequences(&rig.notary.dir);
+    let result = INTENT_LINK.replace("intent", "result");
+    let result_run = attest::run_of(result.as_bytes());
+    let refused: [(&str, &[u8]); 4] = [
+        // Another run's link, of the authorised task.
+        (INTENT, OTHER_LINK.as_bytes()),
+        // The run's link with its first byte cut.
+        (INTENT, &INTENT_LINK.as_bytes()[1..]),
+        // A result link, told as its own run.
+        (result_run.as_str(), result.as_bytes()),
+        // No link.
+        (INTENT, b""),
+    ];
+    for (at, (run, bytes)) in refused.into_iter().enumerate() {
+        let mut stream = enrolled(&rig).await;
+        assert_eq!(
+            link::open(&mut stream, run, &rig.notary.authorisation, bytes).await,
+            Err(link::LinkFailure::Task),
+            "case {at}"
+        );
+        drop(stream);
+        assert!(rig.notary.line_after(at).ends_with("refused task"));
+    }
+    // Bytes that are not hex.
+    let mut stream = enrolled(&rig).await;
+    link::write_line(
+        &mut stream,
+        &format!(
+            "{} {INTENT} {} {}",
+            attest::RELEASE.as_str(),
+            rig.notary.authorisation,
+            INTENT_LINK
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(link::read_line(&mut stream, 16).await.unwrap(), "task");
+    drop(stream);
+    assert!(rig.notary.line_after(4).ends_with("refused task"));
+    assert_eq!(sequences(&rig.notary.dir), before, "something was spent");
+    let mut stream = enrolled(&rig).await;
+    assert_eq!(
+        link::open(
+            &mut stream,
+            INTENT,
+            &rig.notary.authorisation,
+            INTENT_LINK.as_bytes()
+        )
+        .await,
+        Ok(true)
+    );
+}
+
+#[test]
+fn adr_0152_the_rig_runs_are_their_links_hashes() {
+    assert_eq!(attest::run_of(INTENT_LINK.as_bytes()), INTENT);
+    assert_eq!(attest::run_of(OTHER_LINK.as_bytes()), OTHER_RUN);
+    for link in [INTENT_LINK, OTHER_LINK] {
+        assert_eq!(
+            attest::intended_task(link.as_bytes(), &attest::run_of(link.as_bytes())).as_deref(),
+            Some(TASK)
+        );
+    }
 }
 
 /// `notary public --dir <dir>` (10.7 of `docs/plans/hyalos-kernel-capsules`).

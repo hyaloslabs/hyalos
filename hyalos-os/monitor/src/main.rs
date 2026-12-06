@@ -608,13 +608,14 @@ fn run_attacks(backend: &Backend, guest: &[u8], inputs: &[Vec<u8>]) -> Result<bo
 
 /// One declared run at `version`: its intent link, its execution, and a result link that says how
 /// it ended, each of that version, as `execute_as` sits beside `execute`. A record is written only
-/// for a run that was not refused.
+/// for a run that was not refused. `append` logs a link and gives its number and its exact bytes,
+/// whose hash is the link's.
 // Each argument is one part of the declaration its callers already hold apart; gathering them in
 // a type would only move the list.
 #[allow(clippy::too_many_arguments)]
 fn declared_run_as(
     version: u32,
-    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
+    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, Vec<u8>), Reason>,
     backend: &Backend,
     guest: &[u8],
     inputs: Vec<Vec<u8>>,
@@ -632,10 +633,12 @@ fn declared_run_as(
     }
     .ok_or("the guest's hash is unreadable")?;
     let intent = serde_json::json!({"v": version, "kind": "intent", "task": task, "guest_sha256": sha(guest), "operator": operator});
-    let (intent_seq, intent_hash) = append(intent).map_err(|r| format!("{r:?}"))?;
-    // The run is declared. From here every attested call names it.
+    let (intent_seq, intent_link) = append(intent).map_err(|r| format!("{r:?}"))?;
+    let intent_hash = sha(&intent_link);
+    // The run is declared. From here every attested call names it, and gives the notary its intent
+    // link, whose task the notary holds to the one the customer authorised (ADR-0152).
     if let Mode::Live(live) = &mut mode {
-        live.bind(&intent_hash, signed_time(intent_seq));
+        live.bind(&intent_link, signed_time(intent_seq));
     }
     // With no notary the guest does not start, so a task that asks nothing cannot act either.
     let no_notary = matches!(&mode, Mode::Live(live) if !live.has_notary());

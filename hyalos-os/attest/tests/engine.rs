@@ -182,7 +182,7 @@ fn engine_s_04_2_e1_attest_side_the_transport_key_path_is_not_used_in_engine_mod
             .env("HYALOS_OPERATOR_TRANSPORT_KEY", key_path)
             .arg("ask")
             .arg(scratch.0.join("presentation"))
-            .args([INTENT, "0"])
+            .args([intent_hex(INTENT).as_str(), "0"])
             .stdin(fs::File::open(&question).unwrap())
             .output()
             .unwrap()
