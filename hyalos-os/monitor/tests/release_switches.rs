@@ -553,3 +553,55 @@ fn connectors_7_6_monitor_a_monitor_alone_refuses_a_run_granting_kind_0() {
         "the run wrote a file beside its ledger's"
     );
 }
+
+/// #619: a `live` run is non-dumpable from its start whatever `HYALOS_TEST_KEEP_DUMPABLE` says,
+/// unless built with the feature. An engine-started stub run, which grants no effect, reaches a
+/// stand-in `openssl` that lists the monitor's descriptors through `/proc/$PPID/fd`: a default
+/// build lets it list nothing, and a build with the feature, told to stay dumpable, lets it.
+#[test]
+fn issue_619_a_default_build_ignores_the_keep_dumpable_switch() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("issue-619");
+    let (bin, ledger, run) = (
+        scratch.0.join("bin"),
+        scratch.0.join("ledger"),
+        scratch.0.join("run"),
+    );
+    for dir in [&bin, &ledger.join("ledger"), &run] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(ledger.join("ledger-key.pem"), b"not a key").unwrap();
+    let (pid, fds) = (scratch.0.join("pid"), scratch.0.join("fds"));
+    let openssl = bin.join("openssl");
+    fs::write(
+        &openssl,
+        format!(
+            "#!/bin/sh\necho $PPID > '{}'\nls /proc/$PPID/fd > '{}' 2> /dev/null\nexit 1\n",
+            pid.display(),
+            fds.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&openssl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = program();
+    command
+        .arg("live")
+        .arg(root().join("guest/digest-v5.wasm"))
+        .arg(issues())
+        .arg(run.join("record.json"))
+        .args(["stub", "1"])
+        .current_dir(&run)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HYALOS_LEDGER_DIR", &ledger)
+        .env("HYALOS_TEST_KEEP_DUMPABLE", "1");
+    let output = output_retrying(&mut command);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(pid.exists(), "the stand-in openssl did not run");
+    let listed = fs::read_to_string(&fds).unwrap_or_default();
+    assert_eq!(
+        !listed.is_empty(),
+        SWITCHES,
+        "listed the monitor's descriptors: {}",
+        !listed.is_empty()
+    );
+}

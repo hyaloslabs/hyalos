@@ -290,8 +290,8 @@ fn end_group(pid: u32) {
 }
 
 /// Makes this process non-dumpable, so no other process of the same user, `attest` included, can
-/// open its descriptors through `/proc/<pid>/fd` (design §2.16 A1). `live` calls it before it
-/// opens any credential file.
+/// open its descriptors through `/proc/<pid>/fd` (design §2.16 A1). `live` calls it first, on
+/// every run, before it takes a handed descriptor or opens any credential file (#619).
 pub(crate) fn not_dumpable() -> Result<(), &'static str> {
     // SAFETY: a plain system call on integers that changes only this process's dumpable flag.
     let set = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong) };
@@ -632,6 +632,7 @@ pub(crate) mod engine_tests {
                  ls -l /proc/$PPID/fd > '{seen}/fds'\n\
                  ls -l /proc/$$/fd > '{seen}/own'\n\
                  grep '^flags:' /proc/$PPID/fdinfo/${{HYALOS_MODEL_FD:-0}} > '{seen}/flags'\n\
+                 [ -n \"$HYALOS_MODEL_FD\" ] && cat /proc/$PPID/fd/$HYALOS_MODEL_FD > '{seen}/model'\n\
                  exit 1\n",
                 seen = dir.join("seen").display()
             );
@@ -706,6 +707,50 @@ pub(crate) mod engine_tests {
     /// The refusal at the stand-in `openssl`: the run got past every check before the ledger.
     pub(crate) const AT_OPENSSL: &str = "refused: cannot read the operator's public key";
 
+    /// The test switch that leaves the monitor dumpable, so the stand-in can list its descriptors
+    /// (#619). Only a build with the `test-switches` feature reads it.
+    fn keep_dumpable() -> (&'static str, String) {
+        ("HYALOS_TEST_KEEP_DUMPABLE", "1".to_string())
+    }
+
+    /// #619: an engine-started run whose contract grants no effect is non-dumpable before it
+    /// starts anything, so the stand-in `openssl`, a process of the same user, can neither list
+    /// the monitor's descriptors nor read the model credential it was handed. Its positive control:
+    /// the same run left dumpable by the test switch, where the stand-in reads both.
+    #[test]
+    fn issue_619_a_run_that_grants_no_effect_is_non_dumpable_from_its_start() {
+        let engine = Engine::new("619");
+        let model = inheritable(&engine.file("named-model"));
+        let named = ("HYALOS_MODEL_FD", model.as_raw_fd().to_string());
+        let output = engine.run(std::slice::from_ref(&named), false);
+        assert_eq!(refusal(&output), AT_OPENSSL);
+        assert!(!engine.seen("pid").is_empty(), "the stand-in did not run");
+        assert_eq!(
+            engine.seen("fds"),
+            "",
+            "the stand-in listed the monitor's descriptors"
+        );
+        assert_eq!(
+            engine.seen("model"),
+            "",
+            "the stand-in read the model credential"
+        );
+        if !cfg!(feature = "test-switches") {
+            return;
+        }
+        for name in ["args", "pid", "fds", "model"] {
+            let _ = fs::remove_file(engine.dir.join("seen").join(name));
+        }
+        let output = engine.run(&[named, keep_dumpable()], false);
+        drop(model);
+        assert_eq!(refusal(&output), AT_OPENSSL);
+        assert!(
+            engine.seen("fds").contains("named-model"),
+            "the probe cannot list"
+        );
+        assert_eq!(engine.seen("model"), "made up", "the probe cannot read");
+    }
+
     /// 5.2: a descriptor the engine names is close-on-exec in the monitor before it starts
     /// anything, so `openssl` does not inherit it, nor would the machine runner a KVM run starts
     /// later; the monitor still holds it. Only `live.rs` adopts it, and `UNSAFE_FILES` is unchanged
@@ -714,7 +759,11 @@ pub(crate) mod engine_tests {
     fn engine_5_2_monitor_side_a_named_descriptor_is_close_on_exec_and_openssl_lacks_it() {
         let engine = Engine::new("5-2");
         let named = inheritable(&engine.file("named-model"));
-        let output = engine.run(&[("HYALOS_MODEL_FD", named.as_raw_fd().to_string())], false);
+        let vars = [
+            ("HYALOS_MODEL_FD", named.as_raw_fd().to_string()),
+            keep_dumpable(),
+        ];
+        let output = engine.run(&vars, false);
         drop(named);
         assert_eq!(refusal(&output), AT_OPENSSL);
         assert!(
@@ -739,7 +788,10 @@ pub(crate) mod engine_tests {
         let engine = Engine::new("5-4");
         let named = inheritable(&engine.file("named-effect"));
         let stray = inheritable(&engine.file("stray-file"));
-        let vars = [("HYALOS_EFFECT_FD", named.as_raw_fd().to_string())];
+        let vars = [
+            ("HYALOS_EFFECT_FD", named.as_raw_fd().to_string()),
+            keep_dumpable(),
+        ];
         let output = engine.run(&vars, false);
         assert_eq!(refusal(&output), AT_OPENSSL);
         let fds = engine.seen("fds");
