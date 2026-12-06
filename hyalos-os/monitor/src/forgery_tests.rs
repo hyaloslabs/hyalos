@@ -450,16 +450,16 @@ impl World {
         hash
     }
 
-    /// Another run of `task`, numbered `nonce`: an intent link naming it that is not logged.
-    fn another_run_of(&self, task: &str, nonce: u64) -> String {
+    /// Another run of `task`, numbered `variant`: an intent link naming it that is not logged.
+    fn another_run_of(&self, task: &str, variant: u64) -> String {
         let link =
-            json!({"v": self.version, "kind": "intent", "task": task, "seq": nonce, "prev": ""});
+            json!({"v": self.version, "kind": "intent", "task": task, "seq": variant, "prev": ""});
         self.undeclared(link.to_string().as_bytes())
     }
 
     /// Another run of this world's task, which its notary serves.
-    fn another_run(&self, nonce: u64) -> String {
-        self.another_run_of(&self.declared_task(), nonce)
+    fn another_run(&self, variant: u64) -> String {
+        self.another_run_of(&self.declared_task(), variant)
     }
 
     /// Logs an intent for the frame's task and gives its hash.
