@@ -303,8 +303,8 @@ Each of these is known and accepted for now. A finding that one is worse than st
   the internals of `rustls`, `rustls-webpki`, `tokio-rustls`, `ring`, `rcgen`, `ureq`, `sha2`,
   `p256` and `k256` (ADR-008 of `hyalos-kernel-core`), and the excluded utility crates
   (`scope.toml`). TLSNotary stays pinned at `v0.1.0-beta.1`.
-- The test-only features (**Scope**) are off by default. The reviewed binaries are built without
-  them, the `attacks` command exists only in a test build, and `forging-notary` and `free-text-ask`
+- `attest`'s `forge-ticket` and `canary-test-hooks` features are test-only and off by default, and
+  so are the other test-only features (**Scope**). The reviewed binaries are built without them, the `attacks` command exists only in a test build, and `forging-notary` and `free-text-ask`
   build only with their features.
 - No `auditor` findings are linked, since none have been run on this code.
 
