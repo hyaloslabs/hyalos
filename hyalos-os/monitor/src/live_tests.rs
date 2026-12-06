@@ -21,7 +21,7 @@ use std::{
 // version; these tests hold version 4's runs through this (11.4).
 #[allow(clippy::too_many_arguments)]
 fn declared_run(
-    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, String), Reason>,
+    append: &mut dyn FnMut(serde_json::Value) -> Result<(usize, Vec<u8>), Reason>,
     backend: &Backend,
     guest: &[u8],
     inputs: Vec<Vec<u8>>,
@@ -47,6 +47,26 @@ fn declared_run(
 
 const INTENT: &str = "5f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
 const NAME: &str = "provider.test";
+
+/// The task `Rig::notary` authorises: version 4's, of the digest guest over the issue fixture, as
+/// these runs declare (11.4).
+fn authorised_task() -> String {
+    let guest =
+        sha(&fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm")).unwrap());
+    let inputs = fixture_lines(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/fixtures/issues.tsv"),
+    );
+    crate::task_v4(hyalos_profile::CURRENT.name, &guest, &inputs).unwrap()
+}
+
+/// An intent link naming `task`, for a call made outside a declared run: the notary serves a run
+/// only on its intent link, and holds the task it names to the authorisation's (ADR-0152).
+fn intent_naming(task: &str) -> Vec<u8> {
+    serde_json::json!({"v": 4, "kind": "intent", "task": task, "guest_sha256": "ab".repeat(32),
+                       "operator": "ab".repeat(32)})
+    .to_string()
+    .into_bytes()
+}
 
 /// A session costs seconds and several hundred megabytes, so tests take them one at a time.
 static ONE: Mutex<()> = Mutex::new(());
@@ -184,23 +204,10 @@ impl Rig {
         self.set("HYALOS_NOTARY_SIGNER_PUBLIC", values[0].clone());
         self.set("HYALOS_NOTARY_TRANSPORT_PUBLIC", values[1].clone());
         self.set("HYALOS_NOTARY_ADDRESS", values[2].clone());
-        let guest = sha(&fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/digest.wasm"),
-        )
-        .unwrap());
-        let inputs = fixture_lines(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/fixtures/issues.tsv"),
-        );
         let made = Command::new(built("notary"))
             .args(["authorize", "--dir"])
             .arg(self.dir.join("notary"))
-            .args([
-                "--task",
-                // These runs are version 4 (11.4): the task they declare is version 4's.
-                &crate::task_v4(hyalos_profile::CURRENT.name, &guest, &inputs).unwrap(),
-                "--attempts",
-                "100",
-            ])
+            .args(["--task", &authorised_task(), "--attempts", "100"])
             .output()
             .unwrap();
         assert!(made.status.success());
@@ -246,9 +253,9 @@ impl Rig {
         let mode = Mode::Live(Live::new(attest, None, None));
         let mut links = Vec::new();
         let mut append = |link: serde_json::Value| {
-            let hash = sha(link.to_string().as_bytes());
+            let bytes = link.to_string().into_bytes();
             links.push(link);
-            Ok((links.len() - 1, hash))
+            Ok((links.len() - 1, bytes))
         };
         let (outcome, _) = declared_run(
             &mut append,
@@ -319,7 +326,7 @@ fn s_02_1_e1_an_attested_answer_names_a_presentation_hash_that_matches_the_file(
     let attest = rig.attest();
     let file = format!("{}/000.presentation", attest.dir);
     let mut live = Live::new(Some(attest), None, None);
-    live.bind(INTENT, Some(0));
+    live.bind(&intent_naming(&authorised_task()), Some(0));
     let (label, model, response, presentation) = live
         .infer(b"The build fails on a clean checkout", 0)
         .unwrap();
@@ -364,7 +371,7 @@ fn attested(label: &str, schema: &str, answer: &str) -> Attested {
     let contract = hyalos_audit::Contract::parse(&bytes).unwrap();
     let canonical = String::from_utf8(contract.canonical_type(0).unwrap()).unwrap();
     let mut live = Live::new(Some(attest), Some(contract), None);
-    live.bind(INTENT, Some(0));
+    live.bind(&intent_naming(&authorised_task()), Some(0));
     let guest = wat::parse_str(with_run(
         "(i32.store (i32.const 100) (call $infer (i32.const 0) (i32.const 0) (i32.const 4)))
          (call $ret (i32.const 100) (i32.const 4))",
@@ -607,9 +614,9 @@ fn t_3_3_with_no_notary_a_task_that_asks_nothing_does_not_run() {
     let mode = Mode::Live(Live::new(None, None, None));
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
-        let hash = sha(link.to_string().as_bytes());
+        let bytes = link.to_string().into_bytes();
         links.push(link);
-        Ok((links.len() - 1, hash))
+        Ok((links.len() - 1, bytes))
     };
     let (outcome, _) = declared_run(
         &mut append,
@@ -691,7 +698,7 @@ fn t_5_the_first_call_waits_until_two_seconds_past_the_intents_signed_time() {
         None,
     );
     let signed = now();
-    live.bind(INTENT, Some(signed));
+    live.bind(INTENT.as_bytes(), Some(signed));
     assert_eq!(
         live.infer(b"A question", 0).unwrap_err(),
         Reason::ProviderRefused
@@ -706,7 +713,7 @@ fn t_5_with_no_signed_time_or_one_far_ahead_no_call_is_made() {
         let called = rig.dir.join("called");
         let body = format!("touch '{}'; exit 1", called.display());
         let mut live = Live::new(Some(script(&rig, &body)), None, None);
-        live.bind(INTENT, signed);
+        live.bind(INTENT.as_bytes(), signed);
         assert_eq!(
             live.infer(b"A question", 0).unwrap_err(),
             Reason::LedgerFailed
@@ -806,9 +813,9 @@ fn record_s_02_3_e1_the_task_command_prints_what_the_run_logs() {
     assert!(printed.status.success());
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
-        let hash = sha(link.to_string().as_bytes());
+        let bytes = link.to_string().into_bytes();
         links.push(link);
-        Ok((links.len() - 1, hash))
+        Ok((links.len() - 1, bytes))
     };
     // This test reads the intent link; how the run then ended is not what it checks.
     let _ = declared_run_as(
@@ -1154,9 +1161,9 @@ fn effect_run(
     let _ = fs::remove_file(&record);
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
-        let hash = sha(link.to_string().as_bytes());
+        let bytes = link.to_string().into_bytes();
         links.push(link);
-        Ok((links.len() - 1, hash))
+        Ok((links.len() - 1, bytes))
     };
     let (outcome, _) = declared_run_as(
         5,
@@ -1933,9 +1940,9 @@ fn connectors_s_01_9_e1_monitor_no_child_opens_the_credential_descriptor_kvm() {
     .unwrap();
     let mut links = Vec::new();
     let mut append = |link: serde_json::Value| {
-        let hash = sha(link.to_string().as_bytes());
+        let bytes = link.to_string().into_bytes();
         links.push(link);
-        Ok((links.len() - 1, hash))
+        Ok((links.len() - 1, bytes))
     };
     let (outcome, _) = declared_run_as(
         5,
@@ -2343,6 +2350,17 @@ pub(crate) mod golden_v5 {
             self.chain.path("test-log.pem")
         }
 
+        /// The exact bytes of the link this world's chain logged with hash `hash`.
+        fn logged(&self, hash: &str) -> Vec<u8> {
+            let ledger = self.chain.root.join("ledger");
+            (0..)
+                .map(|seq| ledger.join(format!("{seq:05}.json")))
+                .take_while(|path| path.exists())
+                .map(|path| fs::read(path).unwrap())
+                .find(|link| sha(link) == hash)
+                .expect("the link is in the chain")
+        }
+
         fn operator(&self) -> String {
             self.chain.path("operator.pem")
         }
@@ -2461,7 +2479,10 @@ pub(crate) mod golden_v5 {
                 let mut append = |link: serde_json::Value| {
                     let hash = chain.push(&log, &operator, link);
                     count += 1;
-                    Ok((count - 1, hash))
+                    let seq = count - 1;
+                    let bytes = fs::read(chain.root.join(format!("ledger/{seq:05}.json"))).unwrap();
+                    assert_eq!(sha(&bytes), hash, "the link is not at its number");
+                    Ok((seq, bytes))
                 };
                 declared_run_as(
                     5,
@@ -2665,7 +2686,13 @@ pub(crate) mod golden_v5 {
         fs::create_dir_all(format!("{record}.attest")).unwrap();
         let presentation = format!("{record}.attest/000.presentation");
         let mut child = Command::new(free_text)
-            .args(["ask", &presentation, &intent, "0", &typed])
+            .args([
+                "ask",
+                &presentation,
+                &hex(&world.logged(&intent)),
+                "0",
+                &typed,
+            ])
             .env_clear()
             .envs(world.live.settings.iter().map(|(n, v)| (n, v)))
             .env("HYALOS_TEST_FREE_TEXT_BODY", &body_file)
@@ -3453,7 +3480,7 @@ fn handed_ask(bound: &Bound) -> Reason {
         transport: Some(fs::File::open(&transport).unwrap()),
     };
     let mut live = Live::new(Some(attest), None, None).handing(Some(&mut handed));
-    live.bind(INTENT, Some(0));
+    live.bind(INTENT.as_bytes(), Some(0));
     live.infer(b"A question", 0).unwrap_err()
 }
 

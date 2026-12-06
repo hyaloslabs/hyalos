@@ -93,8 +93,9 @@ impl Ledger {
     }
 
     /// Adds a link: names the previous one, signs it, enters it in the public log, then keeps it.
-    /// A link that could not be logged is not kept. Returns its number and hash.
-    pub(crate) fn append(&self, mut link: Value) -> Result<(usize, String), Reason> {
+    /// A link that could not be logged is not kept. Returns its number and its exact bytes, whose
+    /// hash is the link's.
+    pub(crate) fn append(&self, mut link: Value) -> Result<(usize, Vec<u8>), Reason> {
         let fail = Reason::LedgerFailed;
         let links = self.links();
         link["seq"] = json!(links.len());
@@ -122,7 +123,7 @@ impl Ledger {
         let seq = links.len();
         fs::write(self.dir.join(format!("{seq:05}.rekor.json")), logged).map_err(|_| fail)?;
         fs::rename(&pending, self.dir.join(format!("{seq:05}.json"))).map_err(|_| fail)?;
-        Ok((seq, sha(&bytes)))
+        Ok((seq, bytes))
     }
 
     /// The time the log's stored reply gives for a link. The monitor uses it only to know how long

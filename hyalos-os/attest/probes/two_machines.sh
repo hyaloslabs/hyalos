@@ -230,7 +230,13 @@ for _ in range(20):
 print(f"round trip: median of 20 connections {statistics.median(times):.1f} ms")
 PY
 
-run_id() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+# A run of its own: an intent link naming the authorised task, with a fresh nonce, in the hex `ask`
+# takes. The notary serves it only because it names that task (ADR-0152).
+run_id() {
+    local nonce
+    nonce=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    printf '{"v":5,"kind":"intent","task":"%s","nonce":"%s"}' "$task" "$nonce" | od -An -tx1 | tr -d ' \n'
+}
 
 # One presentation checked under the real roots. A refusal (`root`, `notary` or `template`) is a
 # failed run: the check's own line goes to standard error and the probe stops, exit 1.

@@ -3,6 +3,8 @@
 //! It holds the signing key and a transport key, serves one enrolled operator over a pinned TLS
 //! link, takes part in each TLS session with the provider without seeing its plaintext, and signs
 //! what the server committed to, with the run it was told and that run's next sequence number.
+//! It serves a run only when the intent link the operator sends hashes to that run and names the
+//! task the customer authorised (ADR-0152).
 //!
 //! `notary --listen <address> --dir <directory> --operator-transport-public <hex>
 //!  [--approved-server <name>] [--root <DER file>]... [--stop-on-stdin-close]`
@@ -229,12 +231,21 @@ impl Sequences {
     }
 
     /// The run's next number and its ticket, saved in one write before the operator can see any
-    /// reply. In order: the run's own authorisation, the newest round, then the budget. On a failed
-    /// save the run's whole entry is restored and nothing is signed with it.
-    fn spend(&mut self, run: &str, authorisation: &str) -> Result<(u64, Ticket), Reason> {
+    /// reply. In order: the authorisation, the task the run's intent names (ADR-0152), the run's own
+    /// authorisation, the newest round, then the budget. On a failed save the run's whole entry is
+    /// restored and nothing is signed with it.
+    fn spend(
+        &mut self,
+        run: &str,
+        authorisation: &str,
+        intended: &str,
+    ) -> Result<(u64, Ticket), Reason> {
         let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
         binding(authorisation, 0).map_err(|_| "authorisation")?;
         let held = read_authorisation(&dir, authorisation).map_err(|_| "authorisation")?;
+        if held.task != intended {
+            return Err("task");
+        }
         let before = self.next.get(run).cloned();
         let ticket = match &before {
             Some(RunEntry {
@@ -746,19 +757,35 @@ impl Notary {
         line.enrolled = true;
         let _open = self.open.clone().try_acquire_owned().map_err(|_| "busy")?;
 
-        let first = link::read_line(&mut tls, RELEASE.len() + 130)
+        let first = link::read_line(&mut tls, link::first_line_limit())
             .await
             .map_err(|_| "dropped")?;
-        // The release first, so an older tool's two-field line hears `release`.
+        // The release first, so an older tool's shorter line hears `release`.
         let (release, rest) = first.split_once(' ').ok_or("dropped")?;
         if release != RELEASE.as_str() {
             let _ = link::write_line(&mut tls, "release").await;
             let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
             return Err("release");
         }
-        let (run, authorisation) = rest.split_once(' ').unwrap_or((rest, ""));
+        let mut fields = rest.splitn(3, ' ');
+        let (run, authorisation, intent) = (
+            fields.next().unwrap_or_default(),
+            fields.next().unwrap_or_default(),
+            fields.next().unwrap_or_default(),
+        );
         binding(run, 0).map_err(|_| "dropped")?;
         let run = run.to_string();
+        // The run's intent link: its hash must be the run, and the task it names is held to the
+        // authorisation's in `spend`, so a run the customer did not authorise spends nothing
+        // (ADR-0152).
+        let intended = hex::decode(intent)
+            .ok()
+            .and_then(|bytes| attest::intended_task(&bytes, &run));
+        let Some(intended) = intended else {
+            let _ = link::write_line(&mut tls, "task").await;
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+            return Err("task");
+        };
         // Before anything is spent, so a held notary costs the customer nothing. The pass read here
         // is the one signed.
         let now = SystemTime::now()
@@ -776,7 +803,7 @@ impl Notary {
             .sequences
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .spend(&run, authorisation);
+            .spend(&run, authorisation, &intended);
         let (sequence, ticket) = match spent {
             Ok(spent) => spent,
             Err(word) => {

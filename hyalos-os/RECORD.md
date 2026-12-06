@@ -142,16 +142,23 @@ The gate in the operator's `attest/probes/two_machines.sh` guards that run and p
 
 ## The link
 
-The operator's first message is `<release> <run> <authorisation>`. The notary answers one word:
+The operator's first message is `<release> <run> <authorisation> <intent link>`. The intent link is the run's intent link's exact bytes, at most 1,024, in lowercase hex: the bytes whose SHA-256 is `run` (ADR-0152). `attest ask` takes the link and derives the run from it.
+
+Before anything is spent, the notary hashes the link's bytes and refuses unless the hash is `run` and the bytes are an intent link, a JSON object whose `kind` is `intent` and whose `task` is a task identity. Once it has read the named authorisation, it refuses unless that `task` is the authorisation's. So a run over inputs other than those the customer authorised is refused at its first session, with no ticket spent and no session served. The notary never sees an input, only the hashes the intent link holds.
+
+It answers one word:
 
 | Word | Meaning |
 |---|---|
 | `ok` | The session is served. A new run's ticket and the session's number are already saved |
 | `release` | Another release. It is compared first, so an older tool hears this |
+| `task` | The intent link's hash is not the run, it is no intent link, or it names another task than the authorisation's. Nothing was spent |
 | `sequence` | The notary could not save, so nothing was spent |
 | `authorisation` | The identifier is unknown, unreadable, not this run's, or not the task's newest round |
 | `spent` | No ticket is left for a new run |
 | `canary` | The notary holds no fresh pass, so nothing was spent |
+
+The notary checks the link and its hash before the canary, and the task against the authorisation after reading it, before the run's own authorisation, the round and the budget. An operator who sends an intent link naming the authorised task while running other inputs is served, but the audit refuses its record: either the run the notary signed is not the record's intent, or the record's task is not the ticket's. The monitor reports `task` as `NoAuthorisation`.
 
 ## The notary's signed extensions
 

@@ -18,10 +18,10 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use attest::{
-    Answer, Closed, DEADLINE, END, MAX_QUESTION, MAX_RECV, MAX_SENT, OutOfType, Trust, answer,
-    approved, binding, body, body_v4, credential_length, find,
+    Answer, Closed, DEADLINE, END, MAX_INTENT_LINK, MAX_QUESTION, MAX_RECV, MAX_SENT, OutOfType,
+    Trust, answer, approved, binding, body, body_v4, credential_length, find,
     link::{self, Identity, LinkFailure},
-    pinned_credential, read_run_sequence, read_ticket, request, written_head,
+    pinned_credential, read_run_sequence, read_ticket, request, run_of, written_head,
 };
 use futures::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use serde_json::{Value, json};
@@ -73,6 +73,8 @@ enum Word {
     Canary,
     /// A version 5 reply that is not a value of the question's closed type.
     OutOfType,
+    /// The notary refused the run's intent link: not the run's, or another task than the authorised.
+    Task,
 }
 
 impl std::fmt::Display for Word {
@@ -87,6 +89,7 @@ impl std::fmt::Display for Word {
             Word::Spent => "spent",
             Word::Canary => "canary",
             Word::OutOfType => "out-of-type",
+            Word::Task => "task",
         })
     }
 }
@@ -271,12 +274,13 @@ fn pinned(args: &[String]) -> ExitCode {
     }
 }
 
-/// Asks one question, the request `body`, through a notarized session and returns the answer with
-/// its presentation. With a closed type the reply must be a value of it.
+/// Asks one question, the request `body`, through a notarized session for the run whose intent link
+/// is `intent`, and returns the answer with its presentation. With a closed type the reply must be a
+/// value of it.
 async fn ask(
     body: &str,
     closed: Option<&Closed>,
-    run: &str,
+    intent: &[u8],
     trust: &Trust,
     credential: &str,
     notary: &NotaryLink,
@@ -295,11 +299,12 @@ async fn ask(
         LinkFailure::Authorisation => Word::Authorisation,
         LinkFailure::Spent => Word::Spent,
         LinkFailure::Canary => Word::Canary,
+        LinkFailure::Task => Word::Task,
     };
     let mut stream = link::connect(&notary.address, &notary.me, &notary.transport)
         .await
         .map_err(said)?;
-    if !link::open(&mut stream, run, &notary.authorisation)
+    if !link::open(&mut stream, &run_of(intent), &notary.authorisation, intent)
         .await
         .map_err(said)?
     {
@@ -583,6 +588,20 @@ fn verify(
     Ok(report)
 }
 
+/// An intent link from its lowercase hex: at least one byte and at most `MAX_INTENT_LINK`.
+fn intent_link(text: &str) -> Result<Vec<u8>> {
+    ensure!(
+        text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "the intent link is not lowercase hex"
+    );
+    let link = hex::decode(text).map_err(|_| anyhow!("the intent link is not hex"))?;
+    ensure!(
+        !link.is_empty() && link.len() <= MAX_INTENT_LINK,
+        "the intent link is empty or too long"
+    );
+    Ok(link)
+}
+
 /// Ask's one word for a failed call. The error's text is never shown: it could quote the exchange.
 fn word_for(error: &anyhow::Error, started: Instant, broke: &AtomicBool) -> Word {
     if let Some(word) = error.downcast_ref::<Word>() {
@@ -600,15 +619,18 @@ async fn run() -> Result<ExitCode> {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("ask") => {
-            let usage = "usage: ask <presentation file> <intent hash> <position> [<type>], the question on standard input";
+            let usage = "usage: ask <presentation file> <intent link, hex> <position> [<type>], the question on standard input";
             let out = args.get(2).context(usage)?;
-            let intent = args.get(3).context(usage)?;
+            // The run's intent link's exact bytes: the run is their hash, and the notary holds the
+            // task they name to the authorisation's (ADR-0152).
+            let link = intent_link(args.get(3).context(usage)?)?;
+            let intent = run_of(&link);
             let position: u64 = args
                 .get(4)
                 .context(usage)?
                 .parse()
                 .map_err(|_| anyhow!("the position is not a number"))?;
-            let binding = binding(intent, position)?;
+            let binding = binding(&intent, position)?;
             // A version 5 run names the question's canonical type; versions 1 to 4 name none.
             let answer_type = args.get(5).map(String::as_str);
             let closed = answer_type.map(Closed::parse).transpose()?;
@@ -628,13 +650,14 @@ async fn run() -> Result<ExitCode> {
             );
             // Refused before anything is sent: verify would refuse the presentation anyway.
             pinned_credential(&credential)?;
-            // For the test of an operator who tells the notary another run. It is no door: a forger
-            // can change this program the same way, and the audit refuses what comes out.
-            let told = match env::var("HYALOS_TEST_TOLD_RUN") {
-                Ok(run) => run,
-                Err(env::VarError::NotPresent) => intent.clone(),
+            // For the test of an operator who tells the notary another run's intent link. It is no
+            // door: a forger can change this program the same way, and the audit refuses what
+            // comes out.
+            let told = match env::var("HYALOS_TEST_TOLD_INTENT") {
+                Ok(other) => intent_link(&other)?,
+                Err(env::VarError::NotPresent) => link,
                 Err(env::VarError::NotUnicode(_)) => {
-                    bail!("the run to tell the notary is not text")
+                    bail!("the intent link to tell the notary is not text")
                 }
             };
             let request = match answer_type {
@@ -950,8 +973,11 @@ mod tests {
             address,
             test: true,
         };
-        let run = "a".repeat(64);
-        let carried = attest::binding(&run, position)?;
+        // The run's intent link names the authorised task, or the notary would not serve it.
+        let intent = json!({"v": 5, "kind": "intent", "task": "b".repeat(64)})
+            .to_string()
+            .into_bytes();
+        let carried = attest::binding(&run_of(&intent), position)?;
         let notary = NotaryLink {
             address: notary_address,
             transport,
@@ -965,7 +991,7 @@ mod tests {
             ask(
                 &body_v4("A title", &carried),
                 None,
-                &run,
+                &intent,
                 &trust,
                 credential,
                 &notary,

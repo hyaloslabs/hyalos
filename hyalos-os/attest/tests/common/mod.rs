@@ -12,10 +12,29 @@ use std::{
 };
 
 pub const NAME: &str = "provider.test";
-pub const INTENT: &str = "5f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
-/// The task the rigs' notaries authorise. The notary does not compare it with the run.
+/// The task the rigs' notaries authorise, which every rig run's intent link names (ADR-0152).
 pub const TASK: &str = "7f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
-pub const OTHER_RUN: &str = "6f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
+/// The rigs' run: the SHA-256 of `INTENT_LINK`, which `adr_0152_the_rig_runs_are_their_links_hashes`
+/// pins.
+pub const INTENT: &str = "d0ee3ffac2421e6e44237ac1f9525802cd75be09493f1c7fa4cefc4072333963";
+pub const INTENT_LINK: &str = r#"{"v":5,"kind":"intent","task":"7f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8","seq":0,"prev":""}"#;
+/// Another run of the same task: the SHA-256 of `OTHER_LINK`.
+pub const OTHER_RUN: &str = "50aa639574ab4398e98ae686b8cab40465c0d2dea2955fffae65f6b0fb532ca0";
+pub const OTHER_LINK: &str = r#"{"v":5,"kind":"intent","task":"7f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8","seq":1,"prev":""}"#;
+
+/// A rig run's intent link: the bytes whose hash is the run, which `ask` sends the notary.
+pub fn intent_link(run: &str) -> &'static str {
+    match run {
+        INTENT => INTENT_LINK,
+        OTHER_RUN => OTHER_LINK,
+        _ => panic!("the rigs have no intent link for this run"),
+    }
+}
+
+/// A rig run's intent link in the lowercase hex `ask` takes.
+pub fn intent_hex(run: &str) -> String {
+    hex::encode(intent_link(run))
+}
 
 /// A session costs seconds and several hundred megabytes, so tests take them one at a time.
 pub fn one_at_a_time() -> MutexGuard<'static, ()> {
@@ -358,12 +377,17 @@ pub fn tool(
     command
 }
 
-/// Runs one `ask`, and fails the test rather than hang when it does not end.
-pub fn run_ask(mut command: Command, file: &Path, intent: &str, position: u64) -> Output {
+/// Runs one `ask` for a rig run, and fails the test rather than hang when it does not end.
+pub fn run_ask(command: Command, file: &Path, run: &str, position: u64) -> Output {
+    run_ask_link(command, file, intent_link(run).as_bytes(), position)
+}
+
+/// Runs one `ask` for the run whose intent link is `link`.
+pub fn run_ask_link(mut command: Command, file: &Path, link: &[u8], position: u64) -> Output {
     let mut child = command
         .arg("ask")
         .arg(file)
-        .args([intent, &position.to_string()])
+        .args([hex::encode(link), position.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

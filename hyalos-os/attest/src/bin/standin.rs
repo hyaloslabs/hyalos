@@ -232,7 +232,10 @@ async fn other_release(directory: &str, operator: &str) -> Result<(), Failure> {
             let Ok(mut tls) = acceptor.accept(socket).await else {
                 return;
             };
-            if attest::link::read_line(&mut tls, 256).await.is_ok() {
+            if attest::link::read_line(&mut tls, attest::link::first_line_limit())
+                .await
+                .is_ok()
+            {
                 let _ = attest::link::write_line(&mut tls, "release").await;
                 let _ = tls.shutdown().await;
             }
