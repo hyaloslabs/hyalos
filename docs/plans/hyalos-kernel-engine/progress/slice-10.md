@@ -2,13 +2,13 @@
 
 | | |
 |---|---|
-| **Status** | in-progress |
+| **Status** | done |
 | **Issue** | #597 |
 | **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
 | **Date** | 2026-12-05 |
 
-The agent's half is done: the operations page, the security page, the parent's Retro row and the `engine_s_05_6` tests. The developer's run on `bot1` is pending, and its results are recorded below from the developer's report. The pack README's Status and Retro wait for that run (README rule 8).
+Both halves are done: the agent's (the operations page, the security page, the parent's Retro row and the `engine_s_05_6` tests) and the run on `bot1` on 2026-12-05, recorded under The developer's run.
 
 ## Preflight
 
@@ -87,7 +87,7 @@ $ grep -qi 'acting as the customer' docs/plans/hyalos-kernel-engine/progress/sli
 0
 ```
 
-The last loop, `| <ID> | pass |` for each developer's-run ID, fails until the developer's results are recorded below; that is expected while the Status is `in-progress`.
+The last loop, `| <ID> | pass |` for each developer's-run ID, exits 0 now that the results are recorded.
 
 ## The developer's run
 
@@ -102,21 +102,25 @@ The developer, never the agent, runs plan.md Slice 10's run on `bot1`, following
 7. `hyalos-verify` again with `events.db` moved out of reach exits 0 (S-05.6.e1, S-05.6.e2).
 8. With the notary stopped, `os run` on a freshly fetched and authorised task exits 1, the job ends `failed`, no effect is sent, and no `task.completed` claims success (S-07.3.e1).
 
-Results, from the developer's report (each row is `| ID | pass | <the developer's output, quoted> |` once recorded):
+How it ran. The developer gave the agent permission to run the steps on their behalf, and kept every step that needs a credential, a decision or the customer: they moved the credential files and checked them, ran `attest link-key`, `hyalos policy approve` (event 119) and `hyalos os sign` (event 120), and, as the customer, `canary check` and both `notary authorize`s. The agent, over `ssh` to `bot1`, built the release install from `origin/main` at `3690b92` into target directories of its own with no `--features`, took `hyalos log backup`, wrote `bindings` (`1 discord <config>/hyalos-os/discord.webhook`) and `settings` (public keys only), started the customer's notary in a fresh directory, and ran `os ledger init|public`, `os fetch`, `os run`, `os show`, the verifier and the audit. The new engine binary was installed beside the operator's 0.1.7, not over it.
+
+P5 (no engine-started process opens `~/.config/hyalos-spike/`): the first run ran under `strace -f -e trace=open,openat,openat2,execve`. Of 982 opens, 717 had a readable path and none was under `hyalos-spike`; 265, from two processes, had a path strace could not read (five of them `ENOENT`). The directory was empty after the move, so nothing could be read from it. This does not rule out an attempted open by those 265 calls; it rules out a credential read from there.
+
+Results (each row is `| ID | pass | <the developer's output, quoted> |` once recorded):
 
 | ID | Result | The developer's output |
 |---|---|---|
-| S-09.2.e2 | | |
-| S-07.5.e1 | | |
-| S-07.6.e1 | | |
-| S-07.1.e1 | | |
-| S-03.1.e1 | | |
-| S-07.4.e1 | | |
-| S-07.2.e1 | | |
-| S-04.5.e1 | | |
-| S-05.6.e1 | | |
-| S-05.6.e2 | | |
-| S-07.3.e1 | | |
+| S-09.2.e2 | deviation | `made the hyalOS ledger key` / `init exit 0` / `public exit 0`; `cmp` with `hyalos-os/evidence/advisories/operator.pub`: `differ: byte 64, line 2`. The key that signed the committed evidence is gone (Deviations), so a fresh key was made by the developer's choice and the customer pinned the new `operator.pub` before the run |
+| S-07.5.e1 | pass | `os fetch`: `task 78d440b0072becf4bab1c968e478dc6e606aca6539450e5e31a78326ea27267e`, `program b0fd2d817b3c950dffe3399fecc01a16c1bc8543de4ea841992e7259c3e42141`, `fetch exit 0`; the developer as customer: `notary authorize … --attempts 1` printed `f96e78c5ed9953eb4dd813a9e72fb730d0fce5d40109dcb9a96781d001bc2a2a`; the run proceeded (S-07.1.e1) |
+| S-07.6.e1 | pass | The developer held both the operator's and the customer's roles, acting as the customer: they ran `canary check` (`verdict: the provider refused the forged body`, `canary status`: `fresh`) and `notary authorize`. The record shows the mechanism, not independence |
+| S-07.1.e1 | pass | `os run`: `outcome Succeeded`, `reason os.ok`, `run exit 0`; `os show 121`: `task 121 Completed` / `job 122 Succeeded os.ok descriptor_held` / `link os.ok`; `hyalos log verify`: exit 0; `hyalos tasks`: `{"task":121,"status":"completed",…"jobs":[{"job":122,"status":"succeeded"}]}`. No command was typed in `hyalos-os/` |
+| S-03.1.e1 | pass | The monitor printed `sent: discord:1578935063041675289`; the developer saw the summary in the channel: `patch-now: 3` / `patch-this-week: 8` / `track: 6` / `patch-now ids:` `GHSA-35jh-r3h4-6jhm` `GHSA-r5fr-rjxr-66jc` `GHSA-xvch-5gv4-984h`, the same body as the connectors pack's run over the same inputs |
+| S-07.4.e1 | pass | `os show`: `record 24bc2d8839806498a1a374a30c525e64468f72cef7e32fc9316042e71f08ceb8`; `sha256sum runs/122/record`: `24bc2d8839806498a1a374a30c525e64468f72cef7e32fc9316042e71f08ceb8` |
+| S-07.2.e1 | pass | `env -i PATH=/usr/bin:/bin` `hyalos-verify` (the customer's own build): `audit passed`, exit 0; `task-kernel audit` from the install: `audit passed`, exit 0 |
+| S-04.5.e1 | pass | Both reports: `not proven: the request's hidden bytes are not shown, …`; the developer's own check, which prints only a verdict, over `runs/122/record` and `record.attest/`: `credential not in record or presentations` |
+| S-05.6.e1 | pass | `hyalos-verify` from an empty `HOME` and `HYALOS_DATA_DIR`, on copies of the record, salt, presentations and ledger, with no `events.db` anywhere under it: exit 0 |
+| S-05.6.e2 | pass | That run's 21 lines are the same as the run with `events.db` in place (`diff`: no output) |
+| S-07.3.e1 | pass | Notary stopped (nothing listening on 7047), a fresh `os fetch` and a new round (`notary authorize … --again`: `9c9f9b594a7110a9e06c55c1fcf19c8d8feced6c9a610d544bbbede32ebf0050`): `refused: NotaryUnreachable` from the monitor, `outcome Failed`, `reason os.monitor_failed`, `run exit 1`; no `sent:` line, so no effect; no record written and no link (`runs/127` holds `guest`, `inputs`, `record.attest`); `os show 126`: `job 127 Failed os.monitor_failed descriptor_held`. `task.completed` carries only the task id (`core/types/src/event.rs`, `TaskCompleted`), so it claims no success; the job's `failed` is the outcome |
 
 ## Deviations
 
@@ -124,6 +128,9 @@ Results, from the developer's report (each row is `| ID | pass | <the developer'
 |---|---|---|---|
 | Verify 4 names one `engine_s_05_6` test | Two tests, `engine_s_05_6_e2_…` and `engine_s_05_6_e3_…`; Verify command 19's filter `engine_s_05_6` runs both | Verify 4 names S-05.6.e2 and S-05.6.e3, so Verify rule 1 wants a test per ID; each name also carries the S-05.6 prefix | n |
 | 10.2: the operations page is linked "where the other operations pages are indexed" (the agent's brief) | Not linked from an index | `docs/operations/` has no index page: `docs/README.md` links the folder, and no page lists `verify-a-hyalos-record.md` either. The new page links the security page, the verify guide and `keys-and-recovery.md`, and the security page links back | n |
+| Run step 1: `cmp operator.pub hyalos-os/evidence/advisories/operator.pub` exits 0 after the move | It differs: a fresh `hyalos os ledger init` made a new key | The ledger key that signed the committed evidence was in the connectors pack's temporary measurement home and is gone; the only spike ledger key left on `bot1` (2026-11-29) has a different public half. The developer chose a fresh ledger on 2026-12-05. The committed evidence still verifies against its own `operator.pub` | none |
+| "The agent runs none of these steps" | The agent ran the steps that touch no credential, decision or customer act, with the developer's permission (The developer's run) | The developer asked the agent to run them on their behalf and record the findings | none |
+| The ops page's step 2 shows `notary authorize` without `--again` | A task already authorised needs `--again` for a new round; the page now says so | Found in run step 8 | none |
 
 ## Decisions
 

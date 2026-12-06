@@ -180,7 +180,7 @@ Each command below is run in your terminal from the repository root. **Decision*
    notary authorize --dir <notary directory> --task <printed task> --attempts 1
    ```
 
-   The customer gives you the identifier it prints. It is not a secret.
+   The customer gives you the identifier it prints. It is not a secret. A task authorised before, such as the same inputs fetched again, needs `--again` for a new round; the notary then accepts only the newest round.
 
 3. **Decision.** Sign the program the fetch printed. This is needed once per program digest; new inputs under the same contract, code and guest keep the digest.
 

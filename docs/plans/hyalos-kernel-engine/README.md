@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | executing |
+| **Status** | done |
 | **Type** | Feature |
 | **Size** | L — 10 slices |
 | **Modifiers** | security, integration, data, public-api |
@@ -101,3 +101,8 @@ diverged, using the deviations in every progress file._
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| Per-slice trusted-core ceilings would hold as planning figures | Slices 7, 8 and 9 each passed their planning ceiling (29,368, 29,449, 29,521) and stayed within the binding 1,000-line cap of 29,594 | 7, 8, 9 | Say in the plan that the cap binds and the ceilings are guidance, so an executor does not stop on a ceiling |
+| S-07.5.e2: the notary refuses inputs one byte different from those authorised | The notary checks only the authorisation, its round and budget; the audit refuses such a record afterwards, when an effect may already have been sent. Restated by the developer on 2026-12-05 (pack ADR-014); the notary check before serving is #611 | 9 | Trace each refusal a criterion promises to the code that makes it, at spec time |
+| Slice 10's run would continue the advisories evidence's ledger key | That key lived in a temporary measurement home and was gone; a fresh ledger was made, by the developer's choice | 10 | Keep a run's long-lived keys out of temporary homes, or record where they live with the evidence |
+| A test could pass descriptors and environment checks as planned | Stubs and test worlds held descriptors or events of their own (the setup's `policy.approved`, the stub's redirect into its record), each fixed in the test | 6, 9 | Have a stub record from a process the check does not inspect |
+| No `cargo` would run on the developer's workstation | Every slice compiled first in CI; clippy's `type_complexity` and a few test assumptions were the only fixes | 1-10 | A slice written without a compiler needs a tight brief on lint idioms and fixture behaviour |
