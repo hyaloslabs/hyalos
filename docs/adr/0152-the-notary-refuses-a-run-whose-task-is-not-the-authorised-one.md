@@ -1,6 +1,6 @@
 # ADR-0152: The notary refuses a run whose task is not the authorised one, before serving it
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
