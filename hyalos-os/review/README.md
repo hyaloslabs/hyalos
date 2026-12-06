@@ -318,7 +318,7 @@ Each of these is known and accepted for now. A finding that one is worse than st
   through `/proc` (`hyalos-os/monitor/src/live.rs::not_dumpable`), only when the contract grants an
   effect kind, at its bindings preflight. A run that only asks questions holds the model credential
   and transport key while dumpable, and in engine mode the handed descriptors are open from the
-  monitor's start, before that call.
+  monitor's start, before that call (#619).
 - In engine mode the monitor trusts the engine to hand the right files: it checks that each named
   descriptor is an open regular file, and the bindings line's owner and mode, not where they came
   from.
