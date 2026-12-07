@@ -3,10 +3,9 @@
 use std::path::PathBuf;
 
 use hyalos_engine::{
-    Decider, Engine, EngineError, Reevaluation, Resolved, RuleViolation, State, TaskStatus, replay,
+    Decider, Engine, EngineError, Resolved, RuleViolation, State, TaskStatus, replay,
 };
 use hyalos_log::{Head, Log, LogError, LogKey};
-use hyalos_policy::{GateRequest, Outcome};
 use hyalos_sim::Sim;
 use hyalos_types::{
     Answer, Digest, Event, Gate, HoldId, HoldReason, JobId, JobOutcome, Origin, ReasonCode,
@@ -43,8 +42,8 @@ fn submit(e: &mut Engine, n: u64, event: Event) -> Result<u64, EngineError> {
     Ok(route(e, at(n), event)?.seq)
 }
 
-/// Submits an event, sending a hold's release through the API that records what justifies it. A
-/// re-evaluation is given the allow that the hold's own gate would have to answer.
+/// Submits an event, sending a hold's release through the API that records what justifies it. No
+/// call releases a hold by re-evaluation any more (ADR-0155), so none of these events asks for one.
 fn route(e: &mut Engine, at: Timestamp, event: Event) -> Result<Head, EngineError> {
     let Event::HoldResolved {
         hold, by, reason, ..
@@ -53,25 +52,9 @@ fn route(e: &mut Engine, at: Timestamp, event: Event) -> Result<Head, EngineErro
         return e.submit(at, Origin::Engine, event);
     };
     let decider = match by {
-        Resolution::Policy => Decider::Policy,
+        Resolution::Policy | Resolution::Reevaluated => Decider::Policy,
         Resolution::Verifier => Decider::Verifier,
         Resolution::Human => Decider::Human,
-        Resolution::Reevaluated => {
-            let held = e
-                .state()
-                .holds()
-                .get(&hold)
-                .ok_or(EngineError::Rule(RuleViolation::UnknownHold(hold)))?;
-            let request = GateRequest {
-                gate: held.gate,
-                inputs: held.inputs,
-                stakes: held.stakes,
-            };
-            return match e.reevaluate_hold(at, hold, &request, Outcome::Proceed { reason })? {
-                Reevaluation::Released(head) => Ok(head),
-                Reevaluation::StillHeld | Reevaluation::Refused(_) => Err(EngineError::Poisoned),
-            };
-        }
     };
     e.decide_hold(at, hold, decider, reason)
 }
@@ -226,7 +209,7 @@ fn two_holds_keep_a_task_held_until_both_resolve() -> Res {
         5,
         Event::HoldResolved {
             hold: b,
-            by: Resolution::Reevaluated,
+            by: Resolution::Policy,
             reason: why(),
             signed: hyalos_types::Signed::None,
         },
@@ -577,12 +560,7 @@ fn random_event(rng: &mut SeededRng, state: &State, seq_next: u64) -> Event {
         JobOutcome::DeadlineExceeded,
         JobOutcome::Held,
     ];
-    let by = [
-        Resolution::Reevaluated,
-        Resolution::Policy,
-        Resolution::Verifier,
-        Resolution::Human,
-    ];
+    let by = [Resolution::Policy, Resolution::Verifier, Resolution::Human];
     match rng.below(7) {
         0 => Event::TaskCreated {
             request: Digest::from_bytes([rng.below(256) as u8; 32]),

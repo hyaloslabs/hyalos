@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use hyalos_engine::{Decider, Engine, EngineError, RuleViolation, Ruling};
 use hyalos_log::{Log, LogKey};
 use hyalos_policy::{GateRequest, Outcome};
+use hyalos_types::event::SCHEMA_VERSION;
 use hyalos_types::{
     Answer, Digest, Event, Gate, HoldReason, JobId, JobOutcome, Origin, ReasonCode, Resolution,
     Stakes, SubstrateName, TaskId, Timestamp,
@@ -37,8 +38,17 @@ fn d(byte: u8) -> Digest {
     Digest::from_bytes([byte; 32])
 }
 
-/// Submits `event` as the engine would: a hold is released through the call that records who decided.
-fn accept(e: &mut Engine, n: u64, event: Event) -> Res {
+/// The log `ready(name, kind)` made, which it emptied first.
+fn made(name: &str, kind: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("origin-time-{name}-{kind}"))
+        .join("events.db")
+}
+
+/// Submits `event` to the engine on the log at `p` as the engine would: a hold is released through
+/// the call that records who decided. No call writes `hold.refused` any more (ADR-0155), so it goes
+/// in raw, as an older engine wrote it, and the engine opens on it again.
+fn accept(e: &mut Engine, p: &Path, n: u64, event: Event) -> Res {
     match event {
         Event::HoldResolved { hold, reason, .. } => {
             e.decide_hold(at(n), hold, Decider::Human, reason)?;
@@ -46,14 +56,12 @@ fn accept(e: &mut Engine, n: u64, event: Event) -> Res {
         Event::TaskCancelled { task, reason, .. } => {
             e.cancel_task(at(n), task, Decider::Human, reason)?;
         }
-        Event::HoldRefused { hold, reason } => {
-            let held = e.state().holds()[&hold].clone();
-            let request = GateRequest {
-                gate: held.gate,
-                inputs: held.inputs,
-                stakes: held.stakes,
-            };
-            e.reevaluate_hold(at(n), hold, &request, Outcome::Refuse { reason })?;
+        refused @ Event::HoldRefused { .. } => {
+            let payload = refused.encode()?;
+            let kind = refused.kind();
+            Log::open(p, key())?.append(at(n), Origin::Engine, kind, SCHEMA_VERSION, &payload)?;
+            *e = Engine::open(p, key())?
+                .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
         }
         Event::PolicyApproved {
             document, reason, ..
@@ -390,7 +398,7 @@ fn ready(name: &str, kind: &str) -> Res<(Engine, Event)> {
         }
         "skill.trusted" => {
             let (mut e, drafted) = ready(name, "skill.drafted")?;
-            accept(&mut e, 5, drafted)?;
+            accept(&mut e, &made(name, "skill.drafted"), 5, drafted)?;
             return Ok((
                 e,
                 Event::SkillTrusted {
@@ -493,7 +501,7 @@ fn the_broker_may_submit_nothing_but_a_gate_answer() -> Res {
         );
 
         // The very same event is accepted from the engine, so the refusal was about the origin alone.
-        accept(&mut e, 10, event)?;
+        accept(&mut e, &made("broker", kind), 10, event)?;
     }
     Ok(())
 }
@@ -505,7 +513,7 @@ fn engine_s_05_3_e2_the_all_kinds_loop_reaches_program_decided_and_record_linked
         assert!(Event::KINDS.contains(&kind), "{kind}");
         let (mut e, event) = ready("new-kinds", kind)?;
         assert_eq!(event.kind(), kind);
-        accept(&mut e, 10, event)?;
+        accept(&mut e, &made("new-kinds", kind), 10, event)?;
         let last = e.head()?.ok_or("nothing written")?;
         assert_eq!(e.state().last_seq(), last.seq);
     }
@@ -516,7 +524,7 @@ fn engine_s_05_3_e2_the_all_kinds_loop_reaches_program_decided_and_record_linked
 fn the_engine_may_submit_every_kind_including_a_gate_answer() -> Res {
     for kind in Event::KINDS.into_iter().filter(|k| *k != "hold.opened") {
         let (mut e, event) = ready("engine", kind)?;
-        accept(&mut e, 10, event)?;
+        accept(&mut e, &made("engine", kind), 10, event)?;
     }
     Ok(())
 }

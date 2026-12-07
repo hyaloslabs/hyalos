@@ -3,9 +3,7 @@
 
 use std::path::PathBuf;
 
-use hyalos_engine::{
-    Decider, Engine, EngineError, Reevaluation, RuleViolation, State, TaskStatus, replay,
-};
+use hyalos_engine::{Decider, Engine, EngineError, RuleViolation, State, TaskStatus, replay};
 use hyalos_log::{Log, LogKey};
 use hyalos_policy::{GateRequest, Outcome};
 use hyalos_types::snapshot::CancelledImage;
@@ -115,7 +113,7 @@ fn a_held_task_is_ended_by_a_recorded_decision_and_replay_agrees() -> Res {
     let path = d_.join("events.db");
     let mut e = Engine::open(&path, key())?
         .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
-    let (task, _job, hold, request) = held_by_a_job(&mut e, 1, Stakes::routine())?;
+    let (task, _job, hold, _request) = held_by_a_job(&mut e, 1, Stakes::routine())?;
     assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Held);
 
     let head = e.cancel_task(at(10), task, Decider::Policy, why())?;
@@ -170,12 +168,7 @@ fn a_held_task_is_ended_by_a_recorded_decision_and_replay_agrees() -> Res {
         rule(e.submit(at(11), Origin::Engine, hold_opened(task, Stakes::routine())))?,
         RuleViolation::TaskCancelled(task)
     );
-    // A later allow from the gate releases nothing, and neither does a decision.
-    let allow = || Outcome::Proceed { reason: why() };
-    assert_eq!(
-        rule_of(e.reevaluate_hold(at(11), hold, &request, allow()))?,
-        RuleViolation::HoldNotOpen(hold)
-    );
+    // A later decision releases nothing.
     assert_eq!(
         rule(e.decide_hold(at(11), hold, Decider::Human, why()))?,
         RuleViolation::HoldNotOpen(hold)
@@ -200,13 +193,6 @@ fn a_held_task_is_ended_by_a_recorded_decision_and_replay_agrees() -> Res {
     assert_eq!(*again.state(), live);
     assert!(again.state().tasks()[&task].cancelled.is_some());
     Ok(())
-}
-
-fn rule_of(result: Result<Reevaluation, EngineError>) -> Res<RuleViolation> {
-    match result {
-        Err(EngineError::Rule(v)) => Ok(v),
-        other => Err(format!("expected a refusal, got {other:?}").into()),
-    }
 }
 
 // ---- who may cancel ----------------------------------------------------------------------------
@@ -373,141 +359,100 @@ fn a_cancellation_is_recorded_only_through_the_engine_call() -> Res {
 
 // ---- a gate refusing again -----------------------------------------------------------------------
 
-#[test]
-fn a_refusal_is_recorded_as_a_fact_and_releases_and_ends_nothing() -> Res {
-    let d_ = dir("refusal")?;
-    let path = d_.join("events.db");
-    let mut e = Engine::open(&path, key())?
+/// A log written in the given order with the raw writer, as an older engine wrote it.
+fn old_log(name: &str, events: &[Event]) -> Res<(PathBuf, Engine)> {
+    let path = dir(name)?.join("events.db");
+    let mut log = Log::open(&path, key())?;
+    for (i, event) in events.iter().enumerate() {
+        raw(&mut log, i as u64 + 1, event)?;
+    }
+    drop(log);
+    let e = Engine::open(&path, key())?
         .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
-    let (task, _job, hold, request) = held_by_a_job(&mut e, 1, Stakes::routine())?;
-    let before = e.state().clone();
-
-    let denied = ReasonCode::new("egress.denied").ok_or("a reason code")?;
-    let refuse = || Outcome::Refuse {
-        reason: denied.clone(),
-    };
-    let Reevaluation::Refused(head) = e.reevaluate_hold(at(10), hold, &request, refuse())? else {
-        return Err("expected a refusal to be recorded".into());
-    };
-    let events = stored(&path)?;
-    let last = events.last().ok_or("no events")?;
-    assert_eq!(
-        (last.seq, last.kind.as_str(), last.origin),
-        (head.seq, "hold.refused", Origin::Engine)
-    );
-    assert!(String::from_utf8_lossy(&last.payload).contains(r#""reason":"egress.denied""#));
-
-    // Same tasks, jobs and holds; the hold is open and the task held.
-    assert_eq!(e.state().tasks(), before.tasks());
-    assert_eq!(e.state().holds(), before.holds());
-    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Held);
-    assert!(e.state().hold_is_open(&hold));
-
-    // Asking again and being refused again is another fact; it never adds up to a decision.
-    for n in 11..16 {
-        assert!(matches!(
-            e.reevaluate_hold(at(n), hold, &request, refuse())?,
-            Reevaluation::Refused(_)
-        ));
-    }
-    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Held);
-    assert_eq!(
-        stored(&path)?
-            .iter()
-            .filter(|x| x.kind == "hold.refused")
-            .count(),
-        6
-    );
-
-    // Unknown and a timeout are not a refusal: nothing is written.
-    let head = e.head()?;
-    for why_ in [HoldReason::Unknown, HoldReason::TimedOut] {
-        let outcome = Outcome::Hold {
-            reason: why(),
-            why: why_,
-        };
-        assert_eq!(
-            e.reevaluate_hold(at(20), hold, &request, outcome)?,
-            Reevaluation::StillHeld
-        );
-    }
-    assert_eq!(e.head()?, head);
-
-    // A later fresh allow still releases it.
-    assert!(matches!(
-        e.reevaluate_hold(at(21), hold, &request, Outcome::Proceed { reason: why() })?,
-        Reevaluation::Released(_)
-    ));
-    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Open);
-
-    // And a refusal replays.
-    assert_eq!(replay(&stored(&path)?)?, *e.state());
-    Ok(())
+    Ok((path, e))
 }
 
+/// No engine call writes `hold.refused` any more (ADR-0155), and a log that holds one replays as
+/// before: the hold stays open and the task held (1.4).
 #[test]
-fn a_refusal_is_for_an_open_hold_and_its_own_request_and_goes_through_the_call() -> Res {
-    let d_ = dir("refusal-rules")?;
-    let mut e = Engine::open(&d_.join("events.db"), key())?
-        .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
-    let (task, _job, hold, request) = held_by_a_job(&mut e, 1, Stakes::routine())?;
-    let refuse = || Outcome::Refuse { reason: why() };
-    let before = (e.head()?, e.state().clone());
-
-    // Another gate or other inputs.
-    let other = GateRequest {
-        inputs: d(200),
-        ..request
-    };
-    assert_eq!(
-        rule_of(e.reevaluate_hold(at(10), hold, &other, refuse()))?,
-        RuleViolation::ReevaluatedAnotherRequest(hold)
-    );
-    // No such hold.
-    let nobody = HoldId::from_seq(99);
-    assert_eq!(
-        rule_of(e.reevaluate_hold(at(10), nobody, &request, refuse()))?,
-        RuleViolation::UnknownHold(nobody)
-    );
-    // Not submitted raw, and not by the broker.
-    let raw = Event::HoldRefused {
+fn an_old_log_holding_hold_refused_still_replays() -> Res {
+    let (task, hold) = (TaskId::from_seq(1), HoldId::from_seq(2));
+    let denied = ReasonCode::new("egress.denied").ok_or("a reason code")?;
+    let refused = Event::HoldRefused {
         hold,
-        reason: why(),
+        reason: denied,
     };
+    let (path, mut e) = old_log(
+        "old-refusal",
+        &[
+            Event::TaskCreated { request: d(1) },
+            hold_opened(task, Stakes::routine()),
+            refused.clone(),
+        ],
+    )?;
+    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Held);
+    assert!(e.state().hold_is_open(&hold));
+    assert!(e.state().holds()[&hold].resolved.is_none());
+    assert_eq!(replay(&stored(&path)?)?, *e.state());
+
+    // Not submitted raw, and not by the broker.
+    let before = (e.head()?, e.state().clone());
     assert_eq!(
-        rule(e.submit(at(10), Origin::Engine, raw.clone()))?,
+        rule(e.submit(at(10), Origin::Engine, refused.clone()))?,
         RuleViolation::ThroughTheEngineApi {
             kind: "hold.refused"
         }
     );
     assert!(matches!(
-        rule(e.submit(at(10), Origin::Broker, raw))?,
+        rule(e.submit(at(10), Origin::Broker, refused))?,
         RuleViolation::OriginNotAllowed { .. }
     ));
     assert_eq!((e.head()?, e.state().clone()), before);
+    Ok(())
+}
 
-    // Once the hold is ended, whether released or by cancelling its task, a refusal is not recorded.
-    e.cancel_task(at(11), task, Decider::Human, why())?;
-    assert_eq!(
-        rule_of(e.reevaluate_hold(at(12), hold, &request, refuse()))?,
-        RuleViolation::HoldNotOpen(hold)
-    );
-    let (_, _job, released, request) = held_by_a_job(&mut e, 20, Stakes::routine())?;
-    e.decide_hold(at(25), released, Decider::Policy, why())?;
-    assert_eq!(
-        rule_of(e.reevaluate_hold(at(26), released, &request, refuse()))?,
-        RuleViolation::HoldNotOpen(released)
-    );
+/// A hold an older engine released by re-evaluation replays released, by `reevaluated` (1.4).
+#[test]
+fn an_old_log_with_a_reevaluated_release_still_replays() -> Res {
+    let (task, hold) = (TaskId::from_seq(1), HoldId::from_seq(2));
+    let (path, e) = old_log(
+        "old-reevaluated",
+        &[
+            Event::TaskCreated { request: d(1) },
+            hold_opened(task, Stakes::routine()),
+            Event::HoldResolved {
+                hold,
+                by: Resolution::Reevaluated,
+                reason: why(),
+                signed: hyalos_types::Signed::None,
+            },
+        ],
+    )?;
+    let resolved = e.state().holds()[&hold]
+        .resolved
+        .clone()
+        .ok_or("released")?;
+    assert_eq!(resolved.by, Resolution::Reevaluated);
+    assert!(!e.state().hold_is_open(&hold));
+    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Open);
+    assert_eq!(replay(&stored(&path)?)?, *e.state());
     Ok(())
 }
 
 #[test]
 fn after_a_refusal_a_decision_ends_the_task_and_only_a_decider_allowed_at_its_stakes() -> Res {
-    let d_ = dir("refuse-then-decide")?;
-    let mut e = Engine::open(&d_.join("events.db"), key())?
-        .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
-    let (task, _job, hold, request) = held_by_a_job(&mut e, 1, Stakes::escalated())?;
-    e.reevaluate_hold(at(10), hold, &request, Outcome::Refuse { reason: why() })?;
+    let task = TaskId::from_seq(1);
+    let (_, mut e) = old_log(
+        "refuse-then-decide",
+        &[
+            Event::TaskCreated { request: d(1) },
+            hold_opened(task, Stakes::escalated()),
+            Event::HoldRefused {
+                hold: HoldId::from_seq(2),
+                reason: why(),
+            },
+        ],
+    )?;
     // The gate said no, but that is not a decision; and the wrong tier cannot make one.
     assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Held);
     assert!(matches!(
