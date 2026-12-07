@@ -833,10 +833,15 @@ fn local_4_2_a_status_call_resumes_a_stopped_runner() -> Res {
     let task = waiting(&m, &credential)?;
     drop(m.runners());
     wait_for("the runner to die", || !running(&m, task))?;
-    let (state, message) = status(&m, &credential, task)?;
+    // `hyalos status` makes `job_status`'s call. The MCP server would resume the runner as it
+    // starts, before any call, so the command is what shows the read resuming it.
+    let out = m.run(&["status", &task.to_string(), "--json"])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    let shown: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(shown["status"], "working", "{shown}");
     assert_eq!(
-        (state.as_str(), message.as_str()),
-        ("working", "its runner stopped, so it is resuming")
+        shown["statusMessage"],
+        "its runner stopped, so it is resuming"
     );
     wait_for("the runner to be resumed", || running(&m, task))?;
     Ok(())
