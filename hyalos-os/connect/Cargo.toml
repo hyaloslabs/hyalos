@@ -24,6 +24,14 @@ name = "hyalos-source-osv"
 path = "src/bin/hyalos-source-osv.rs"
 doctest = false
 
+# The task start helper (docs/plans/hyalos-kernel-agent, plan.md, "The task start helper"): checks a
+# task's setup file, runs hyalos-source-osv and task-kernel task beside it, and prints the task
+# identity and program digest or a reason code.
+[[bin]]
+name = "hyalos-task-start"
+path = "src/bin/hyalos-task-start.rs"
+doctest = false
+
 [dependencies]
 # The monitor's and the audit's HTTPS client and JSON parser, with their review-scope rows.
 ureq = "2"

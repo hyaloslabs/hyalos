@@ -33,11 +33,11 @@ Copy the programs into `<install>`, owned by you or root and writable by neither
 ```
 install -d -m 755 <install>
 cd <build dir>/release
-install -m 755 task-kernel attest hyalos-source-osv hyalos-effect-discord hyalos-effect-github hyalos-verify <install>/
+install -m 755 task-kernel attest hyalos-source-osv hyalos-task-start hyalos-effect-discord hyalos-effect-github hyalos-verify <install>/
 install -m 755 <build dir>/kernel/x86_64-unknown-none/release/hyalos-kernel <install>/hyalos-kernel
 ```
 
-The engine starts `task-kernel`, `attest`, `hyalos-kernel` and `hyalos-source-osv` from `<install>` only, never from `PATH`. The monitor takes each effect tool only from its own directory, so `hyalos-effect-discord` (kind 1) and `hyalos-effect-github` (kind 0) go beside it. A missing program is refused `os.binary_missing`, and one with the wrong owner or mode `os.install_unsafe`, before anything is written.
+The engine starts `task-kernel`, `attest`, `hyalos-kernel`, `hyalos-source-osv` and `hyalos-task-start` from `<install>` only, never from `PATH`. `hyalos-task-start`, which checks a task an agent starts and fetches its data, starts `hyalos-source-osv` and `task-kernel` from its own directory, so the three go side by side. The monitor takes each effect tool only from its own directory, so `hyalos-effect-discord` (kind 1) and `hyalos-effect-github` (kind 0) go beside it. A missing program is refused `os.binary_missing`, and one with the wrong owner or mode `os.install_unsafe`, before anything is written.
 
 ## 2. Back up the log
 
