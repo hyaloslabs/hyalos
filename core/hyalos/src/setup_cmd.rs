@@ -366,10 +366,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let found = paths::config_dir(&env).and_then(|config| Ok((steps(&env, substrate)?, config)));
     let (steps, config) = match found {
         Ok(found) => found,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     match (as_json.is_empty(), only_next.is_empty()) {
         (true, true) => print!("{}", text(&config, &steps)),

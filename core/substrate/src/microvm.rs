@@ -748,18 +748,11 @@ impl Sandbox for MicroVmSandbox {
         );
         let _ = self.child.wait();
         let side = self.finish();
-        let ending = if self.stopped {
-            Ending::Stopped
-        } else if deadline_hit {
-            Ending::DeadlineExceeded
-        } else if lost {
-            Ending::Lost
-        } else {
-            match side.report {
-                Report::Exited(code) => Ending::Exited(code),
-                Report::Failed(_) | Report::Silent => Ending::Lost,
-            }
+        let code = match side.report {
+            Report::Exited(code) => Some(code),
+            Report::Failed(_) | Report::Silent => None,
         };
+        let ending = Ending::of(self.stopped, deadline_hit, lost, code);
         let outcome = Outcome {
             ending,
             stdout: side.stdout,

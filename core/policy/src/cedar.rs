@@ -207,11 +207,7 @@ fn unknown(reason: ReasonCode) -> Verdict {
 /// The reason codes policy evaluation gives, recorded in the log with the answer.
 pub mod codes {
     use hyalos_types::ReasonCode;
-
-    // The strings are valid codes, which a test pins; the fallback is a code that holds the task.
-    fn code(text: &str) -> ReasonCode {
-        ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
-    }
+    use hyalos_types::reason::code;
 
     /// A policy errored while being evaluated, so the decision cannot be trusted (unknown).
     pub fn error() -> ReasonCode {

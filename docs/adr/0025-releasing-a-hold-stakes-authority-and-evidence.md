@@ -1,6 +1,6 @@
 # ADR-0025: Releasing a hold: stakes, authority and evidence
 
-**Status:** Accepted
+**Status:** Accepted; its rule that re-evaluation releases a hold on a fresh, on-time allow superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md)
 
 ## Context
 

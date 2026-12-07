@@ -22,11 +22,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let mut value = || {
-            args.next()
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
-        };
+        let mut value = || crate::value(&mut args, flag).cloned();
         let number = |text: String| {
             text.parse::<u64>()
                 .ok()

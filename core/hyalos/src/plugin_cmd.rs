@@ -163,10 +163,7 @@ pub fn manage_with(
                 (false, "plugin.installed", None, None, None);
             let mut rest = rest.iter();
             while let Some(arg) = rest.next() {
-                let mut value = || {
-                    rest.next()
-                        .ok_or_else(|| usage(&format!("{arg} needs a value")))
-                };
+                let mut value = || crate::value(&mut rest, arg).map_err(|e| usage(&e));
                 match arg.as_str() {
                     "--grant" => grant = true,
                     "--reason" => reason = value()?,
@@ -374,10 +371,7 @@ pub fn manage_with(
             );
             let mut rest = rest.iter();
             while let Some(arg) = rest.next() {
-                let mut value = || {
-                    rest.next()
-                        .ok_or_else(|| usage(&format!("{arg} needs a value")))
-                };
+                let mut value = || crate::value(&mut rest, arg).map_err(|e| usage(&e));
                 let days = |text: &str| {
                     text.parse::<u32>()
                         .ok()

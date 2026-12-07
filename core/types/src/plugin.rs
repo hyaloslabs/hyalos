@@ -7,10 +7,8 @@
 //! ([`crate::capability`]), which the manifest shares.
 
 use std::collections::BTreeSet;
-use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, Error};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use crate::{Capabilities, Timestamp};
 
@@ -45,34 +43,10 @@ impl PluginName {
     }
 }
 
-impl fmt::Display for PluginName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for PluginName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PluginName({})", self.0)
-    }
-}
-
-impl Serialize for PluginName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for PluginName {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        PluginName::new(&text).ok_or_else(|| {
-            D::Error::custom(
-                "a plugin name is 1 to 64 lowercase letters, digits and single hyphens",
-            )
-        })
-    }
-}
+text_type!(
+    PluginName,
+    "a plugin name is 1 to 64 lowercase letters, digits and single hyphens"
+);
 
 /// Where an installed plugin came from (ADR-0006, ADR-0089, ADR-0090).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -229,35 +203,6 @@ impl IndexLocation {
     pub fn is_dir(&self) -> bool {
         self.0.starts_with('/')
     }
-}
-
-macro_rules! text_type {
-    ($name:ident, $what:literal) => {
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}({})", stringify!($name), self.0)
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.0)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let text = String::deserialize(deserializer)?;
-                $name::new(&text).ok_or_else(|| D::Error::custom($what))
-            }
-        }
-    };
 }
 
 text_type!(PluginVersion, "not a plugin version");

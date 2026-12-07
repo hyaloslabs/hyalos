@@ -29,12 +29,13 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
-use hyalos_engine::{Decider, Engine, Ruling, TaskStatus};
+use hyalos_engine::{Decider, Engine, Ruling, Task, TaskStatus};
 use hyalos_policy::{GateRequest, Outcome as GateOutcome};
 use hyalos_substrate::{
     Choice, Ending, HOST_OS, Outcome, SKILLS_IN_SANDBOX, SandboxSpec, Substrate, Unsupported,
     detect_with,
 };
+use hyalos_types::reason::code;
 use hyalos_types::wire::{MAX_PLUGIN_INPUT, PluginCall, Protocol, ToBroker, ToEngine};
 use hyalos_types::workflow::{Output, Step, TypedValue, values_fit};
 use hyalos_types::{
@@ -306,18 +307,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let (args, source) = crate::passphrase::source(args);
     let request = match parse(&args) {
         Ok(request) => request,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     let env = |name: &str| std::env::var(name).ok();
     let mut setup = match setup(&env) {
         Ok(setup) => setup,
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, message),
     };
     // The release is the operator's decision: the key is opened before anything is written.
     if request.release_issue {
@@ -325,10 +320,7 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(|words| crate::operator::unlock(&setup.config_dir, &words));
         match key {
             Ok(key) => setup.operator = Some(key),
-            Err(message) => {
-                eprintln!("hyalos: --release-issue: {message}");
-                return ExitCode::from(1);
-            }
+            Err(message) => return crate::fail(1, format_args!("--release-issue: {message}")),
         }
     }
     match run_job(&request, setup, &mut std::io::stdout()) {
@@ -384,6 +376,16 @@ fn again_message(signal: &str) -> String {
 struct Stamps(Timestamp);
 
 impl Stamps {
+    /// Never before the log's last event, which another process may have written.
+    fn after(engine: &Engine) -> Self {
+        let last = engine.state().last_at();
+        Self(
+            SystemClock
+                .now()
+                .max(last.unwrap_or(Timestamp::from_millis(0))),
+        )
+    }
+
     fn now(&mut self) -> Timestamp {
         self.0 = self.0.max(SystemClock.now());
         self.0
@@ -397,24 +399,56 @@ impl Stamps {
     }
 }
 
-/// One of the [`why`] codes. A test checks every one is a valid code.
-fn code(text: &str) -> ReasonCode {
-    ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
+/// The task a resumed run carries on, if it is still open: it must be one this request started.
+fn open_task<'e>(
+    engine: &'e Engine,
+    task: TaskId,
+    request: &Request,
+) -> Result<Option<&'e Task>, String> {
+    let tasks = engine.state().tasks();
+    let recorded = tasks
+        .get(&task)
+        .ok_or_else(|| format!("there is no task {task}"))?;
+    if recorded.request != request_digest(request) {
+        return Err(format!("task {task} was not started with this request"));
+    }
+    Ok((recorded.status() == TaskStatus::Open).then_some(recorded))
 }
 
-/// Why a step failed: the code `job.ended` records, and the words the operator reads.
-struct Failure {
-    reason: ReasonCode,
-    why: String,
+/// Why a step failed: the code `job.ended` records, and the words the operator reads. The merge
+/// job's failures are these too (`merge_cmd`).
+pub(crate) struct Failure {
+    pub(crate) reason: ReasonCode,
+    pub(crate) why: String,
 }
 
 impl Failure {
-    fn new(reason: &str, why: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: &str, why: impl Into<String>) -> Self {
         Self {
             reason: code(reason),
             why: why.into(),
         }
     }
+}
+
+/// Revokes a job's forge token and tells the operator, loudly if it failed, what to do about it.
+pub(crate) fn revoke(
+    app: &GitHubApp,
+    job: JobId,
+    token: &ForgeToken,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let revoked = app.revoke(token).map_err(|e| e.to_string());
+    let _ = match &revoked {
+        Ok(()) => writeln!(out, "job {}: forge token revoked", job.seq()),
+        Err(e) => writeln!(
+            out,
+            "job {}: REVOKING THE FORGE TOKEN FAILED: {e}. Revoke it on GitHub (the App's \
+             installation tokens expire within an hour); see docs/operations/github-app.md",
+            job.seq()
+        ),
+    };
+    revoked
 }
 
 /// The failure an interrupt is, once one has come. It also tells the operator what happens now.

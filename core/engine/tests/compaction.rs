@@ -7,6 +7,7 @@ use hyalos_engine::{Decider, Engine, EngineError, RuleViolation, TaskStatus};
 use hyalos_log::{CompactError, CopyError, Log, LogKey, Reason, VerifyError, verify_history};
 use hyalos_policy::{GateRequest, Outcome};
 use hyalos_sim::Sim;
+use hyalos_types::event::SCHEMA_VERSION;
 use hyalos_types::snapshot::{STATE_VERSION, StateImage};
 use hyalos_types::{
     Digest, Event, Gate, HoldId, HoldReason, JobId, JobOutcome, Origin, ReasonCode, Resolution,
@@ -50,7 +51,7 @@ enum Op {
     Complete(TaskId),
     /// End a held task with this decider.
     Cancel(TaskId, Decider),
-    /// The gate refuses a held request again.
+    /// A held request refused again, as an older engine recorded it: the driver writes it raw.
     Refuse(HoldId),
 }
 
@@ -108,15 +109,7 @@ fn apply(e: &mut Engine, n: u64, op: &Op) -> Res {
         Op::Cancel(task, decider) => {
             e.cancel_task(t, *task, *decider, why())?;
         }
-        Op::Refuse(hold) => {
-            let held = e.state().holds()[hold].clone();
-            let request = GateRequest {
-                gate: held.gate,
-                inputs: held.inputs,
-                stakes: held.stakes,
-            };
-            e.reevaluate_hold(t, *hold, &request, Outcome::Refuse { reason: why() })?;
-        }
+        Op::Refuse(_) => return Err("hold.refused is written raw by the driver".into()),
     }
     Ok(())
 }
@@ -250,11 +243,36 @@ fn a_compacted_engine_and_one_that_never_compacted_agree_through_reopens_and_res
                         .with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]));
                     reopens += 1;
                 }
-                _ => {
-                    let op = choose(&a, &mut pick);
-                    apply(&mut a, n, &op)?;
-                    apply(&mut b, n, &op)?;
-                }
+                _ => match choose(&a, &mut pick) {
+                    // No engine call writes hold.refused any more (ADR-0155): it goes into both
+                    // logs raw, as an older engine wrote it, and both engines open on it.
+                    Op::Refuse(hold) => {
+                        drop((a, b));
+                        let refused = Event::HoldRefused {
+                            hold,
+                            reason: why(),
+                        };
+                        for path in [&live, &twin] {
+                            Log::open(path, key())?.append(
+                                at(n),
+                                Origin::Engine,
+                                refused.kind(),
+                                SCHEMA_VERSION,
+                                &refused.encode()?,
+                            )?;
+                        }
+                        let open = |path: &PathBuf| {
+                            Engine::open(path, key()).map(|e| {
+                                e.with_operator(hyalos_types::OperatorKey::from_seed(&[0x0e; 32]))
+                            })
+                        };
+                        (a, b) = (open(&live)?, open(&twin)?);
+                    }
+                    op => {
+                        apply(&mut a, n, &op)?;
+                        apply(&mut b, n, &op)?;
+                    }
+                },
             }
             assert_eq!(a.state(), b.state(), "seed {seed} step {n}");
             assert_eq!(

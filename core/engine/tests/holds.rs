@@ -1,15 +1,13 @@
-//! S1.10: a hold is released only by a fresh on-time allow or by a decision at the tier of the action,
-//! each recorded with who decided (ADR-0009, ADR-0012, ADR-0025).
+//! S1.10: a hold is released only by a decision at the tier of the action, recorded with who decided
+//! (ADR-0009, ADR-0012, ADR-0025). Releasing one on a fresh allow went with ADR-0155.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hyalos_engine::{
-    Decider, Engine, EngineError, Reevaluation, Resolved, RuleViolation, Ruling, TaskStatus,
-};
+use hyalos_engine::{Decider, Engine, EngineError, Resolved, RuleViolation, Ruling, TaskStatus};
 use hyalos_log::Log;
 use hyalos_log::LogKey;
-use hyalos_policy::{Evaluate, Fault, GateRequest, Outcome, Verdict, ask};
+use hyalos_policy::{GateRequest, Outcome};
 use hyalos_sim::{FakeClock, START, Sim};
 use hyalos_types::{
     Answer, Clock, Digest, Event, Gate, HoldId, HoldReason, JobId, JobOutcome, Origin, ReasonCode,
@@ -35,27 +33,6 @@ fn path(name: &str) -> Res<PathBuf> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("events.db"))
-}
-
-/// A gate with a fixed result that takes `takes` of fake time to give it.
-struct Scripted {
-    result: Result<Verdict, Fault>,
-    takes: Duration,
-    clock: FakeClock,
-}
-
-impl Evaluate for Scripted {
-    fn evaluate(&mut self, _: &GateRequest) -> Result<Verdict, Fault> {
-        self.clock.advance(self.takes);
-        self.result.clone()
-    }
-}
-
-fn says(answer: Answer) -> Result<Verdict, Fault> {
-    Ok(Verdict {
-        answer,
-        reason: ReasonCode::unavailable(),
-    })
 }
 
 struct World {
@@ -141,24 +118,6 @@ impl World {
         })
     }
 
-    /// Asks the held gate again with a scripted result and a one second deadline.
-    fn ask_again(
-        &mut self,
-        held: &Held,
-        result: Result<Verdict, Fault>,
-        takes: Duration,
-    ) -> Result<Reevaluation, EngineError> {
-        let mut gate = Scripted {
-            result,
-            takes,
-            clock: self.clock.clone(),
-        };
-        let deadline = Timestamp::from_millis(self.now().as_millis() + 1_000);
-        let outcome = ask(&mut gate, &self.clock, deadline, &held.request);
-        self.engine
-            .reevaluate_hold(self.now(), held.hold, &held.request, outcome)
-    }
-
     fn snapshot(&self) -> Res<(Option<hyalos_log::Head>, hyalos_engine::State)> {
         Ok((self.engine.head()?, self.engine.state().clone()))
     }
@@ -166,185 +125,6 @@ impl World {
     fn resolved(&self, hold: HoldId) -> Option<Resolved> {
         self.engine.state().holds()[&hold].resolved.clone()
     }
-}
-
-const QUICK: Duration = Duration::from_millis(10);
-
-// ---- 1. re-evaluation ------------------------------------------------------------------------------
-
-#[test]
-fn a_fresh_on_time_allow_releases_the_hold_as_reevaluated() -> Res {
-    let mut w = world("reeval-allow")?;
-    let h = w.held(Stakes::routine())?;
-    assert_eq!(w.engine.state().tasks()[&h.task].status(), TaskStatus::Held);
-
-    let Reevaluation::Released(head) = w.ask_again(&h, says(Answer::Allow), QUICK)? else {
-        return Err("an on-time allow should release".into());
-    };
-    let resolved = w.resolved(h.hold).ok_or("not resolved")?;
-    assert_eq!(resolved.by, Resolution::Reevaluated);
-    assert_eq!(resolved.reason, ReasonCode::unavailable());
-    assert_eq!(Some(resolved.at), w.engine.state().last_at());
-    assert_eq!(w.engine.state().last_seq(), head.seq);
-    assert_eq!(w.engine.state().tasks()[&h.task].status(), TaskStatus::Open);
-    // The held job stays ended; a new job is what runs next.
-    let again = w
-        .engine
-        .submit(
-            w.now(),
-            Origin::Engine,
-            Event::JobStarted {
-                task: h.task,
-                substrate: SubstrateName::new("test").unwrap_or_else(SubstrateName::unrecorded),
-                credentials: hyalos_types::CredentialTier::BrokerHeld,
-                attestation: hyalos_types::Attestation::no_hardware_root(),
-            },
-        )?
-        .seq;
-    assert_ne!(again, h.job.seq());
-
-    // Recorded as an engine event, with the decider and reason in it.
-    let stored = Log::open(&w.path, key())?.events()?;
-    let last = stored
-        .iter()
-        .find(|e| e.seq == head.seq)
-        .ok_or("no such event")?;
-    assert_eq!(
-        (last.kind.as_str(), last.origin),
-        ("hold.resolved", Origin::Engine)
-    );
-    let text = String::from_utf8(last.payload.clone())?;
-    assert!(
-        text.contains(r#""by":"reevaluated""#) && text.contains(r#""reason":"#),
-        "{text}"
-    );
-    Ok(())
-}
-
-#[test]
-fn unknown_a_timeout_and_a_late_allow_leave_the_hold_open_and_write_nothing() -> Res {
-    let mut w = world("reeval-not-allow")?;
-    let h = w.held(Stakes::routine())?;
-    let cases: Vec<(&str, Result<Verdict, Fault>, Duration)> = vec![
-        ("unknown", says(Answer::Unknown), QUICK),
-        ("gate timed out", Err(Fault::TimedOut), QUICK),
-        ("gate unavailable", Err(Fault::Unavailable), QUICK),
-        // Says allow, but after the deadline: the caller has already been told it did not answer.
-        ("late allow", says(Answer::Allow), Duration::from_secs(5)),
-    ];
-    for (name, result, takes) in cases {
-        let before = w.snapshot()?;
-        for _ in 0..3 {
-            assert_eq!(
-                w.ask_again(&h, result.clone(), takes)?,
-                Reevaluation::StillHeld,
-                "{name}"
-            );
-        }
-        assert_eq!(w.snapshot()?, before, "{name}: nothing may be written");
-        assert!(w.resolved(h.hold).is_none(), "{name}");
-        assert_eq!(
-            w.engine.state().tasks()[&h.task].status(),
-            TaskStatus::Held,
-            "{name}"
-        );
-    }
-    // And the hold can still be released by a real allow afterwards.
-    assert!(matches!(
-        w.ask_again(&h, says(Answer::Allow), QUICK)?,
-        Reevaluation::Released(_)
-    ));
-    Ok(())
-}
-
-#[test]
-fn an_allow_for_another_gate_or_other_inputs_does_not_release_the_hold() -> Res {
-    let mut w = world("reeval-other")?;
-    let h = w.held(Stakes::routine())?;
-    let before = w.snapshot()?;
-    let allow = || Outcome::Proceed {
-        reason: ReasonCode::unavailable(),
-    };
-    let other_inputs = GateRequest {
-        inputs: d(200),
-        ..h.request
-    };
-    let other_gate = GateRequest {
-        gate: Gate::Content,
-        ..h.request
-    };
-    for request in [other_inputs, other_gate] {
-        let result = w.engine.reevaluate_hold(w.now(), h.hold, &request, allow());
-        assert!(
-            matches!(
-                result,
-                Err(EngineError::Rule(RuleViolation::ReevaluatedAnotherRequest(x))) if x == h.hold
-            ),
-            "{result:?}"
-        );
-    }
-    assert_eq!(w.snapshot()?, before);
-    Ok(())
-}
-
-#[test]
-fn only_an_open_hold_can_be_asked_again() -> Res {
-    let mut w = world("reeval-missing")?;
-    let h = w.held(Stakes::routine())?;
-    let ghost = HoldId::from_seq(999);
-    assert!(matches!(
-        w.engine.reevaluate_hold(
-            w.now(),
-            ghost,
-            &h.request,
-            Outcome::Proceed {
-                reason: ReasonCode::unavailable()
-            }
-        ),
-        Err(EngineError::Rule(RuleViolation::UnknownHold(_)))
-    ));
-    assert!(matches!(
-        w.ask_again(&h, says(Answer::Allow), QUICK)?,
-        Reevaluation::Released(_)
-    ));
-    // Once released, asking again is an error, not a second release.
-    assert!(matches!(
-        w.ask_again(&h, says(Answer::Allow), QUICK),
-        Err(EngineError::Rule(RuleViolation::HoldNotOpen(_)))
-    ));
-    Ok(())
-}
-
-#[test]
-fn a_gate_allow_cannot_release_a_hold_that_needs_a_decision() -> Res {
-    for (name, stakes) in [
-        ("irreversible", Stakes::irreversible()),
-        (
-            "credentials",
-            Stakes::routine().touching(Sensitive::Credentials),
-        ),
-        (
-            "escalated publishing",
-            Stakes::escalated().touching(Sensitive::Publishing),
-        ),
-    ] {
-        let mut w = world(&format!("reeval-barred-{}", name.replace(' ', "-")))?;
-        let h = w.held(stakes)?;
-        let before = w.snapshot()?;
-        let result = w.ask_again(&h, says(Answer::Allow), QUICK);
-        assert!(
-            matches!(
-                result,
-                Err(EngineError::Rule(RuleViolation::ResolutionNotAuthorized {
-                    by: Resolution::Reevaluated,
-                    ..
-                }))
-            ),
-            "{name}: {result:?}"
-        );
-        assert_eq!(w.snapshot()?, before, "{name}");
-    }
-    Ok(())
 }
 
 // ---- 2. the only ways to release a hold -------------------------------------------------------------
@@ -452,7 +232,7 @@ macro_rules! the_verifier_cannot_release_a_hold_touching {
                 .touching($category);
                 let h = w.held(stakes)?;
                 let before = w.snapshot()?;
-                // Neither the verifier nor policy nor a gate allow may release it.
+                // Neither the verifier nor policy may release it.
                 for decider in [Decider::Verifier, Decider::Policy] {
                     let result =
                         w.engine
@@ -467,16 +247,6 @@ macro_rules! the_verifier_cannot_release_a_hold_touching {
                         "{tier:?} {decider:?}: {result:?}"
                     );
                 }
-                let allow = w.ask_again(&h, says(Answer::Allow), QUICK);
-                assert!(
-                    matches!(
-                        allow,
-                        Err(EngineError::Rule(
-                            RuleViolation::ResolutionNotAuthorized { .. }
-                        ))
-                    ),
-                    "{tier:?} gate allow: {allow:?}"
-                );
                 assert_eq!(w.snapshot()?.1, before.1, "{tier:?}: nothing was written");
                 // A human can.
                 w.engine.decide_hold(
@@ -922,7 +692,7 @@ fn a_gate_that_reports_after_the_jobs_deadline_can_neither_hold_nor_allow() -> R
 
 #[test]
 fn no_random_sequence_releases_a_hold_without_an_allow_or_an_authorized_decision() -> Res {
-    let (mut released_by_allow, mut released_by_decision, mut refused) = (0, 0, 0);
+    let (mut released_by_decision, mut refused) = (0, 0);
     for seed in 0..8u64 {
         let sim = Sim::new(seed);
         let mut rng = sim.stream("holds");
@@ -931,7 +701,7 @@ fn no_random_sequence_releases_a_hold_without_an_allow_or_an_authorized_decision
         let mut holds: Vec<(Held, Stakes, bool)> = Vec::new(); // (hold, its stakes, released?)
 
         for step in 0..120 {
-            match rng.below(4) {
+            match rng.below(3) {
                 0 => {
                     let stakes = match rng.below(3) {
                         0 => Stakes::routine(),
@@ -946,63 +716,6 @@ fn no_random_sequence_releases_a_hold_without_an_allow_or_an_authorized_decision
                     holds.push((w.held(stakes)?, stakes, false));
                 }
                 1 if !holds.is_empty() => {
-                    let i = rng.below(holds.len() as u64) as usize;
-                    let (answer, takes_secs) = match rng.below(5) {
-                        0 => (Ok(Answer::Allow), 0),
-                        1 => (Ok(Answer::Allow), 5), // late
-                        2 => (Ok(Answer::Unknown), 0),
-                        3 => (Ok(Answer::Deny), 0),
-                        _ => (Err(Fault::Unavailable), 0),
-                    };
-                    let result_kind = answer;
-                    let result = answer.map_or_else(Err, says);
-                    let on_time_allow =
-                        matches!(&result, Ok(v) if v.answer == Answer::Allow) && takes_secs == 0;
-                    let (held, stakes, done) = &mut holds[i];
-                    let outcome = w.ask_again(held, result, Duration::from_secs(takes_secs));
-                    if *done {
-                        assert!(
-                            matches!(
-                                outcome,
-                                Err(EngineError::Rule(RuleViolation::HoldNotOpen(_)))
-                            ),
-                            "seed {seed} step {step}"
-                        );
-                    } else if !on_time_allow {
-                        // A refusal is written down as a fact; everything else writes nothing.
-                        if matches!(&result_kind, Ok(Answer::Deny)) {
-                            assert!(
-                                matches!(outcome?, Reevaluation::Refused(_)),
-                                "seed {seed} step {step}"
-                            );
-                        } else {
-                            assert_eq!(
-                                outcome?,
-                                Reevaluation::StillHeld,
-                                "seed {seed} step {step}"
-                            );
-                        }
-                    } else if stakes.may_be_resolved_by(Resolution::Reevaluated) {
-                        assert!(
-                            matches!(outcome?, Reevaluation::Released(_)),
-                            "seed {seed} step {step}"
-                        );
-                        *done = true;
-                        released_by_allow += 1;
-                    } else {
-                        assert!(
-                            matches!(
-                                outcome,
-                                Err(EngineError::Rule(
-                                    RuleViolation::ResolutionNotAuthorized { .. }
-                                ))
-                            ),
-                            "seed {seed} step {step}"
-                        );
-                        refused += 1;
-                    }
-                }
-                2 if !holds.is_empty() => {
                     let i = rng.below(holds.len() as u64) as usize;
                     let (decider, by) = match rng.below(3) {
                         0 => (Decider::Policy, Resolution::Policy),
@@ -1065,8 +778,8 @@ fn no_random_sequence_releases_a_hold_without_an_allow_or_an_authorized_decision
     }
     // Across the seeds the run met every way a hold can be released, and every way it cannot.
     assert!(
-        released_by_allow > 0 && released_by_decision > 0 && refused > 0,
-        "{released_by_allow} allows, {released_by_decision} decisions, {refused} refusals"
+        released_by_decision > 0 && refused > 0,
+        "{released_by_decision} decisions, {refused} refusals"
     );
     Ok(())
 }

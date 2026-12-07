@@ -100,20 +100,15 @@ pub fn run(command: &str, args: &[String]) -> ExitCode {
     let (json, args) = split_json(args);
     let (tool, arguments, template) = match parse(command, &args) {
         Ok(parsed) => parsed,
-        Err(e) => {
-            eprintln!("hyalos: {e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return crate::fail(2, format_args!("{e}\n{USAGE}")),
     };
     let env = |name: &str| std::env::var(name).ok();
-    let (log, launcher) = match mcp_cmd::setup(&env) {
-        Ok(found) => found,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+    let found =
+        mcp_cmd::setup(&env).and_then(|(log, launcher)| EngineTools::new(log, launcher, template));
+    let tools = match found {
+        Ok(tools) => tools,
+        Err(e) => return crate::fail(1, e),
     };
-    let tools = EngineTools::new(log, launcher, template);
     let mut ignore = |_: Value| {};
     let called = tools.call(tool, &arguments, &mut Progress::untracked(&mut ignore));
     println!("{}", shown(&called, json));
@@ -134,14 +129,11 @@ fn stop(args: &[String]) -> ExitCode {
     // Cancelling starts nothing, so the template is the server's with no options.
     let found = mcp_cmd::setup(&env).and_then(|(log, launcher)| {
         let (_, template) = mcp_cmd::options(&[])?;
-        Ok(EngineTools::new(log, launcher, template))
+        EngineTools::new(log, launcher, template)
     });
     let tools = match found {
         Ok(tools) => tools,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     if tools.cancel(task) {
         println!("asked task {task} to stop");

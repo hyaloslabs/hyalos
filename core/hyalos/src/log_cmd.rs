@@ -99,10 +99,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let options = match parse(command, args.get(1..).unwrap_or_default(), &env) {
         Ok(o) => o,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     if command == Command::Audit {
         return run_audit(&options);
@@ -242,10 +239,7 @@ fn signing<O>(
     let env = |name: &str| std::env::var(name).ok();
     let options = match parse(args, &env) {
         Ok(o) => o,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     match run(&options) {
         Ok(lines) => {
@@ -290,11 +284,7 @@ fn parse_prune(args: &[String], env: Env<'_>) -> Result<PruneOptions, String> {
     let mut files: Vec<&String> = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
-        };
+        let mut value = || crate::value(&mut it, flag).cloned();
         match flag.as_str() {
             "--db" => db = Some(PathBuf::from(value()?)),
             "--key-file" => key_file = Some(PathBuf::from(value()?)),
@@ -446,11 +436,7 @@ fn parse_compact(args: &[String], env: Env<'_>) -> Result<CompactOptions, String
     let (mut db, mut key_file, mut archive_dir) = (None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
-        };
+        let mut value = || crate::value(&mut it, flag).cloned();
         match flag.as_str() {
             "--db" => db = Some(PathBuf::from(value()?)),
             "--key-file" => key_file = Some(PathBuf::from(value()?)),
@@ -552,11 +538,7 @@ fn parse(command: Command, args: &[String], env: Env<'_>) -> Result<Options, Str
     let mut files: Vec<&String> = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
-        };
+        let mut value = || crate::value(&mut it, flag).cloned();
         match flag.as_str() {
             "--db" => db = Some(value()?),
             "--public-key" => key_hex = Some(value()?),

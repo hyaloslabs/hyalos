@@ -141,15 +141,10 @@ pub enum RuleViolation {
         by: Resolution,
         stakes: Stakes,
     },
-    /// A hold is released through `Engine::reevaluate_hold` or `Engine::decide_hold`, which record
-    /// what justifies it; a raw `hold.resolved` is refused (ADR-0025).
-    #[error(
-        "a hold is released through reevaluate_hold or decide_hold, not by submitting hold.resolved"
-    )]
+    /// A hold is released through `Engine::decide_hold`, which records what justifies it; a raw
+    /// `hold.resolved` is refused (ADR-0025, ADR-0155).
+    #[error("a hold is released through decide_hold, not by submitting hold.resolved")]
     ResolveThroughTheEngineApi,
-    /// A re-evaluation asked a different gate, or about different inputs, than the hold holds.
-    #[error("that answer is for a different gate or different inputs than hold {0} holds")]
-    ReevaluatedAnotherRequest(HoldId),
     /// An event is stamped earlier than the one before it (ADR-0024).
     #[error("an event stamped {} ms comes after one stamped {} ms; log time does not go backwards", .at.as_millis(), .previous.as_millis())]
     TimeWentBackwards { previous: Timestamp, at: Timestamp },
@@ -171,7 +166,7 @@ pub enum RuleViolation {
     TaskCancelled(TaskId),
     /// This kind of event is written by an engine call that justifies it, never submitted raw.
     #[error(
-        "{kind} is recorded by the engine call that justifies it (cancel_task, reevaluate_hold, approve_policy, release_handle, issue_agent or revoke_agent), not by submitting it"
+        "{kind} is recorded by the engine call that justifies it (cancel_task, approve_policy, release_handle, issue_agent or revoke_agent), not by submitting it; hold.refused is no longer written (ADR-0155)"
     )]
     ThroughTheEngineApi { kind: &'static str },
     /// An archive that ends at an event the log has not reached cannot have been made from it.

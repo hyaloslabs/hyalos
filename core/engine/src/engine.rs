@@ -203,19 +203,6 @@ pub enum Ruling {
     Held(HoldId),
 }
 
-/// What happened when a held gate was asked again (ADR-0025).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reevaluation {
-    /// The gate answered allow in time, and the hold is released.
-    Released(Head),
-    /// The gate refused. That is recorded as a fact (`hold.refused`); the hold is still open and the
-    /// task is still held, and only a decision or a later allow changes that (ADR-0029).
-    Refused(Head),
-    /// The gate did not answer allow in time (unknown, a timeout or a late allow). Nothing was written
-    /// and the task is still held.
-    StillHeld,
-}
-
 /// The approved operator policy cannot be loaded now. Nothing is allowed on its account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyUnavailable {
@@ -239,8 +226,7 @@ impl fmt::Display for PolicyUnavailable {
 
 impl std::error::Error for PolicyUnavailable {}
 
-/// Who decided a hold at the tier of its action (ADR-0012). A fresh allow from the gate is not a
-/// decision; it goes through [`Engine::reevaluate_hold`].
+/// Who decided a hold at the tier of its action (ADR-0012).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decider {
     Policy,
@@ -520,6 +506,11 @@ impl Engine {
     }
 
     /// [`Engine::submit`] without the refusal of `hold.resolved`, for the two methods that justify one.
+    /// Submits `event` as the engine's own, through the rules every write meets.
+    fn by_engine(&mut self, at: Timestamp, event: Event) -> Result<Head, EngineError> {
+        self.submit_checked(at, Origin::Engine, event)
+    }
+
     fn submit_checked(
         &mut self,
         at: Timestamp,
@@ -765,49 +756,6 @@ impl Engine {
             }
         }
     }
-    /// Asks a held gate again. `outcome` is what [`hyalos_policy::ask`] returned for `request`, which
-    /// must be the gate and inputs the hold holds. Only an on-time allow releases the hold, recorded
-    /// as resolved by re-evaluation with the gate's reason. Unknown, a timeout and a refusal leave it
-    /// open and write nothing (ADR-0009, ADR-0025). A hold whose stakes need a decision cannot be
-    /// released this way and is refused.
-    pub fn reevaluate_hold(
-        &mut self,
-        at: Timestamp,
-        hold: HoldId,
-        request: &GateRequest,
-        outcome: Outcome,
-    ) -> Result<Reevaluation, EngineError> {
-        let held = self.open_hold(hold)?;
-        if held.gate != request.gate || held.inputs != request.inputs {
-            return Err(EngineError::Rule(RuleViolation::ReevaluatedAnotherRequest(
-                hold,
-            )));
-        }
-        match outcome {
-            Outcome::Proceed { reason } => {
-                let head = self.submit_checked(
-                    at,
-                    Origin::Engine,
-                    Event::HoldResolved {
-                        hold,
-                        by: Resolution::Reevaluated,
-                        reason,
-                        signed: Signed::None,
-                    },
-                )?;
-                Ok(Reevaluation::Released(head))
-            }
-            // A refusal is evidence that the action is refused now. It is recorded, and it releases
-            // nothing and ends nothing: only a decision does the second, and only an allow the first.
-            Outcome::Refuse { reason } => {
-                let head =
-                    self.submit_checked(at, Origin::Engine, Event::HoldRefused { hold, reason })?;
-                Ok(Reevaluation::Refused(head))
-            }
-            Outcome::Hold { .. } => Ok(Reevaluation::StillHeld),
-        }
-    }
-
     /// Ends a held task by a recorded decision (ADR-0029): afterwards it has no open holds, nothing can
     /// start on it, and a later allow from the gate releases nothing. The decider must be allowed at
     /// the stakes of every hold the task has open, and the task must be held; otherwise it is refused
@@ -819,9 +767,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::TaskCancelled {
                 task,
                 by: decider.resolution(),
@@ -842,9 +789,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HoldResolved {
                 hold,
                 by: decider.resolution(),
@@ -874,9 +820,8 @@ impl Engine {
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
         Self::check_policy(document).map_err(EngineError::Policy)?;
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PolicyApproved {
                 document: document.to_string(),
                 by: decider.resolution(),
@@ -899,9 +844,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::AgentIssued {
                 name,
                 credential,
@@ -922,9 +866,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::AgentRevoked {
                 agent,
                 by: decider.resolution(),
@@ -948,9 +891,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HandleReleased {
                 task,
                 handle,
@@ -1001,9 +943,8 @@ impl Engine {
         if verdict.answer != Answer::Allow {
             return Err(verdict.reason);
         }
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HandleReleased {
                 task,
                 handle,
@@ -1078,9 +1019,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::MergeApproved {
                 task,
                 repo: repo.to_string(),
@@ -1110,9 +1050,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginInstalled {
                 name,
                 digest,
@@ -1134,11 +1073,7 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
-            at,
-            Origin::Engine,
-            Event::PluginSnapshotImported { digest, signed_at },
-        )
+        self.by_engine(at, Event::PluginSnapshotImported { digest, signed_at })
     }
 
     /// Records that the revocation list with digest `digest`, issued at `signed_at`, was imported
@@ -1150,11 +1085,7 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
-            at,
-            Origin::Engine,
-            Event::PluginRevocationsImported { digest, signed_at },
-        )
+        self.by_engine(at, Event::PluginRevocationsImported { digest, signed_at })
     }
 
     /// Records that the signed index at `location`, with digest `digest`, issued at `signed_at`, was
@@ -1167,9 +1098,8 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginIndexAccepted {
                 location,
                 digest,
@@ -1188,9 +1118,8 @@ impl Engine {
         digest: Digest,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginRevoked {
                 name,
                 digest,
@@ -1209,9 +1138,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginPolicySet {
                 policy,
                 by: decider.resolution(),
@@ -1233,9 +1161,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::ProgramDecided {
                 program,
                 stands,
@@ -1307,15 +1234,5 @@ impl Engine {
             None => (None, ""),
         };
         Policies::load(document).map_err(|error| PolicyUnavailable { since, error })
-    }
-
-    fn open_hold(&self, hold: HoldId) -> Result<&crate::Hold, EngineError> {
-        match self.state.holds().get(&hold) {
-            None => Err(EngineError::Rule(RuleViolation::UnknownHold(hold))),
-            Some(_) if !self.state.hold_is_open(&hold) => {
-                Err(EngineError::Rule(RuleViolation::HoldNotOpen(hold)))
-            }
-            Some(h) => Ok(h),
-        }
     }
 }

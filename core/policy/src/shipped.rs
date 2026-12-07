@@ -12,16 +12,6 @@ pub const BASELINE: &str = include_str!("../policies/baseline.cedar");
 
 pub use hyalos_types::Tier;
 
-/// The action group in the schema that stands for a tier (ADR-0012). The schema puts each action in
-/// exactly one.
-pub fn tier_group(tier: Tier) -> &'static str {
-    match tier {
-        Tier::Routine => "routine",
-        Tier::Escalated => "escalated",
-        Tier::Irreversible => "irreversible",
-    }
-}
-
 /// An action policy can be asked about. The set is the schema's, and a test keeps them equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {

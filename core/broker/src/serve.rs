@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use hyalos_types::reason::code;
 use hyalos_types::wire::{
     MAX_PLUGIN_INPUT, PluginCall, ToBroker, ToEngine, WIRE_VERSION, WireError, read_frame,
     write_frame,
@@ -363,10 +364,6 @@ impl Broker {
 /// The engine is answered that `job`'s request is refused, and why.
 fn refused(job: JobId, reason: ReasonCode) -> Result<Option<Vec<ToEngine>>, ServeError> {
     Ok(Some(vec![ToEngine::Refused { job, reason }]))
-}
-
-fn code(text: &str) -> ReasonCode {
-    ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
 }
 
 /// Why serving ended other than by the engine closing the channel or saying stop.
