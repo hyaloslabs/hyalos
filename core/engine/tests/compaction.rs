@@ -107,7 +107,7 @@ fn apply(e: &mut Engine, n: u64, op: &Op) -> Res {
             e.submit(t, Origin::Engine, Event::TaskCompleted { task: *task })?;
         }
         Op::Cancel(task, decider) => {
-            e.cancel_task(t, *task, *decider, why())?;
+            e.cancel_task(t, *task, *decider, why(), false)?;
         }
         Op::Refuse(_) => return Err("hold.refused is written raw by the driver".into()),
     }

@@ -49,7 +49,7 @@ const USAGE: &str = "usage: hyalos mcp [--listen <loopback address:port>] [--bas
 /// Where the stdio server takes the driving agent's credential from.
 pub const CREDENTIAL_VAR: &str = "HYALOS_AGENT_CREDENTIAL";
 
-const INSTRUCTIONS: &str = "Hyalos runs agent jobs contained, within a signed manifest. start_job runs the fix-issue workflow on a GitHub issue and answers with a task (with the Tasks extension, poll tasks/get; without it, use job_status and job_result). list_tasks shows the tasks in its event log and the state of each one's jobs. list_approvals shows what waits for the operator's decision (holds, and issues a run waits for them to release to its harness) and the command they run for it; nothing here can decide it. list_learnings shows what the log says happened, grouped, each learning with its provenance and the events it was learned from.";
+const INSTRUCTIONS: &str = "Hyalos runs agent jobs contained, within a signed manifest. start_job runs the fix-issue workflow on a GitHub issue and answers with a task (with the Tasks extension, poll tasks/get; without it, use job_status and job_result). list_tasks shows the tasks in its event log and the state of each one's jobs. list_approvals shows what waits for the operator's decision (holds, and issues a run waits for them to release to its harness) and the command they run for it; nothing here can decide it. list_learnings shows what the log says happened, grouped, each learning with its provenance and the events it was learned from. start_os_task starts a hyalOS task the operator set up, by its name and input lines: it waits for the operator's signature and the customer's authorisation, and tasks/cancel stops it.";
 
 /// How often a client is asked to poll a run's task. A run takes minutes.
 pub const POLL_MS: u64 = 5_000;
@@ -330,6 +330,15 @@ impl EngineTools {
             requires: &[],
             task: TaskSupport::Never,
         };
+        let start_os_task = Tool {
+            name: "start_os_task",
+            title: "Start a hyalOS task",
+            description: "Starts a hyalOS task the operator set up, by its name, with its input lines: Hyalos fetches what the task reads and answers with a task, the hyalOS task's identity and its program, then the task waits. Nothing runs until the operator signs the program with hyalos os sign <program> at their own terminal and the customer's authorisation is given. A task with the same identity already waiting is refused, naming it. Stop it with tasks/cancel or hyalos stop.",
+            input_schema: input("start_os_task")?,
+            output_schema: output("start_os_task"),
+            requires: &[],
+            task: TaskSupport::Never,
+        };
         Ok(Self {
             log,
             launcher,
@@ -341,6 +350,7 @@ impl EngineTools {
                 job_result,
                 list_approvals,
                 list_learnings,
+                start_os_task,
             ],
         })
     }
@@ -393,6 +403,45 @@ impl EngineTools {
         };
         self.view(task)
             .ok_or_else(|| Called::error("the job started but its task cannot be read"))
+    }
+
+    /// `start_os_task` (ADR-0156): the setup's name and the agent's input lines, each checked only for
+    /// its type, are the runner's; the reply holds ids and digests, never an argument.
+    fn start_os_task(&self, arguments: &Map<String, Value>) -> Called {
+        let line = |v: &Value| v.as_str().filter(|l| !l.contains('\n')).map(str::to_string);
+        let inputs = arguments.get("inputs").and_then(Value::as_array);
+        let inputs = inputs.and_then(|lines| lines.iter().map(line).collect::<Option<Vec<_>>>());
+        let name = arguments.get("task").and_then(Value::as_str);
+        let inputs = inputs.filter(|l| !l.is_empty());
+        let (Some(name), Some(inputs), 2) = (name, inputs, arguments.len()) else {
+            return Called::error("os.arguments_refused");
+        };
+        let task = match self.launcher.start_os(name, &inputs) {
+            Ok(task) => task,
+            Err(why) => return Called::error(&why),
+        };
+        let state = self.log.read().ok();
+        let doc = state
+            .as_ref()
+            .and_then(|s| Some((s, self.launcher.runs.os_start(s, task)?)));
+        let Some((state, doc)) = doc else {
+            return Called::error("the task started but its start document cannot be read");
+        };
+        let (hyalos_task, program) = (doc.hyalos_task, doc.program);
+        let stands = state
+            .programs()
+            .iter()
+            .find(|p| program == Some(p.program.to_string()));
+        let mut waiting_on = vec!["authorisation"];
+        let mut text = format!("Task {} waits for the customer's authorisation", task.seq());
+        if !stands.is_some_and(|p| p.stands) {
+            waiting_on.insert(0, "signature");
+            let program = program.as_deref().unwrap_or_default();
+            text += &format!(", and for the operator to run hyalos os sign {program}");
+        }
+        let value = json!({"task": task.seq().to_string(), "hyalos_task": hyalos_task,
+            "program": program, "waiting_on": waiting_on});
+        Called::described(value, &format!("{text}."))
     }
 
     /// `task` as an MCP task, if it is a run this server started. A run whose runner stopped is
@@ -849,6 +898,7 @@ impl Tools for EngineTools {
             "list_approvals" => self.list_approvals(arguments),
             "list_learnings" => self.list_learnings(arguments),
             "start_job" => shown(self.start_job(arguments)),
+            "start_os_task" => self.start_os_task(arguments),
             "job_status" => shown(self.task_id(arguments)),
             "job_result" => match self.task_id(arguments) {
                 Ok(TaskView {
@@ -887,7 +937,8 @@ impl Tools for EngineTools {
         let Ok(state) = self.log.read() else {
             return false;
         };
-        if runs::view(&state, &self.launcher.runs, task).is_none() {
+        let os_started = self.launcher.runs.os_start(&state, task).is_some();
+        if runs::view(&state, &self.launcher.runs, task).is_none() && !os_started {
             return false;
         }
         if let Err(e) = self.launcher.cancel(&state, task) {

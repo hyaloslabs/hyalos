@@ -237,6 +237,64 @@
       "additionalProperties": false
     }
   },
+  "start_os_task": {
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "The name of a task the operator set up, as their operations page lists it."
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "One input line, with no newline."
+          },
+          "description": "The task's input lines, one or more."
+        }
+      },
+      "required": [
+        "task",
+        "inputs"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "The task's id, for tasks/cancel, job_status and job_result."
+        },
+        "hyalos_task": {
+          "type": "string",
+          "description": "The hyalOS task's identity, 64 hexadecimal characters."
+        },
+        "program": {
+          "type": "string",
+          "description": "The program the operator signs, 64 hexadecimal characters."
+        },
+        "waiting_on": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "signature",
+              "authorisation"
+            ]
+          }
+        }
+      },
+      "required": [
+        "task",
+        "hyalos_task",
+        "program",
+        "waiting_on"
+      ]
+    }
+  },
   "approval_schema": {
     "type": "object",
     "properties": {

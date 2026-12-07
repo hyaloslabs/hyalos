@@ -28,6 +28,8 @@ use hyalos_types::workflow::{Field, TypedValue};
 use hyalos_types::{JobOutcome, Resolution, TaskId, Timestamp};
 use serde_json::{Map, Value, json};
 
+use crate::os_agent::{self, OsStart, START_LOCK};
+use crate::os_launch::FETCH_LIMIT;
 use crate::paths::{self, Env};
 use crate::run_cmd::{self, Request, Stored, request_digest, why};
 use crate::workflow_run;
@@ -38,6 +40,9 @@ pub const RUNS_DIR: &str = "runs";
 /// How long the server waits for a runner to record its task: finding a substrate may take
 /// [`run_cmd::DETECT_TIMEOUT`], and opening the log and the App a little more.
 pub const START_WAIT: Duration = Duration::from_secs(90);
+
+/// How old a hyalOS start entry no runner holds must be before a start removes it (ADR-0156).
+pub const STALE_START: Duration = FETCH_LIMIT.saturating_add(START_WAIT);
 
 /// The files of the runs, in one owner-only directory.
 #[derive(Debug, Clone)]
@@ -65,7 +70,7 @@ impl Runs {
         self.dir.join(format!("task-{}.{ext}", task.seq()))
     }
 
-    fn starting(&self, nonce: &str, ext: &str) -> PathBuf {
+    pub(crate) fn starting(&self, nonce: &str, ext: &str) -> PathBuf {
         self.dir.join(format!("start-{nonce}.{ext}"))
     }
 
@@ -75,6 +80,56 @@ impl Runs {
         let recorded = state.tasks().get(&task)?.request;
         let request = read_request(&self.file(task, "json")).ok()?;
         (request_digest(&request) == recorded).then_some(request)
+    }
+
+    /// `task`'s start document of the hyalOS kind, if the identity and program in it are those its
+    /// `task.created` recorded: a hyalOS task an agent started (ADR-0156).
+    pub fn os_start(&self, state: &State, task: TaskId) -> Option<OsStart> {
+        let recorded = state.tasks().get(&task)?.request;
+        let doc = OsStart::read(&self.file(task, "json"))?;
+        (doc.request()? == recorded).then_some(doc)
+    }
+
+    /// Under [`START_LOCK`] (ADR-0156): renames the start entry of a runner that died after
+    /// `task.created` to its open task's name, lock first and the document last; with `sweep`, also
+    /// removes an entry older than [`STALE_START`] that names no task and whose lock no runner holds.
+    pub fn tidy_starts(&self, state: &State, sweep: bool) {
+        let names = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        for name in names.filter_map(|e| e.file_name().into_string().ok()) {
+            let nonce = name
+                .strip_prefix("start-")
+                .and_then(|n| n.strip_suffix(".json"));
+            let doc = nonce.and_then(|n| Some((n, OsStart::read(&self.starting(n, "json"))?)));
+            let Some((nonce, doc)) = doc else { continue };
+            let (tasks, request) = (state.tasks(), doc.request());
+            let bare = |id: TaskId| !self.file(id, "json").exists();
+            let open = |id: TaskId, s: TaskStatus| s == TaskStatus::Open && bare(id);
+            let found = tasks
+                .iter()
+                .find(|(id, t)| Some(t.request) == request && open(**id, t.status()));
+            if let Some((task, _)) = found {
+                for ext in ["lock", "log", "os", "json"] {
+                    let _ = std::fs::rename(self.starting(nonce, ext), self.file(*task, ext));
+                }
+            } else if sweep
+                && !tasks.values().any(|t| Some(t.request) == request)
+                && self.stale(nonce)
+            {
+                for ext in ["json", "log", "lock"] {
+                    let _ = std::fs::remove_file(self.starting(nonce, ext));
+                }
+                let _ = std::fs::remove_dir_all(self.starting(nonce, "os"));
+            }
+        }
+    }
+
+    /// Whether the start entry `nonce` is older than [`STALE_START`] by its document's mtime, and no
+    /// live runner holds its lock.
+    fn stale(&self, nonce: &str) -> bool {
+        let modified = std::fs::metadata(self.starting(nonce, "json")).and_then(|m| m.modified());
+        let age = modified.ok().and_then(|at| at.elapsed().ok());
+        age.is_some_and(|age| age > STALE_START)
+            && matches!(lock(&self.starting(nonce, "lock")), Ok(Some(_)))
     }
 
     /// The handle `task`'s runner holds for the operator to release, with the issue's repository and
@@ -182,7 +237,7 @@ fn read_request(path: &Path) -> Result<Request, String> {
 }
 
 /// A new owner-only file, which must not exist.
-fn create_private(path: &Path) -> std::io::Result<File> {
+pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -190,8 +245,14 @@ fn create_private(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// A new owner-only file holding `bytes`.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let written = create_private(path).and_then(|mut file| file.write_all(bytes));
+    written.map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 /// Opens (creating it if need be) and locks `path`. `Ok(None)` if another process holds it.
-fn lock(path: &Path) -> Result<Option<File>, String> {
+pub(crate) fn lock(path: &Path) -> Result<Option<File>, String> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -217,6 +278,11 @@ pub fn start(nonce: &str) -> ExitCode {
     let started = (|| {
         let runs = Runs::from_env(&env)?;
         let held = lock(&runs.starting(nonce, "lock"))?.ok_or("this run is already starting")?;
+        if let Some(doc) = OsStart::read(&runs.starting(nonce, "json")) {
+            let started = os_agent::start(&runs, nonce, doc, &env);
+            drop(held);
+            return started;
+        }
         let request = read_request(&runs.starting(nonce, "json"))?;
         let mut setup = run_cmd::setup(&env)?;
         let named = runs.clone();
@@ -282,6 +348,9 @@ pub fn resume(task: &str, auto: bool) -> ExitCode {
         // Asked again by hand: the error a runner stopped with is this one's to meet.
         let _ = std::fs::remove_file(runs.file(task, "failed"));
         let summary = (|| {
+            if OsStart::read(&runs.file(task, "json")).is_some() {
+                return os_agent::drive(&runs, task, &env).map(|()| None);
+            }
             let request = read_request(&runs.file(task, "json"))?;
             let mut setup = run_cmd::setup(&env)?;
             setup.interrupt.watch(runs.file(task, "cancel"));
@@ -320,26 +389,44 @@ impl Launcher {
     /// The nonce is set on `request` too, so its digest is this call's alone and [`Launcher::adopt`]
     /// with the same request can only find the task this call's runner recorded.
     pub fn start(&self, request: &mut Request) -> Result<TaskId, String> {
-        paths::make_private_dir(&self.runs.dir)?;
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|e| format!("the system gave no randomness: {e}"))?;
-        let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let nonce = nonce()?;
         request.nonce = Some(nonce.clone());
-        let document = self.runs.starting(&nonce, "json");
-        let log = self.runs.starting(&nonce, "log");
-        let failed = |e: std::io::Error| format!("cannot write the run's request: {e}");
         let bytes = serde_json::to_vec(&request.stored()).map_err(|e| e.to_string())?;
-        create_private(&document)
-            .and_then(|mut f| f.write_all(&bytes))
-            .map_err(failed)?;
-        let stderr = create_private(&log).map_err(failed)?;
+        self.spawn(&nonce, &bytes, self.wait)
+    }
+
+    /// A runner for the hyalOS task an agent starts from the setup `name` with its input lines
+    /// (ADR-0156), as [`Launcher::start`] starts one, given [`FETCH_LIMIT`] more to answer.
+    pub fn start_os(&self, name: &str, inputs: &[String]) -> Result<TaskId, String> {
+        let nonce = nonce()?;
+        let doc =
+            serde_json::json!({"os_start": 1, "name": name, "inputs": inputs, "nonce": nonce});
+        let bytes = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+        self.spawn(&nonce, &bytes, self.wait + FETCH_LIMIT)
+    }
+
+    /// Writes the start document `bytes` for `nonce` and starts its runner, waiting `wait` for the
+    /// task it records.
+    fn spawn(&self, nonce: &str, bytes: &[u8], wait: Duration) -> Result<TaskId, String> {
+        paths::make_private_dir(&self.runs.dir)?;
+        let document = self.runs.starting(nonce, "json");
+        let log = self.runs.starting(nonce, "log");
+        write_private(&document, bytes)?;
+        let stderr =
+            create_private(&log).map_err(|e| format!("cannot write the run's log: {e}"))?;
         let forget = || {
-            for ext in ["json", "log", "lock"] {
-                let _ = std::fs::remove_file(self.runs.starting(&nonce, ext));
+            // A hyalOS start that read its task may have recorded it: the sweep finishes or removes
+            // it under the start lock (ADR-0156).
+            if OsStart::read(&document).is_some_and(|d| d.program.is_some()) {
+                return;
             }
+            for ext in ["json", "log", "lock"] {
+                let _ = std::fs::remove_file(self.runs.starting(nonce, ext));
+            }
+            let _ = std::fs::remove_dir_all(self.runs.starting(nonce, "os"));
         };
         let child = Command::new(&self.exe)
-            .args(["run", "--mcp-start", &nonce])
+            .args(["run", "--mcp-start", nonce])
             .env_remove(crate::mcp_cmd::CREDENTIAL_VAR)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -362,7 +449,7 @@ impl Launcher {
                 let _ = tx.send(line);
             });
         }
-        let said = rx.recv_timeout(self.wait).unwrap_or_default();
+        let said = rx.recv_timeout(wait).unwrap_or_default();
         let task = said
             .trim()
             .strip_prefix("task ")
@@ -416,7 +503,8 @@ impl Launcher {
             .is_some_and(|t| t.status() == TaskStatus::Open);
         if !unfinished
             || last_job_held(state, task)
-            || self.runs.request(state, task).is_none()
+            || (self.runs.request(state, task).is_none()
+                && self.runs.os_start(state, task).is_none())
             || self.runs.has_failed(task)
             || self.runs.is_running(task)
         {
@@ -446,6 +534,10 @@ impl Launcher {
 
     /// Every unfinished run whose runner stopped, started again: what the server does when it starts.
     pub fn resume_all(&self, state: &State) {
+        // A start whose runner died after `task.created` is named after its task first (ADR-0156).
+        if let Ok(Some(_held)) = lock(&self.runs.dir.join(START_LOCK)) {
+            self.runs.tidy_starts(state, false);
+        }
         for task in state.tasks().keys() {
             self.resume_if_stopped(state, *task);
         }
@@ -468,6 +560,13 @@ impl Launcher {
         }
         Ok(())
     }
+}
+
+/// The nonce a start's files are named by: 16 random bytes in hexadecimal.
+fn nonce() -> Result<String, String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| format!("the system gave no randomness: {e}"))?;
+    Ok(nonce.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Whether `task`'s last job ended held. Its run stopped there, and only a decision on the hold, never

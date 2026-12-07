@@ -476,6 +476,67 @@
           "learnings"
         ]
       }
+    },
+    {
+      "name": "start_os_task",
+      "title": "Start a hyalOS task",
+      "description": "Starts a hyalOS task the operator set up, by its name, with its input lines: Hyalos fetches what the task reads and answers with a task, the hyalOS task's identity and its program, then the task waits. Nothing runs until the operator signs the program with hyalos os sign <program> at their own terminal and the customer's authorisation is given. A task with the same identity already waiting is refused, naming it. Stop it with tasks/cancel or hyalos stop.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The name of a task the operator set up, as their operations page lists it."
+          },
+          "inputs": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "description": "One input line, with no newline."
+            },
+            "description": "The task's input lines, one or more."
+          }
+        },
+        "required": [
+          "task",
+          "inputs"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task's id, for tasks/cancel, job_status and job_result."
+          },
+          "hyalos_task": {
+            "type": "string",
+            "description": "The hyalOS task's identity, 64 hexadecimal characters."
+          },
+          "program": {
+            "type": "string",
+            "description": "The program the operator signs, 64 hexadecimal characters."
+          },
+          "waiting_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "signature",
+                "authorisation"
+              ]
+            }
+          }
+        },
+        "required": [
+          "task",
+          "hyalos_task",
+          "program",
+          "waiting_on"
+        ]
+      }
     }
   ]
 }

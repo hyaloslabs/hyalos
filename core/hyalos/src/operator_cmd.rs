@@ -30,7 +30,8 @@ const APPROVE_USAGE: &str = "usage: hyalos approve <hold> [--reason <code>] [--p
   --reason is a short code (default approved.operator)";
 
 const CANCEL_USAGE: &str = "usage: hyalos cancel <task> [--reason <code>] [--passphrase-stdin]
-  ends held task <task> as your decision, signed with your approval key after your passphrase.
+  ends held task <task>, or a waiting hyalOS task an agent started, as your decision, signed with
+  your approval key after your passphrase.
   --reason is a short code (default cancelled.operator)";
 
 const RELEASE_USAGE: &str = "usage: hyalos release <task> [--reason <code>] [--passphrase-stdin]
@@ -154,8 +155,12 @@ pub fn cancel_with(args: &[String], env: Env<'_>) -> Result<String, (u8, String)
     })?;
     let mut engine = operator::engine(env, source).map_err(|e| (1, e))?;
     let at = hyalos_types::Clock::now(&SystemClock);
+    let task = TaskId::from_seq(id);
+    // An open task with no job may be cancelled only if an agent started it (ADR-0157).
+    let runs = crate::runs::Runs::from_env(env);
+    let agent_started = runs.is_ok_and(|r| r.os_start(engine.state(), task).is_some());
     let head = engine
-        .cancel_task(at, TaskId::from_seq(id), Decider::Human, reason)
+        .cancel_task(at, task, Decider::Human, reason, agent_started)
         .map_err(|e| (1, format!("task {id}: {e}")))?;
     Ok(format!(
         "cancelled task {id} at event {}, signed by you\n",

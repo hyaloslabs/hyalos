@@ -19,7 +19,7 @@ use hyalos_types::{
     TaskId, Timestamp, Writers,
 };
 
-use crate::state::{Pruned, RuleViolation, State};
+use crate::state::{Pruned, RuleViolation, State, TaskStatus};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -517,6 +517,18 @@ impl Engine {
         origin: Origin,
         event: Event,
     ) -> Result<Head, EngineError> {
+        self.submit_when(at, origin, event, |_| Ok(()))
+    }
+
+    /// Writes `event` as [`Self::submit_checked`] does, once `allowed` also passes against the state
+    /// each write attempt has caught up to.
+    fn submit_when(
+        &mut self,
+        at: Timestamp,
+        origin: Origin,
+        event: Event,
+        allowed: impl Fn(&State) -> Result<(), RuleViolation>,
+    ) -> Result<Head, EngineError> {
         if self.poisoned {
             return Err(EngineError::Poisoned);
         }
@@ -531,6 +543,7 @@ impl Engine {
         }
         for _ in 0..WRITE_ATTEMPTS {
             self.catch_up()?;
+            allowed(&self.state).map_err(EngineError::Rule)?;
             // Signed after catching up, so the approval names the last event this engine has read.
             let event = self.sign(&event)?;
             let payload = event
@@ -756,26 +769,32 @@ impl Engine {
             }
         }
     }
-    /// Ends a held task by a recorded decision (ADR-0029): afterwards it has no open holds, nothing can
-    /// start on it, and a later allow from the gate releases nothing. The decider must be allowed at
-    /// the stakes of every hold the task has open, and the task must be held; otherwise it is refused
-    /// and nothing is written. `reason` is a short code, never free text.
+    /// Ends a task by a recorded decision (ADR-0029, ADR-0157): afterwards it has no open holds,
+    /// nothing can start on it, and a later allow from the gate releases nothing. The decider must be
+    /// allowed at the stakes of every hold the task has open, and the task must be held, or, only when
+    /// `agent_started`, open with no job, checked against the state each write attempt has caught up
+    /// to; otherwise it is refused and nothing is written. `reason` is a short code, never free text.
     pub fn cancel_task(
         &mut self,
         at: Timestamp,
         task: TaskId,
         decider: Decider,
         reason: ReasonCode,
+        agent_started: bool,
     ) -> Result<Head, EngineError> {
-        self.by_engine(
-            at,
-            Event::TaskCancelled {
-                task,
-                by: decider.resolution(),
-                reason,
-                signed: Signed::None,
-            },
-        )
+        let held = move |state: &State| match state.tasks().get(&task).map(|t| t.status()) {
+            Some(status) if status != TaskStatus::Held && !agent_started => {
+                Err(RuleViolation::TaskNotHeld { task, status })
+            }
+            _ => Ok(()),
+        };
+        let event = Event::TaskCancelled {
+            task,
+            by: decider.resolution(),
+            reason,
+            signed: Signed::None,
+        };
+        self.submit_when(at, Origin::Engine, event, held)
     }
 
     /// Records a decision by the tier of the held action: policy for a routine hold, the verifier
