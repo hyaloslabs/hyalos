@@ -1410,3 +1410,23 @@ fn learnings_come_with_their_provenance_and_the_events_they_were_learned_from() 
     assert_eq!(events(&m).unwrap(), before);
     drop(lock);
 }
+
+/// The tool list as the base commit served it, pinned before its schemas moved to `tools.json`
+/// (S-06.3). A later tool is appended after these, so the answer's first tools are compared.
+#[test]
+fn tools_list_matches_the_base_commit_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/tools_list.json")).unwrap();
+    let pinned = fixture["tools"].as_array().unwrap();
+    let m = Machine::new("tools-list").unwrap();
+    m.install_key().unwrap();
+    m.log_two_tasks().unwrap();
+    let credential = m.issue("claude-code").unwrap();
+    let answers = m
+        .stdio(Some(&credential), &[request(1, "tools/list", json!({}))])
+        .unwrap();
+    let served = answers[0]["result"]["tools"].as_array().unwrap();
+    assert!(served.len() >= pinned.len(), "{served:?}");
+    for (pinned, served) in pinned.iter().zip(served) {
+        assert_eq!(served, pinned, "{}", pinned["name"]);
+    }
+}
