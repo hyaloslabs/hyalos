@@ -295,6 +295,47 @@
       ]
     }
   },
+  "pass_authorisation": {
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "The task's id, as start_os_task answered it."
+        },
+        "authorisation": {
+          "type": "string",
+          "description": "The identifier the customer's authorisation gave, unchanged: 64 ASCII letters and digits."
+        }
+      },
+      "required": [
+        "task",
+        "authorisation"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "waiting_on": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "signature"
+            ]
+          }
+        }
+      },
+      "required": [
+        "task",
+        "waiting_on"
+      ]
+    }
+  },
   "approval_schema": {
     "type": "object",
     "properties": {

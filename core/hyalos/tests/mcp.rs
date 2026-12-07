@@ -960,7 +960,8 @@ fn approvals_are_shown_with_the_operators_commands_and_the_server_cannot_decide_
             "job_result",
             "list_approvals",
             "list_learnings",
-            "start_os_task"
+            "start_os_task",
+            "pass_authorisation"
         ]
     );
 

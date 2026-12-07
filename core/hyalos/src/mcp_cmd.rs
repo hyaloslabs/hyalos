@@ -32,6 +32,7 @@ use crate::clock::SystemClock;
 use crate::mcp::{
     self, Admit, Called, Progress, Refusal, Server, TaskState, TaskSupport, TaskView, Tool, Tools,
 };
+use crate::os_agent;
 use crate::paths;
 use crate::run_cmd::{self, Request};
 use crate::runs::{self, Launcher, Phase, Released, RunView, Runs};
@@ -49,7 +50,7 @@ const USAGE: &str = "usage: hyalos mcp [--listen <loopback address:port>] [--bas
 /// Where the stdio server takes the driving agent's credential from.
 pub const CREDENTIAL_VAR: &str = "HYALOS_AGENT_CREDENTIAL";
 
-const INSTRUCTIONS: &str = "Hyalos runs agent jobs contained, within a signed manifest. start_job runs the fix-issue workflow on a GitHub issue and answers with a task (with the Tasks extension, poll tasks/get; without it, use job_status and job_result). list_tasks shows the tasks in its event log and the state of each one's jobs. list_approvals shows what waits for the operator's decision (holds, and issues a run waits for them to release to its harness) and the command they run for it; nothing here can decide it. list_learnings shows what the log says happened, grouped, each learning with its provenance and the events it was learned from. start_os_task starts a hyalOS task the operator set up, by its name and input lines: it waits for the operator's signature and the customer's authorisation, and tasks/cancel stops it.";
+const INSTRUCTIONS: &str = "Hyalos runs agent jobs contained, within a signed manifest. start_job runs the fix-issue workflow on a GitHub issue and answers with a task (with the Tasks extension, poll tasks/get; without it, use job_status and job_result). list_tasks shows the tasks in its event log and the state of each one's jobs. list_approvals shows what waits for the operator's decision (holds, and issues a run waits for them to release to its harness) and the command they run for it; nothing here can decide it. list_learnings shows what the log says happened, grouped, each learning with its provenance and the events it was learned from. start_os_task starts a hyalOS task the operator set up, by its name and input lines: it waits for the operator's signature and the customer's authorisation, which pass_authorisation hands it, and tasks/cancel stops it.";
 
 /// How often a client is asked to poll a run's task. A run takes minutes.
 pub const POLL_MS: u64 = 5_000;
@@ -297,7 +298,7 @@ impl EngineTools {
         let job_status = Tool {
             name: "job_status",
             title: "A job's status",
-            description: "The task start_job answered, as tasks/get shows it: its status, how many of its steps are done, and once it has ended its result. For clients without the Tasks extension.",
+            description: "The task start_job or start_os_task answered, as tasks/get shows it: its status, how many of its steps are done or what a hyalOS task waits on, and once it has ended its result. For clients without the Tasks extension.",
             input_schema: input("job_status")?,
             output_schema: output("job_status"),
             requires: &[],
@@ -339,6 +340,15 @@ impl EngineTools {
             requires: &[],
             task: TaskSupport::Never,
         };
+        let pass_authorisation = Tool {
+            name: "pass_authorisation",
+            title: "Hand a hyalOS task the customer's authorisation",
+            description: "Hands a waiting task start_os_task answered the identifier the customer's authorisation gave them, unchanged: 64 letters and digits. It checks only the identifier's form and keeps the first one; it authorises nothing, since the customer did that, and it never shows the identifier again. The task runs once the operator has also signed its program. Answers what the task still waits on.",
+            input_schema: input("pass_authorisation")?,
+            output_schema: output("pass_authorisation"),
+            requires: &[],
+            task: TaskSupport::Never,
+        };
         Ok(Self {
             log,
             launcher,
@@ -351,6 +361,7 @@ impl EngineTools {
                 list_approvals,
                 list_learnings,
                 start_os_task,
+                pass_authorisation,
             ],
         })
     }
@@ -427,14 +438,11 @@ impl EngineTools {
         let Some((state, doc)) = doc else {
             return Called::error("the task started but its start document cannot be read");
         };
+        let stands = os_agent::stands(state, &doc);
         let (hyalos_task, program) = (doc.hyalos_task, doc.program);
-        let stands = state
-            .programs()
-            .iter()
-            .find(|p| program == Some(p.program.to_string()));
         let mut waiting_on = vec!["authorisation"];
         let mut text = format!("Task {} waits for the customer's authorisation", task.seq());
-        if !stands.is_some_and(|p| p.stands) {
+        if !stands {
             waiting_on.insert(0, "signature");
             let program = program.as_deref().unwrap_or_default();
             text += &format!(", and for the operator to run hyalos os sign {program}");
@@ -448,9 +456,47 @@ impl EngineTools {
     /// started again here.
     fn view(&self, task: TaskId) -> Option<TaskView> {
         let state = self.log.read().ok()?;
+        // Whether its runner had stopped, read before resuming it.
+        let stopped = !self.launcher.runs.is_running(task);
         self.launcher.resume_if_stopped(&state, task);
-        runs::view(&state, &self.launcher.runs, task)
-            .map(|v| task_view(&v, &open_holds(&state, Some(task))))
+        let runs = &self.launcher.runs;
+        let fix_issue = runs::view(&state, runs, task);
+        let view = fix_issue.map(|v| task_view(&v, &open_holds(&state, Some(task))));
+        view.or_else(|| os_task_view(&state, runs, task, stopped))
+    }
+
+    /// `pass_authorisation` (ADR-0158): it checks, in order, that the task is a hyalOS task an agent
+    /// started, the identifier's form, that the task still waits, and that none is kept yet. It keeps
+    /// the identifier, writes no event and never echoes it.
+    fn pass_authorisation(&self, arguments: &Map<String, Value>) -> Called {
+        let other = |k: &String| k != "task" && k != "authorisation";
+        if arguments.keys().any(other) {
+            return Called::error("this tool takes only task and authorisation");
+        }
+        let text = |key| arguments.get(key).and_then(Value::as_str);
+        let task = text("task").and_then(parse_task);
+        let (state, runs) = (self.log.read().ok(), &self.launcher.runs);
+        let found = state.as_ref().and_then(|s| {
+            let task = task?;
+            Some((task, runs.os_start(s, task)?, s.tasks().get(&task)?))
+        });
+        let Some((task, doc, t)) = found else {
+            return Called::error("there is no such task");
+        };
+        let Some(id) = text("authorisation").filter(|id| os_agent::well_formed(id)) else {
+            return Called::error("os.authorisation_malformed");
+        };
+        if t.status() != TaskStatus::Open {
+            return Called::error("os.task_not_waiting");
+        }
+        if let Err(code) = os_agent::keep(runs, task, id) {
+            return Called::error(code);
+        }
+        let stands = state.as_ref().is_some_and(|s| os_agent::stands(s, &doc));
+        let waiting_on: &[&str] = if stands { &[] } else { &["signature"] };
+        let value = json!({"task": task.seq().to_string(), "waiting_on": waiting_on});
+        let text = format!("Task {} keeps the customer's authorisation.", task.seq());
+        Called::described(value, &text)
     }
 
     fn task_id(&self, arguments: &Map<String, Value>) -> Result<TaskView, Called> {
@@ -899,6 +945,7 @@ impl Tools for EngineTools {
             "list_learnings" => self.list_learnings(arguments),
             "start_job" => shown(self.start_job(arguments)),
             "start_os_task" => self.start_os_task(arguments),
+            "pass_authorisation" => self.pass_authorisation(arguments),
             "job_status" => shown(self.task_id(arguments)),
             "job_result" => match self.task_id(arguments) {
                 Ok(TaskView {
@@ -1045,6 +1092,27 @@ fn task_view(view: &RunView, open: &[(HoldId, Hold)]) -> TaskView {
         message: Some(message),
         state,
     }
+}
+
+/// An agent-started hyalOS task as an MCP task (ADR-0156), read from the log and its files alone.
+fn os_task_view(state: &State, runs: &Runs, task: TaskId, stopped: bool) -> Option<TaskView> {
+    let (doc, t) = (runs.os_start(state, task)?, state.tasks().get(&task)?);
+    let message = match (&t.cancelled, t.status()) {
+        (Some(c), _) => format!("cancelled (operator, {})", c.reason),
+        (None, TaskStatus::Completed) => "cancelled (agent)".into(),
+        _ => os_agent::waiting(state, runs, task, &doc, stopped),
+    };
+    let ended = t.cancelled.as_ref().map(|c| c.at).or(t.completed_at);
+    let state = ended.map_or(TaskState::Working, |_| TaskState::Cancelled);
+    Some(TaskView {
+        id: task.seq().to_string(),
+        created_ms: t.created_at.as_millis(),
+        updated_ms: ended.unwrap_or(t.created_at).as_millis(),
+        ttl_ms: None,
+        poll_ms: Some(POLL_MS),
+        message: Some(message),
+        state,
+    })
 }
 
 /// A run's result. The values are typed (a truth value, a number, or one of the options the
