@@ -474,8 +474,11 @@ impl EngineTools {
         let text = |key| arguments.get(key).and_then(Value::as_str);
         let task = text("task").and_then(parse_task);
         let (state, runs) = (self.log.read().ok(), &self.launcher.runs);
-        let found = |s: &State| Some((task?, runs.os_start(s, task?)?, s.tasks().get(&task?)?));
-        let Some((task, doc, t)) = state.as_ref().and_then(found) else {
+        let found = state.as_ref().and_then(|s| {
+            let task = task?;
+            Some((task, runs.os_start(s, task)?, s.tasks().get(&task)?))
+        });
+        let Some((task, doc, t)) = found else {
             return Called::error("there is no such task");
         };
         let Some(id) = text("authorisation").filter(|id| os_agent::well_formed(id)) else {
