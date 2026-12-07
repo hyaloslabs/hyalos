@@ -1,6 +1,6 @@
 # ADR-0158: The agent hands a waiting task the customer's authorisation
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
