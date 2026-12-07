@@ -1,6 +1,6 @@
 # ADR-0029: Cancelling a held task, and recording a refusal
 
-**Status:** Accepted; its rule that re-evaluation records a refusal as `hold.refused` superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md)
+**Status:** Accepted; its rule that re-evaluation records a refusal as `hold.refused` superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md); its rule that only a held task can be cancelled amended by [ADR-0157](0157-the-operator-cancels-a-waiting-agent-started-task.md)
 
 ## Context
 
