@@ -1,6 +1,6 @@
 # ADR-0156: An agent starts a hyalOS task that waits
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

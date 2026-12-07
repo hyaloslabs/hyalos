@@ -1,6 +1,6 @@
 # ADR-0157: The operator cancels a waiting agent-started task
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
