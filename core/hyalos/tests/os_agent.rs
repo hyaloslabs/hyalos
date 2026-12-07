@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use hyalos::run_cmd::os::os_request;
 use hyalos_types::{Clock, Digest, Event, Origin};
-use os_fixture::{Machine, PROGRAM, Res, TASK, mcp_request, text, wait_for};
+use os_fixture::{AUTHORISATION, Machine, PROGRAM, Res, TASK, mcp_request, text, wait_for};
 use serde_json::{Value, json};
 
 /// Another task identity the stand-in helper can be made to answer.
@@ -613,5 +613,354 @@ fn local_3_6_a_missing_setup_directory_is_unknown() -> Res {
     assert_eq!(m.task_start_log(), "");
     assert_eq!(created(&m)?, 0);
     assert!(m.start_entries().is_empty(), "{:?}", m.start_entries());
+    Ok(())
+}
+
+// Slice 4 (ADR-0158): following a waiting task and handing it the customer's identifier.
+
+/// `job_status` of `task`: its MCP status and `statusMessage`.
+fn status(m: &Machine, credential: &str, task: u64) -> Res<(String, String)> {
+    let result = m.call(credential, "job_status", json!({"task": task.to_string()}))?;
+    let shown = &result["structuredContent"];
+    let field = |k: &str| shown[k].as_str().map(str::to_string);
+    Ok((
+        field("status").ok_or(format!("no status in {result}"))?,
+        field("statusMessage").unwrap_or_default(),
+    ))
+}
+
+fn pass(m: &Machine, credential: &str, task: u64, id: &str) -> Res<Value> {
+    m.call(
+        credential,
+        "pass_authorisation",
+        json!({"task": task.to_string(), "authorisation": id}),
+    )
+}
+
+/// The fixed forms of design.md §2.2's waiting rows.
+fn sign_row() -> String {
+    format!(
+        "waits for the operator to sign program {PROGRAM} (hyalos os sign {PROGRAM}, in their own terminal)"
+    )
+}
+
+fn authorise_row() -> String {
+    format!("waits for the customer's authorisation of hyalOS task {TASK} (pass_authorisation)")
+}
+
+fn both_row() -> String {
+    format!(
+        "{}, and for the customer's authorisation of hyalOS task {TASK} (pass_authorisation)",
+        sign_row()
+    )
+}
+
+/// A started task, waiting, and its id.
+fn waiting(m: &Machine, credential: &str) -> Res<u64> {
+    task_of(&start(m, credential, &["PyPI jinja2"])?)
+}
+
+/// The authorisation file of `task`, if any.
+fn kept(m: &Machine, task: u64) -> Option<String> {
+    std::fs::read_to_string(m.runs().join(format!("task-{task}.authorisation"))).ok()
+}
+
+#[test]
+fn s_02_1_e1_a_fresh_task_waits_on_the_signature_and_the_authorisation() -> Res {
+    let (m, credential) = agent("agent-s-02-1-e1")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("working".into(), both_row())
+    );
+    let (_, jobs) = listed(&m, task)?;
+    assert!(jobs.is_empty(), "no Held job: {jobs:?}");
+    Ok(())
+}
+
+#[test]
+fn s_02_2_e1_once_signed_it_waits_on_the_authorisation() -> Res {
+    let (m, credential) = agent("agent-s-02-2-e1")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let out = m.decision(&["os", "sign", PROGRAM])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("working".into(), authorise_row())
+    );
+    Ok(())
+}
+
+#[test]
+fn local_4_1_each_waiting_row_reads_its_fixed_status() -> Res {
+    let (m, credential) = agent("agent-local-4-1-rows")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    assert_eq!(status(&m, &credential, task)?.1, both_row());
+    let reply = pass(&m, &credential, task, AUTHORISATION)?;
+    assert_eq!(
+        reply["structuredContent"]["waiting_on"],
+        json!(["signature"])
+    );
+    assert_eq!(status(&m, &credential, task)?.1, sign_row());
+    let out = m.decision(&["os", "sign", PROGRAM])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    assert_eq!(
+        status(&m, &credential, task)?,
+        (
+            "working".into(),
+            "waits for the hyalOS ledger, then runs".into()
+        )
+    );
+    std::fs::write(m.runs().join(format!("task-{task}.busy")), "os.busy\n")?;
+    assert_eq!(status(&m, &credential, task)?.1, "waits on a leftover job");
+    Ok(())
+}
+
+#[test]
+fn local_4_1_a_cancelled_waiting_task_reads_cancelled() -> Res {
+    let (m, credential) = agent("agent-local-4-1-cancelled")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let out = m.decision(&["cancel", &task.to_string()])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    ended(&m, task)?;
+    assert_eq!(
+        status(&m, &credential, task)?,
+        (
+            "cancelled".into(),
+            "cancelled (operator, cancelled.operator)".into()
+        )
+    );
+    let result = m.call(&credential, "job_result", json!({"task": task.to_string()}))?;
+    assert_eq!(refusal(&result), format!("task {task} was cancelled"));
+    Ok(())
+}
+
+#[test]
+fn local_4_1_a_stopped_waiting_task_reads_cancelled() -> Res {
+    let (m, credential) = agent("agent-local-4-1-stopped")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let out = m.run(&["stop", &task.to_string()])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    ended(&m, task)?;
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("cancelled".into(), "cancelled (agent)".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn s_03_3_e1_job_result_says_a_waiting_task_is_still_working() -> Res {
+    let (m, credential) = agent("agent-s-03-3-e1")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let result = m.call(&credential, "job_result", json!({"task": task.to_string()}))?;
+    assert!(
+        refusal(&result).starts_with(&format!("task {task} is still working")),
+        "{result}"
+    );
+    Ok(())
+}
+
+#[test]
+fn s_04_4_list_approvals_has_no_entry_for_a_waiting_task() -> Res {
+    let (m, credential) = agent("agent-s-04-4")?;
+    let _runners = m.runners();
+    waiting(&m, &credential)?;
+    let result = m.call(&credential, "list_approvals", json!({}))?;
+    let shown = &result["structuredContent"];
+    for key in ["approvals", "releases", "released"] {
+        assert_eq!(shown[key], json!([]), "{key}: {result}");
+    }
+    Ok(())
+}
+
+#[test]
+fn s_06_1_e1_status_json_is_the_tools_structured_content() -> Res {
+    let (m, credential) = agent("agent-s-06-1-e1")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let tool = m.call(&credential, "job_status", json!({"task": task.to_string()}))?;
+    let out = m.run(&["status", &task.to_string(), "--json"])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    let command: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(command, tool["structuredContent"]);
+    // `pass-authorisation` makes the tool's call.
+    let out = m.run(&[
+        "pass-authorisation",
+        &task.to_string(),
+        AUTHORISATION,
+        "--json",
+    ])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    let reply: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        reply,
+        json!({"task": task.to_string(), "waiting_on": ["signature"]})
+    );
+    Ok(())
+}
+
+#[test]
+fn s_06_2_e1_an_unknown_task_exits_1_with_the_tools_error() -> Res {
+    let (m, _) = agent("agent-s-06-2-e1")?;
+    for args in [
+        vec!["pass-authorisation", "999", AUTHORISATION],
+        vec!["result", "999"],
+    ] {
+        let out = m.run(&args)?;
+        assert_eq!(out.status.code(), Some(1), "{args:?} {:?}", text(&out));
+        assert!(
+            text(&out).0.contains("there is no such task"),
+            "{:?}",
+            text(&out)
+        );
+    }
+    let out = m.run(&["pass-authorisation", "1"])?;
+    assert_eq!(out.status.code(), Some(2), "{:?}", text(&out));
+    Ok(())
+}
+
+#[test]
+fn local_4_2_a_status_call_resumes_a_stopped_runner() -> Res {
+    let (m, credential) = agent("agent-local-4-2")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    drop(m.runners());
+    wait_for("the runner to die", || !running(&m, task))?;
+    let (state, message) = status(&m, &credential, task)?;
+    assert_eq!(
+        (state.as_str(), message.as_str()),
+        ("working", "its runner stopped, so it is resuming")
+    );
+    wait_for("the runner to be resumed", || running(&m, task))?;
+    Ok(())
+}
+
+#[test]
+fn local_4_3_a_refused_authorisation_changes_no_file_and_echoes_nothing() -> Res {
+    let (m, credential) = agent("agent-local-4-3-refused")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let malformed = "MALFORMED-ID-3b9e";
+    let reply = pass(&m, &credential, task, malformed)?;
+    assert_eq!(refusal(&reply), "os.authorisation_malformed");
+    assert!(!reply.to_string().contains(malformed));
+    assert_eq!(kept(&m, task), None);
+    pass(&m, &credential, task, AUTHORISATION)?;
+    let other = "cd".repeat(32);
+    for second in [other.as_str(), AUTHORISATION] {
+        let reply = pass(&m, &credential, task, second)?;
+        assert_eq!(refusal(&reply), "os.authorisation_given");
+        assert!(!reply.to_string().contains(second));
+        assert_eq!(kept(&m, task), Some(format!("{AUTHORISATION}\n")));
+    }
+    // A task that is not an agent-started hyalOS task.
+    let other_task = submit(
+        &m,
+        Event::TaskCreated {
+            request: Digest::from_bytes([7; 32]),
+        },
+    )?;
+    for task in [other_task, 999] {
+        let reply = pass(&m, &credential, task, AUTHORISATION)?;
+        assert_eq!(refusal(&reply), "there is no such task");
+        assert!(!reply.to_string().contains(AUTHORISATION));
+        assert_eq!(kept(&m, task), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn local_4_3_pass_authorisation_keeps_the_identifier_once() -> Res {
+    let (m, credential) = agent("agent-local-4-3-kept")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let before = m.events()?.len();
+    let reply = pass(&m, &credential, task, AUTHORISATION)?;
+    assert_eq!(reply["isError"], false, "{reply}");
+    assert!(!reply.to_string().contains(AUTHORISATION));
+    assert_eq!(kept(&m, task), Some(format!("{AUTHORISATION}\n")));
+    let path = m.runs().join(format!("task-{task}.authorisation"));
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        !m.runs()
+            .join(format!("task-{task}.authorisation.tmp"))
+            .exists()
+    );
+    assert_eq!(m.events()?.len(), before);
+    Ok(())
+}
+
+#[test]
+fn local_4_3_a_malformed_file_is_replaced() -> Res {
+    let (m, credential) = agent("agent-local-4-3-replaced")?;
+    let _runners = m.runners();
+    let task = waiting(&m, &credential)?;
+    let path = m.runs().join(format!("task-{task}.authorisation"));
+    std::fs::write(&path, "short\n")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let reply = pass(&m, &credential, task, AUTHORISATION)?;
+    assert_eq!(reply["isError"], false, "{reply}");
+    assert_eq!(kept(&m, task), Some(format!("{AUTHORISATION}\n")));
+    Ok(())
+}
+
+#[test]
+fn local_4_3_a_malformed_file_reads_as_waiting_on_authorisation() -> Res {
+    let (m, credential) = agent("agent-local-4-3-reads")?;
+    let _runners = m.runners();
+    let out = m.decision(&["os", "sign", PROGRAM])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    let task = waiting(&m, &credential)?;
+    let path = m.runs().join(format!("task-{task}.authorisation"));
+    let long = format!("{AUTHORISATION}a\n");
+    let bare = AUTHORISATION.to_string();
+    let well = format!("{AUTHORISATION}\n");
+    for (text, mode) in [
+        (long.as_str(), 0o600),
+        (bare.as_str(), 0o600),
+        (well.as_str(), 0o644),
+    ] {
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+        assert_eq!(
+            status(&m, &credential, task)?.1,
+            authorise_row(),
+            "{text:?} {mode:o}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn local_4_3_an_ended_task_answers_task_not_waiting() -> Res {
+    let (m, credential) = agent("agent-local-4-3-ended")?;
+    let _runners = m.runners();
+    let first = waiting(&m, &credential)?;
+    let out = m.decision(&["cancel", &first.to_string()])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    ended(&m, first)?;
+    let reply = pass(&m, &credential, first, AUTHORISATION)?;
+    assert_eq!(refusal(&reply), "os.task_not_waiting");
+    assert_eq!(kept(&m, first), None);
+    // An ended task that already keeps an identifier.
+    m.identity(OTHER)?;
+    let second = waiting(&m, &credential)?;
+    pass(&m, &credential, second, AUTHORISATION)?;
+    m.run(&["stop", &second.to_string()])?;
+    ended(&m, second)?;
+    let reply = pass(&m, &credential, second, &"cd".repeat(32))?;
+    assert_eq!(refusal(&reply), "os.task_not_waiting");
+    assert_eq!(kept(&m, second), Some(format!("{AUTHORISATION}\n")));
     Ok(())
 }

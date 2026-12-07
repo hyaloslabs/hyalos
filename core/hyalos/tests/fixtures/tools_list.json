@@ -107,7 +107,7 @@
     {
       "name": "job_status",
       "title": "A job's status",
-      "description": "The task start_job answered, as tasks/get shows it: its status, how many of its steps are done, and once it has ended its result. For clients without the Tasks extension.",
+      "description": "The task start_job or start_os_task answered, as tasks/get shows it: its status, how many of its steps are done or what a hyalOS task waits on, and once it has ended its result. For clients without the Tasks extension.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -534,6 +534,50 @@
           "task",
           "hyalos_task",
           "program",
+          "waiting_on"
+        ]
+      }
+    },
+    {
+      "name": "pass_authorisation",
+      "title": "Hand a hyalOS task the customer's authorisation",
+      "description": "Hands a waiting task start_os_task answered the identifier the customer's authorisation gave them, unchanged: 64 letters and digits. It checks only the identifier's form and keeps the first one; it authorises nothing, since the customer did that, and it never shows the identifier again. The task runs once the operator has also signed its program. Answers what the task still waits on.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task's id, as start_os_task answered it."
+          },
+          "authorisation": {
+            "type": "string",
+            "description": "The identifier the customer's authorisation gave, unchanged: 64 ASCII letters and digits."
+          }
+        },
+        "required": [
+          "task",
+          "authorisation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "waiting_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "signature"
+              ]
+            }
+          }
+        },
+        "required": [
+          "task",
           "waiting_on"
         ]
       }

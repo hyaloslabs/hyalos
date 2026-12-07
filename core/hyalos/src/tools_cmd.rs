@@ -1,5 +1,5 @@
 //! The driving agent's MCP tools on the command line, one command each (S5.6, ADR-0075): `hyalos
-//! tasks`, `start`, `status`, `result`, `approvals`, `learnings` and `start-os`. Each builds the server's own `EngineTools`
+//! tasks`, `start`, `status`, `result`, `approvals`, `learnings`, `start-os` and `pass-authorisation`. Each builds the server's own `EngineTools`
 //! and makes the same call, so a command and its tool cannot answer differently.
 //!
 //! Operator decisions are not here, and no MCP tool makes one: approving, cancelling, merging,
@@ -16,7 +16,7 @@ use crate::mcp_cmd::{self, EngineTools};
 use crate::run_cmd::Request;
 
 /// Each command and the MCP tool it calls, in the server's order. Every tool has exactly one.
-pub const COMMANDS: [(&str, &str); 7] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("tasks", "list_tasks"),
     ("start", "start_job"),
     ("status", "job_status"),
@@ -24,6 +24,7 @@ pub const COMMANDS: [(&str, &str); 7] = [
     ("approvals", "list_approvals"),
     ("learnings", "list_learnings"),
     ("start-os", "start_os_task"),
+    ("pass-authorisation", "pass_authorisation"),
 ];
 
 /// The Tasks extension's methods that act on a run, one command each. `stop` is `tasks/cancel`: it
@@ -58,9 +59,10 @@ const USAGE: &str = "usage: hyalos tasks [--limit <n>] [--json]
        hyalos approvals [--limit <n>] [--json]
        hyalos learnings [--limit <n>] [--json]
        hyalos start-os <name> <input-line>... [--json]
+       hyalos pass-authorisation <task> <identifier> [--json]
        hyalos stop <task>
   the MCP server's tools, one command each (list_tasks, start_job, job_status, job_result,
-  list_approvals, list_learnings, start_os_task): the same call and the same answer. Each prints the tool's text, or with --json its
+  list_approvals, list_learnings, start_os_task, pass_authorisation): the same call and the same answer. Each prints the tool's text, or with --json its
   structured content. start starts hyalos run as a process of its own, as start_job does, with these
   options (as for hyalos mcp). status and result, like the server, resume a run whose runner
   stopped, and that run writes to the log. stop asks a run start started to stop, as tasks/cancel
@@ -173,6 +175,13 @@ fn parse(
                 arguments.insert("inputs".into(), json!(lines));
             }
             _ => return Err("start-os takes <name> and one or more input lines".into()),
+        },
+        "pass_authorisation" => match args {
+            [task, id] => {
+                arguments.insert("task".into(), json!(task));
+                arguments.insert("authorisation".into(), json!(id));
+            }
+            _ => return Err("pass-authorisation takes <task> and <identifier>".into()),
         },
         "job_status" | "job_result" => match args {
             [task] => {
