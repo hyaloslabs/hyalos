@@ -62,10 +62,7 @@ pub const CALLS: u32 = 256;
 /// The reason codes a plugin's run ends with or a call is refused with.
 pub mod codes {
     use hyalos_types::ReasonCode;
-
-    fn code(text: &str) -> ReasonCode {
-        ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
-    }
+    use hyalos_types::reason::code;
 
     /// Each code as a function of its own, so a caller names it and the text is written once.
     macro_rules! codes {

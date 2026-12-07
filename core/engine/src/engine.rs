@@ -506,6 +506,11 @@ impl Engine {
     }
 
     /// [`Engine::submit`] without the refusal of `hold.resolved`, for the two methods that justify one.
+    /// Submits `event` as the engine's own, through the rules every write meets.
+    fn by_engine(&mut self, at: Timestamp, event: Event) -> Result<Head, EngineError> {
+        self.submit_checked(at, Origin::Engine, event)
+    }
+
     fn submit_checked(
         &mut self,
         at: Timestamp,
@@ -762,9 +767,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::TaskCancelled {
                 task,
                 by: decider.resolution(),
@@ -785,9 +789,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HoldResolved {
                 hold,
                 by: decider.resolution(),
@@ -817,9 +820,8 @@ impl Engine {
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
         Self::check_policy(document).map_err(EngineError::Policy)?;
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PolicyApproved {
                 document: document.to_string(),
                 by: decider.resolution(),
@@ -842,9 +844,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::AgentIssued {
                 name,
                 credential,
@@ -865,9 +866,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::AgentRevoked {
                 agent,
                 by: decider.resolution(),
@@ -891,9 +891,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HandleReleased {
                 task,
                 handle,
@@ -944,9 +943,8 @@ impl Engine {
         if verdict.answer != Answer::Allow {
             return Err(verdict.reason);
         }
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::HandleReleased {
                 task,
                 handle,
@@ -1021,9 +1019,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::MergeApproved {
                 task,
                 repo: repo.to_string(),
@@ -1053,9 +1050,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginInstalled {
                 name,
                 digest,
@@ -1077,11 +1073,7 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
-            at,
-            Origin::Engine,
-            Event::PluginSnapshotImported { digest, signed_at },
-        )
+        self.by_engine(at, Event::PluginSnapshotImported { digest, signed_at })
     }
 
     /// Records that the revocation list with digest `digest`, issued at `signed_at`, was imported
@@ -1093,11 +1085,7 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
-            at,
-            Origin::Engine,
-            Event::PluginRevocationsImported { digest, signed_at },
-        )
+        self.by_engine(at, Event::PluginRevocationsImported { digest, signed_at })
     }
 
     /// Records that the signed index at `location`, with digest `digest`, issued at `signed_at`, was
@@ -1110,9 +1098,8 @@ impl Engine {
         digest: Digest,
         signed_at: Timestamp,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginIndexAccepted {
                 location,
                 digest,
@@ -1131,9 +1118,8 @@ impl Engine {
         digest: Digest,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginRevoked {
                 name,
                 digest,
@@ -1152,9 +1138,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::PluginPolicySet {
                 policy,
                 by: decider.resolution(),
@@ -1176,9 +1161,8 @@ impl Engine {
         decider: Decider,
         reason: ReasonCode,
     ) -> Result<Head, EngineError> {
-        self.submit_checked(
+        self.by_engine(
             at,
-            Origin::Engine,
             Event::ProgramDecided {
                 program,
                 stands,

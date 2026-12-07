@@ -154,10 +154,7 @@ pub fn options(args: &[String]) -> Result<(Option<String>, Request), String> {
     ];
     let mut args = args.iter();
     while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .cloned()
-            .ok_or_else(|| format!("{flag} needs a value"))?;
+        let value = crate::value(&mut args, flag)?.clone();
         match flag.as_str() {
             "--listen" => listen = Some(value),
             "--base" | "--harness" | "--image" | "--budget-tokens" | "--minutes"

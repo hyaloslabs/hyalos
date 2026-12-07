@@ -443,15 +443,7 @@ impl Sandbox for ContainerSandbox {
         let code = self.exit_code();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let ending = if self.stopped {
-            Ending::Stopped
-        } else if deadline_hit {
-            Ending::DeadlineExceeded
-        } else if lost {
-            Ending::Lost
-        } else {
-            code.map_or(Ending::Lost, Ending::Exited)
-        };
+        let ending = Ending::of(self.stopped, deadline_hit, lost, code);
         let outcome = Outcome {
             ending,
             stdout: collect(self.stdout.take()),

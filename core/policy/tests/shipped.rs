@@ -9,6 +9,16 @@ use hyalos_policy::{
 };
 use hyalos_types::Answer;
 
+/// The action group in the schema that stands for a tier (ADR-0012). The schema puts each action in
+/// exactly one.
+fn tier_group(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Routine => "routine",
+        Tier::Escalated => "escalated",
+        Tier::Irreversible => "irreversible",
+    }
+}
+
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PERMIT_ALL: &str = "permit (principal, action, resource);";
@@ -79,10 +89,7 @@ fn the_rust_actions_are_exactly_the_schemas_and_each_is_in_exactly_one_tier() ->
         );
     }
     let tiers = [Tier::Routine, Tier::Escalated, Tier::Irreversible];
-    let groups: Vec<&str> = tiers
-        .iter()
-        .map(|t| hyalos_policy::tier_group(*t))
-        .collect();
+    let groups: Vec<&str> = tiers.iter().map(|t| tier_group(*t)).collect();
     // Every Rust action is in the schema, and its schema tier is the Rust one.
     for action in Action::ALL {
         let ps = parents
@@ -98,12 +105,7 @@ fn the_rust_actions_are_exactly_the_schemas_and_each_is_in_exactly_one_tier() ->
             "{} is in tiers {in_tiers:?}",
             action.id()
         );
-        assert_eq!(
-            *in_tiers[0],
-            hyalos_policy::tier_group(action.tier()),
-            "{}",
-            action.id()
-        );
+        assert_eq!(*in_tiers[0], tier_group(action.tier()), "{}", action.id());
     }
     // And every schema action that can be asked is a Rust action: none is left out.
     let askable: Vec<&String> = parents

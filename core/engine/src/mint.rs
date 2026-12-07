@@ -27,10 +27,7 @@ use crate::engine::Engine;
 /// The reason codes minting gives.
 pub mod mint_codes {
     use hyalos_types::ReasonCode;
-
-    fn code(text: &str) -> ReasonCode {
-        ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
-    }
+    use hyalos_types::reason::code;
 
     /// The manifest names an action the schema does not have, or one that is asked for by another
     /// field (a tool, a data flow or a host).

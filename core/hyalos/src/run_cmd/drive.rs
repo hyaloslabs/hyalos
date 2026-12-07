@@ -113,15 +113,7 @@ fn drive(
         .filter(|(name, _)| request.skills.contains(*name) || actor_plugin.as_ref() == Some(*name))
         .map(|(_, loaded)| loaded.clone())
         .collect();
-    // Never before the log's last event, which another process may have written.
-    let mut clock = Stamps(
-        SystemClock.now().max(
-            engine
-                .state()
-                .last_at()
-                .unwrap_or(Timestamp::from_millis(0)),
-        ),
-    );
+    let mut clock = Stamps::after(&engine);
     if let Some(refusal) = before_recorded(&interrupt) {
         return Err(refusal);
     }
@@ -146,17 +138,9 @@ fn drive(
             (task, clock.now().saturating_add(minutes))
         }
         Some(task) => {
-            let recorded = engine
-                .state()
-                .tasks()
-                .get(&task)
-                .ok_or_else(|| format!("there is no task {task}"))?;
-            if recorded.request != request_digest(request) {
-                return Err(format!("task {task} was not started with this request"));
-            }
-            if recorded.status() != TaskStatus::Open {
+            let Some(recorded) = open_task(&engine, task, request)? else {
                 return Ok(None);
-            }
+            };
             (task, recorded.created_at.saturating_add(minutes))
         }
     };
@@ -474,17 +458,7 @@ impl Run<'_> {
         token: &ForgeToken,
         out: &mut dyn Write,
     ) -> Result<(), String> {
-        let revoked = self.app.revoke(token).map_err(|e| e.to_string());
-        let _ = match &revoked {
-            Ok(()) => writeln!(out, "job {}: forge token revoked", job.seq()),
-            Err(e) => writeln!(
-                out,
-                "job {}: REVOKING THE FORGE TOKEN FAILED: {e}. Revoke it on GitHub (the App's \
-                 installation tokens expire within an hour); see docs/operations/github-app.md",
-                job.seq()
-            ),
-        };
-        revoked
+        super::revoke(&self.app, job, token, out)
     }
 
     /// Mints `manifest`'s forge token, if it asks for a forge action. `Ok(None)` if it asks for none.

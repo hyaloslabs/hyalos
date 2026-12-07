@@ -18,6 +18,7 @@ use std::time::Duration;
 use hyalos_engine::{Decider, Engine};
 use hyalos_types::merge::{valid_pr, valid_repo};
 use hyalos_types::provenance::Provenance;
+use hyalos_types::reason::code;
 use hyalos_types::wire::{ToBroker, ToEngine};
 use hyalos_types::{
     Attestation, Budget, Clock, CommitSha, CredentialTier, Digest, Event, ForgeToken, JobId,
@@ -31,6 +32,7 @@ use crate::launch::{BrokerProcess, JobDir, fresh_manifest_key};
 use crate::operator;
 use crate::passphrase;
 use crate::paths::{self, Env};
+use crate::run_cmd::{Failure, revoke};
 
 const USAGE: &str = "usage: hyalos merge <owner/repo> <pr> --head <commit> [--method merge|squash|rebase] [--reason <code>] [--passphrase-stdin]
   approves merging pull request <pr> of <owner/repo> at <commit>, the head you reviewed, as your
@@ -73,7 +75,7 @@ pub fn parse(args: &[String]) -> Result<MergeRequest, String> {
     let (mut head, mut method, mut reason) = (None, MergeMethod::Merge, "merge.operator");
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        let mut value = || rest.next().ok_or_else(|| format!("{arg} needs a value"));
+        let mut value = || crate::value(&mut rest, arg);
         match arg.as_str() {
             "--head" => {
                 let text = value()?;
@@ -141,25 +143,6 @@ pub fn merge_with(args: &[String], env: Env<'_>, out: &mut dyn Write) -> Result<
     engine.stamp_forward();
     let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
     merge_job(&mut engine, &app, &request, &exe, &runtime_dir, out).map_err(failed)
-}
-
-/// Why the merge job failed, as `job.ended` records it and as the operator reads it.
-struct Failure {
-    reason: ReasonCode,
-    why: String,
-}
-
-impl Failure {
-    fn new(reason: &str, why: impl Into<String>) -> Self {
-        Self {
-            reason: code(reason),
-            why: why.into(),
-        }
-    }
-}
-
-fn code(text: &str) -> ReasonCode {
-    ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
 }
 
 /// Records the approval in a task of its own, runs the one merge job on it with `broker_exe` as the
@@ -377,25 +360,6 @@ fn attempt(
     }
     drop(job_dir);
     merged
-}
-
-fn revoke(
-    app: &GitHubApp,
-    job: JobId,
-    token: &ForgeToken,
-    out: &mut dyn Write,
-) -> Result<(), String> {
-    let revoked = app.revoke(token).map_err(|e| e.to_string());
-    let _ = match &revoked {
-        Ok(()) => writeln!(out, "job {}: forge token revoked", job.seq()),
-        Err(e) => writeln!(
-            out,
-            "job {}: REVOKING THE FORGE TOKEN FAILED: {e}. Revoke it on GitHub (the App's \
-             installation tokens expire within an hour); see docs/operations/github-app.md",
-            job.seq()
-        ),
-    };
-    revoked
 }
 
 /// The digest the merge's task records of what was asked for.

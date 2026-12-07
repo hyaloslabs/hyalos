@@ -19,23 +19,8 @@ pub(super) fn close_lost(
     let key = keys::load(&config_dir.join(paths::ENGINE_KEY_FILE)).map_err(|e| e.to_string())?;
     let mut engine = Engine::open(log, key).map_err(|e| e.to_string())?;
     engine.stamp_forward();
-    let mut clock = Stamps(
-        SystemClock.now().max(
-            engine
-                .state()
-                .last_at()
-                .unwrap_or(Timestamp::from_millis(0)),
-        ),
-    );
-    let recorded = engine
-        .state()
-        .tasks()
-        .get(&task)
-        .ok_or_else(|| format!("there is no task {task}"))?;
-    if recorded.request != request_digest(request) {
-        return Err(format!("task {task} was not started with this request"));
-    }
-    if recorded.status() != TaskStatus::Open {
+    let mut clock = Stamps::after(&engine);
+    if open_task(&engine, task, request)?.is_none() {
         return Ok(None);
     }
     let running = engine

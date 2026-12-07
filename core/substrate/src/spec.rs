@@ -188,6 +188,19 @@ pub enum Ending {
     Lost,
 }
 
+impl Ending {
+    /// How a watched sandbox ended: a stop first, then the deadline, then losing it, and only then
+    /// its exit code, if the runtime gave one. Every substrate decides it the same way.
+    pub(crate) fn of(stopped: bool, deadline_hit: bool, lost: bool, code: Option<i32>) -> Self {
+        match (stopped, deadline_hit, lost, code) {
+            (true, ..) => Self::Stopped,
+            (_, true, ..) => Self::DeadlineExceeded,
+            (_, _, false, Some(code)) => Self::Exited(code),
+            _ => Self::Lost,
+        }
+    }
+}
+
 /// How a sandbox ended and what it printed (at most [`OUTPUT_LIMIT`] bytes of each stream).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {

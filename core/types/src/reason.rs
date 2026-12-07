@@ -17,6 +17,12 @@ pub enum Answer {
 
 pub const MAX_REASON_LEN: usize = 64;
 
+/// `text` as a code, or `gate.unavailable`, which holds, if it is not one. Callers pass fixed
+/// strings, which their tests pin as valid codes.
+pub fn code(text: &str) -> ReasonCode {
+    ReasonCode::new(text).unwrap_or_else(ReasonCode::unavailable)
+}
+
 /// Why a gate answered as it did: a short code such as `egress.host_not_allowed`, of lowercase
 /// letters, digits, `.`, `_` and `-`. A code cannot carry free text, so a reason can never smuggle a
 /// secret, a prompt or a page of model output into the log (ADR-0003).

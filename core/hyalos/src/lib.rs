@@ -2,6 +2,8 @@
 //! `main.rs` only picks the command. They are a library so tests can reach the launcher and the
 //! channel without going through the command line.
 
+use std::slice::Iter;
+
 pub mod agent_cmd;
 pub mod app_manifest;
 pub mod broker_cmd;
@@ -41,3 +43,8 @@ pub mod stack;
 pub mod tools_cmd;
 pub mod workflow_cmd;
 pub mod workflow_run;
+
+/// The value after `flag` among a command's arguments, or the error every command gives without one.
+pub fn value<'a>(args: &mut Iter<'a, String>, flag: &str) -> Result<&'a String, String> {
+    args.next().ok_or_else(|| format!("{flag} needs a value"))
+}
