@@ -9,6 +9,7 @@
 mod os_fixture;
 
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime};
 
@@ -123,8 +124,8 @@ fn submit(m: &Machine, event: Event) -> Res<u64> {
     Ok(engine.submit(now, Origin::Engine, event)?.seq)
 }
 
-fn digest(hex: &str) -> Digest {
-    Digest::parse(hex).unwrap()
+fn digest(hex: &str) -> Res<Digest> {
+    Ok(Digest::parse(hex).ok_or("a digest")?)
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn s_01_1_e1_a_start_answers_the_task_its_identity_and_program_and_decides_nothi
     // Only the task was recorded: no decision event.
     let events = m.events()?;
     assert_eq!(events.len(), before + 1, "{events:?}");
-    let request = os_request(digest(TASK), digest(PROGRAM));
+    let request = os_request(digest(TASK)?, digest(PROGRAM)?);
     assert_eq!(events[before], Event::TaskCreated { request });
     assert_eq!(m.task_start_packages(), lines.join("\n") + "\n");
     assert!(running(&m, task));
@@ -249,11 +250,23 @@ fn s_01_4_e1_a_revoked_credential_is_refused_and_no_task_is_created() -> Res {
         .to_string();
     let out = m.decision(&["agent", "revoke", &id])?;
     assert!(out.status.success(), "{:?}", text(&out));
-    let result = start(&m, &credential, &["PyPI jinja2"])?;
-    assert!(
-        result.get("code").is_some() || result["isError"] == true,
-        "{result}"
-    );
+    // On stdio the server refuses it at start, as for any tool, and answers nothing.
+    let call =
+        json!({"name": "start_os_task", "arguments": {"task": "advisories", "inputs": ["a"]}});
+    let mut child = m
+        .hyalos(&["mcp"])
+        .env("HYALOS_AGENT_CREDENTIAL", &credential)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let _ = writeln!(stdin, "{}", mcp_request(1, "tools/call", call));
+    drop(stdin);
+    let out = child.wait_with_output()?;
+    assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
+    assert!(out.stdout.is_empty(), "{:?}", text(&out));
+    assert!(text(&out).1.contains("revoked"), "{:?}", text(&out));
     assert_eq!(m.task_start_log(), "");
     assert_eq!(created(&m)?, 0);
     Ok(())
@@ -498,7 +511,7 @@ fn local_3_2_an_interrupted_rename_is_finished_and_resumed() -> Res {
     let (m, credential) = agent("agent-local-3-2-rename")?;
     let _runners = m.runners();
     // A runner wrote `task.created` and died before it renamed its start files.
-    let request = os_request(digest(TASK), digest(PROGRAM));
+    let request = os_request(digest(TASK)?, digest(PROGRAM)?);
     let task = submit(&m, Event::TaskCreated { request })?;
     let nonce = "6".repeat(32);
     plant(

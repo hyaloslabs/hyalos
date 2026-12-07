@@ -1085,20 +1085,39 @@ impl Machine {
             .unwrap_or(answer))
     }
 
-    /// Every process whose environment names this machine's data directory: the runners the server
-    /// started, which outlive it.
+    /// Every other process holding a lock on a file in `<data>/runs`, as `/proc/locks` lists them:
+    /// the runners the server started, which outlive it. (A runner is not dumpable, so its
+    /// environment cannot be read.)
     pub fn runner_pids(&self) -> Vec<i32> {
-        let needle = format!("HYALOS_DATA_DIR={}", self.data().display());
-        let Ok(dir) = std::fs::read_dir("/proc") else {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(dir) = std::fs::read_dir(self.runs()) else {
             return vec![];
         };
-        dir.flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-            .filter(|p| {
-                std::fs::read(format!("/proc/{p}/environ"))
-                    .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == needle.as_bytes()))
+        let inodes: Vec<u64> = dir
+            .flatten()
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.ino())
+            .collect();
+        let locks = std::fs::read_to_string("/proc/locks").unwrap_or_default();
+        let me = std::process::id() as i32;
+        let mut pids: Vec<i32> = locks
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let at = fields.iter().position(|f| *f == "WRITE" || *f == "READ")?;
+                let pid = fields.get(at + 1)?.parse::<i32>().ok()?;
+                let inode = fields
+                    .get(at + 2)?
+                    .rsplit(':')
+                    .next()?
+                    .parse::<u64>()
+                    .ok()?;
+                (inodes.contains(&inode) && pid != me).then_some(pid)
             })
-            .collect()
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
     }
 
     /// A guard that kills this machine's runners when it drops, even when the test fails.
