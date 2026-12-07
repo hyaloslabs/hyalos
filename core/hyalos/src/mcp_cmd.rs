@@ -456,11 +456,13 @@ impl EngineTools {
     /// started again here.
     fn view(&self, task: TaskId) -> Option<TaskView> {
         let state = self.log.read().ok()?;
+        // Whether its runner had stopped, read before resuming it.
+        let stopped = !self.launcher.runs.is_running(task);
         self.launcher.resume_if_stopped(&state, task);
         let runs = &self.launcher.runs;
         let fix_issue = runs::view(&state, runs, task);
         let view = fix_issue.map(|v| task_view(&v, &open_holds(&state, Some(task))));
-        view.or_else(|| os_task_view(&state, runs, task))
+        view.or_else(|| os_task_view(&state, runs, task, stopped))
     }
 
     /// `pass_authorisation` (ADR-0158): it checks, in order, that the task is a hyalOS task an agent
@@ -1093,12 +1095,12 @@ fn task_view(view: &RunView, open: &[(HoldId, Hold)]) -> TaskView {
 }
 
 /// An agent-started hyalOS task as an MCP task (ADR-0156), read from the log and its files alone.
-fn os_task_view(state: &State, runs: &Runs, task: TaskId) -> Option<TaskView> {
+fn os_task_view(state: &State, runs: &Runs, task: TaskId, stopped: bool) -> Option<TaskView> {
     let (doc, t) = (runs.os_start(state, task)?, state.tasks().get(&task)?);
     let message = match (&t.cancelled, t.status()) {
         (Some(c), _) => format!("cancelled (operator, {})", c.reason),
         (None, TaskStatus::Completed) => "cancelled (agent)".into(),
-        _ => os_agent::waiting(state, runs, task, &doc),
+        _ => os_agent::waiting(state, runs, task, &doc, stopped),
     };
     let ended = t.cancelled.as_ref().map(|c| c.at).or(t.completed_at);
     let state = ended.map_or(TaskState::Working, |_| TaskState::Cancelled);

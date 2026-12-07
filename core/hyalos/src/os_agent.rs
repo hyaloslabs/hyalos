@@ -7,7 +7,7 @@
 
 use std::{ffi::OsStr, fs::File, io::Write, process::Stdio, time::Duration, time::Instant};
 
-use hyalos_engine::{Engine, TaskStatus};
+use hyalos_engine::{Engine, State, TaskStatus};
 use hyalos_types::{Clock, Digest, Event, Origin, TaskId};
 use serde::{Deserialize, Serialize};
 
@@ -238,14 +238,15 @@ pub fn keep(runs: &Runs, task: TaskId, id: &str) -> Result<(), &'static str> {
 }
 
 /// Whether the program `doc` names stands: signed, and not revoked since.
-pub fn stands(state: &hyalos_engine::State, doc: &OsStart) -> bool {
+pub fn stands(state: &State, doc: &OsStart) -> bool {
     let program = doc.program.as_deref().unwrap_or_default();
     let mut programs = state.programs().iter();
     programs.any(|p| p.stands && p.program.to_string() == program)
 }
 
 /// What a waiting agent-started task waits on, as design.md §2.2 words it.
-pub fn waiting(state: &hyalos_engine::State, runs: &Runs, task: TaskId, doc: &OsStart) -> String {
+/// `stopped` says whether its runner had stopped before the read resumed it.
+pub fn waiting(state: &State, runs: &Runs, task: TaskId, doc: &OsStart, stopped: bool) -> String {
     let (program, identity) = (doc.program.as_deref(), doc.hyalos_task.as_deref());
     let (program, identity) = (program.unwrap_or_default(), identity.unwrap_or_default());
     let signed = stands(state, doc);
@@ -259,7 +260,7 @@ pub fn waiting(state: &hyalos_engine::State, runs: &Runs, task: TaskId, doc: &Os
             "its runner stopped with an error, so it waits for the operator (hyalos run --resume {})",
             task.seq()
         ),
-        _ if !runs.is_running(task) => "its runner stopped, so it is resuming".into(),
+        _ if stopped => "its runner stopped, so it is resuming".into(),
         (false, false) => format!("waits for {sign}, and for {authorise}"),
         (false, true) => format!("waits for {sign}"),
         (true, false) => format!("waits for {authorise}"),
