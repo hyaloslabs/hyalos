@@ -54,7 +54,7 @@ fn accept(e: &mut Engine, p: &Path, n: u64, event: Event) -> Res {
             e.decide_hold(at(n), hold, Decider::Human, reason)?;
         }
         Event::TaskCancelled { task, reason, .. } => {
-            e.cancel_task(at(n), task, Decider::Human, reason)?;
+            e.cancel_task(at(n), task, Decider::Human, reason, false)?;
         }
         refused @ Event::HoldRefused { .. } => {
             let payload = refused.encode()?;

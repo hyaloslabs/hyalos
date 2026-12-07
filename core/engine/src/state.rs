@@ -25,11 +25,12 @@ pub enum TaskStatus {
     /// At least one hold is open (ADR-0009).
     Held,
     Completed,
-    /// Ended by a decision while held (ADR-0029). Nothing more happens to it.
+    /// Ended by a decision while held, or while open with no job (ADR-0029, ADR-0157). Nothing more
+    /// happens to it.
     Cancelled,
 }
 
-/// A held task that was ended by a decision (ADR-0029).
+/// A task ended by a decision while held, or while open with no job (ADR-0029, ADR-0157).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancelled {
     pub at: Timestamp,
@@ -152,7 +153,9 @@ pub enum RuleViolation {
     #[error("the log ends after job {0}'s gate answered unknown, before its hold opened")]
     UnfinishedHold(JobId),
     /// Only a held task can be cancelled (ADR-0029).
-    #[error("task {task} is {status:?}, and only a held task can be cancelled")]
+    #[error(
+        "task {task} is {status:?}, and only a held task, or an open task with no job, can be cancelled"
+    )]
     TaskNotHeld { task: TaskId, status: TaskStatus },
     /// This decider may not cancel a task with an open hold at these stakes (ADR-0029).
     #[error("{by:?} may not cancel task {task}, which has a hold at {stakes:?}")]
@@ -772,7 +775,12 @@ impl State {
             }
             Event::TaskCancelled { task, by, .. } => {
                 let t = self.task(*task)?;
-                if t.status() != TaskStatus::Held {
+                // A human may also end an open task that has had no job: one an agent started that
+                // waits (ADR-0157).
+                let jobless = t.status() == TaskStatus::Open
+                    && *by == Resolution::Human
+                    && !self.jobs.values().any(|j| j.task == *task);
+                if t.status() != TaskStatus::Held && !jobless {
                     return Err(RuleViolation::TaskNotHeld {
                         task: *task,
                         status: t.status(),

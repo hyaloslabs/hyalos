@@ -947,3 +947,184 @@ impl Machine {
         std::fs::read_to_string(self.root.join("source.log")).unwrap_or_default()
     }
 }
+
+/// The stand-in `hyalos-task-start` (`docs/plans/hyalos-kernel-agent`, Slice 3). It records its
+/// arguments in `<root>/task-start.log` and the packages file it was given in
+/// `<root>/task-start.packages`, then answers as `<root>/task-start` says: when that is absent, the
+/// lines `task <identity>` (`<root>/identity`, else [`TASK`]) and `program` [`PROGRAM`], exit 0;
+/// otherwise its text and exit 1, as the helper answers a reason code.
+const TASK_START: &str = r#"#!/bin/sh
+printf 'argv %s\n' "$*" >> 'ROOT/task-start.log'
+cat "$3" >> 'ROOT/task-start.packages'
+if [ -e 'ROOT/task-start' ]; then cat 'ROOT/task-start'; exit 1; fi
+printf 'task %s\nprogram %s\n' "$(cat 'ROOT/identity' 2>/dev/null || echo TASK_HEX)" PROGRAM_HEX
+"#;
+
+/// Slice 3 of `docs/plans/hyalos-kernel-agent`: a machine an agent starts hyalOS tasks on, the MCP
+/// server on stdio, and the runners it leaves.
+impl Machine {
+    /// A ready machine with the operator's key (`operator init`), the setup directory holding an
+    /// `advisories` setup file, and the stand-in helper in the install directory.
+    pub fn agent_ready(&self) -> Res {
+        self.ready()?;
+        let out = self.decision(&["operator", "init"])?;
+        if !out.status.success() {
+            return Err(format!("operator init: {:?}", text(&out)).into());
+        }
+        std::fs::create_dir_all(self.tasks_dir())?;
+        std::fs::set_permissions(self.tasks_dir(), std::fs::Permissions::from_mode(0o700))?;
+        private(
+            &self.tasks_dir().join("advisories"),
+            "guest /nonexistent/guest\nfile /nonexistent/contract\n",
+        )?;
+        let script = TASK_START
+            .replace("TASK_HEX", TASK)
+            .replace("PROGRAM_HEX", PROGRAM);
+        self.stub(&self.install().join("hyalos-task-start"), &script)
+    }
+
+    /// `<config>/hyalos-os/tasks`, the setup directory.
+    pub fn tasks_dir(&self) -> PathBuf {
+        self.config().join("hyalos-os/tasks")
+    }
+
+    /// Makes the stand-in helper answer `answer` and exit 1.
+    pub fn task_start(&self, answer: &str) -> Res {
+        std::fs::write(self.root.join("task-start"), answer)?;
+        Ok(())
+    }
+
+    /// Makes the stand-in helper answer the task identity `identity` (64 hex digits).
+    pub fn identity(&self, identity: &str) -> Res {
+        std::fs::write(self.root.join("identity"), identity)?;
+        Ok(())
+    }
+
+    /// The arguments the stand-in helper was started with, one line per start.
+    pub fn task_start_log(&self) -> String {
+        std::fs::read_to_string(self.root.join("task-start.log")).unwrap_or_default()
+    }
+
+    /// The packages files the stand-in helper was given, one after another.
+    pub fn task_start_packages(&self) -> String {
+        std::fs::read_to_string(self.root.join("task-start.packages")).unwrap_or_default()
+    }
+
+    /// `<data>/runs`, where the start and task files are.
+    pub fn runs(&self) -> PathBuf {
+        self.data().join("runs")
+    }
+
+    /// The names in `<data>/runs` that begin `start-`.
+    pub fn start_entries(&self) -> Vec<String> {
+        let Ok(dir) = std::fs::read_dir(self.runs()) else {
+            return vec![];
+        };
+        let mut names: Vec<String> = dir
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("start-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A credential for the driving agent, issued as the operator issues one.
+    pub fn credential(&self) -> Res<String> {
+        let out = self.decision(&["agent", "issue", "claude-code"])?;
+        if !out.status.success() {
+            return Err(format!("agent issue: {:?}", text(&out)).into());
+        }
+        Ok(String::from_utf8(out.stdout)?.trim().to_string())
+    }
+
+    /// Sends each message to `hyalos mcp` on stdio with `credential`, and returns one parsed
+    /// answer per line it printed, whatever it exited with.
+    pub fn stdio(
+        &self,
+        credential: &str,
+        messages: &[serde_json::Value],
+    ) -> Res<Vec<serde_json::Value>> {
+        let mut child = self
+            .hyalos(&["mcp"])
+            .env("HYALOS_AGENT_CREDENTIAL", credential)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        for message in messages {
+            writeln!(stdin, "{message}")?;
+        }
+        drop(stdin);
+        let out = child.wait_with_output()?;
+        let mut answers = Vec::new();
+        for line in String::from_utf8(out.stdout)?.lines() {
+            answers.push(serde_json::from_str(line)?);
+        }
+        Ok(answers)
+    }
+
+    /// The answer to one `tools/call` of `tool` with `arguments`: its `result`, or its `error`.
+    pub fn call(
+        &self,
+        credential: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Res<serde_json::Value> {
+        let params = serde_json::json!({"name": tool, "arguments": arguments});
+        let answers = self.stdio(credential, &[mcp_request(1, "tools/call", params)])?;
+        let answer = answers
+            .into_iter()
+            .next()
+            .ok_or("the server answered nothing")?;
+        Ok(answer
+            .get("result")
+            .or(answer.get("error"))
+            .cloned()
+            .unwrap_or(answer))
+    }
+
+    /// Every process whose environment names this machine's data directory: the runners the server
+    /// started, which outlive it.
+    pub fn runner_pids(&self) -> Vec<i32> {
+        let needle = format!("HYALOS_DATA_DIR={}", self.data().display());
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return vec![];
+        };
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|p| {
+                std::fs::read(format!("/proc/{p}/environ"))
+                    .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == needle.as_bytes()))
+            })
+            .collect()
+    }
+
+    /// A guard that kills this machine's runners when it drops, even when the test fails.
+    pub fn runners(&self) -> Runners<'_> {
+        Runners(self)
+    }
+}
+
+/// Kills a machine's runners when it drops.
+pub struct Runners<'a>(&'a Machine);
+
+impl Drop for Runners<'_> {
+    fn drop(&mut self) {
+        for pid in self.0.runner_pids() {
+            if let Some(pid) = Pid::from_raw(pid) {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+    }
+}
+
+/// A JSON-RPC request at the protocol revision the server speaks.
+pub fn mcp_request(id: u64, method: &str, mut params: serde_json::Value) -> serde_json::Value {
+    params["_meta"] = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
