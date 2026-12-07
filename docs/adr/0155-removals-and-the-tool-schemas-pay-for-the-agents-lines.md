@@ -1,6 +1,6 @@
 # ADR-0155: Removals and the tool schemas pay for the agent's lines
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

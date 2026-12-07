@@ -1,6 +1,6 @@
 # ADR-0029: Cancelling a held task, and recording a refusal
 
-**Status:** Accepted
+**Status:** Accepted; its rule that re-evaluation records a refusal as `hold.refused` superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md)
 
 ## Context
 

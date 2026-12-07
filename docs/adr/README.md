@@ -38,11 +38,11 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0022](0022-engine-keys-generation-storage-backup-and-loss.md) | The engine's keys: generation, storage, backup and loss | Accepted |
 | [0023](0023-event-schema-versions-and-upcasting.md) | Event schema versions and upcasting | Accepted |
 | [0024](0024-event-origins-and-time-order.md) | Event origins and time order | Accepted |
-| [0025](0025-releasing-a-hold-stakes-authority-and-evidence.md) | Releasing a hold: stakes, authority and evidence | Accepted |
+| [0025](0025-releasing-a-hold-stakes-authority-and-evidence.md) | Releasing a hold: stakes, authority and evidence | Accepted; its rule that re-evaluation releases a hold superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md) |
 | [0026](0026-compacting-the-log-by-signed-snapshot.md) | Compacting the log by signed snapshot | Accepted; its rule that the engine names every field superseded for the plain records by [ADR-0125](0125-the-state-holds-the-snapshot-s-record-types.md) |
 | [0027](0027-recording-the-pruning-of-an-archive.md) | Recording the pruning of an archive | Accepted |
 | [0028](0028-auditing-snapshots-against-their-archives.md) | Auditing snapshots against their archives | Accepted |
-| [0029](0029-cancelling-a-held-task-and-recording-a-refusal.md) | Cancelling a held task, and recording a refusal | Accepted |
+| [0029](0029-cancelling-a-held-task-and-recording-a-refusal.md) | Cancelling a held task, and recording a refusal | Accepted; its rule that re-evaluation records a refusal superseded by [ADR-0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md) |
 | [0030](0030-hardening-the-engines-key-owner-and-core-dumps.md) | Hardening the engine's key: its owner, and core dumps | Accepted |
 | [0031](0031-the-signed-manifest-and-its-admission.md) | The signed manifest and its admission | Accepted |
 | [0032](0032-the-substrate-interface-and-its-contract.md) | The substrate interface and its contract | Accepted |
@@ -168,4 +168,4 @@ One decision per file, named `NNNN-short-title.md`, numbered in the order propos
 | [0152](0152-the-notary-refuses-a-run-whose-task-is-not-the-authorised-one.md) | The notary refuses a run whose task is not the authorised one, before serving it: the first line carries the run's intent link | Accepted |
 | [0153](0153-the-notary-and-the-test-stand-ins-leave-hyalos-budget.md) | The notary and the test stand-ins leave hyalOS's budget: the customer's notary and canary get a 2,500-line budget of their own, and test-only binaries move to an uncounted test kit | Accepted |
 | [0154](0154-v1s-trusted-core-stays-at-30000-lines.md) | v1's trusted core stays at 30,000 lines, and a change pays for its lines: no raise before the independent review, new feature work goes to hyalOS, and the client/daemon split is the way out | Accepted |
-| [0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md) | Removals and the tool schemas pay for the agent's lines: the re-evaluation path goes, the MCP tool schemas move to `tools.json`, and code written twice is written once, taking the trusted core to 29,077 | Proposed |
+| [0155](0155-removals-and-the-tool-schemas-pay-for-the-agents-lines.md) | Removals and the tool schemas pay for the agent's lines: the re-evaluation path goes, the MCP tool schemas move to `tools.json`, and code written twice is written once, taking the trusted core to 29,077 | Accepted |
