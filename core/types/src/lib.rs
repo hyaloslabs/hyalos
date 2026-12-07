@@ -2,6 +2,46 @@
 //!
 //! Layout rule (ADR-0017): this crate depends on no other workspace crate.
 
+/// Whether `text` is 1 to `max` bytes of lowercase letters, digits, `.`, `_` and `-`: a short code,
+/// which cannot carry free text (ADR-0003).
+pub(crate) fn is_code(text: &str, max: usize) -> bool {
+    let plain = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-');
+    !text.is_empty() && text.len() <= max && text.bytes().all(plain)
+}
+
+/// `Display` as the bare text, `Debug` as `Name(text)`, and serde as a string read back through the
+/// type's `new`, refused with `$what`: the impls every short text type of this crate shares.
+macro_rules! text_type {
+    ($name:ident, $what:literal) => {
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl ::std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0)
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                let text = <String as ::serde::Deserialize>::deserialize(deserializer)?;
+                $name::new(&text).ok_or_else(|| <D::Error as ::serde::de::Error>::custom($what))
+            }
+        }
+    };
+}
+
 pub mod agent;
 pub mod approval;
 pub mod capability;

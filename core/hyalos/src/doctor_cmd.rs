@@ -89,10 +89,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let microvm = match crate::microvm_conf::from_env(&env) {
         Ok(microvm) => microvm,
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            return ExitCode::from(1);
-        }
+        Err(message) => return crate::fail(1, message),
     };
     let none = microvm.is_none();
     let (mut text, mut ok) = report(HOST_OS, &detect_with(&image, microvm), &image);

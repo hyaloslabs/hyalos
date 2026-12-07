@@ -810,10 +810,7 @@ pub fn run(args: &[String]) -> ExitCode {
     // Before anything is shown or written, so a shell with no terminal gets one line.
     let mut terminal = match Terminal::open() {
         Ok(terminal) => terminal,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     let env = |name: &str| std::env::var(name).ok();
     let mut setup = Setup::new(&env, &mut terminal);
@@ -831,10 +828,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ["policy"] => setup.policy(),
         ["agent", rest @ ..] => match agent_args(rest) {
             Ok((harness, dir)) => setup.agent(harness, dir),
-            Err(e) => {
-                eprintln!("hyalos: {e}");
-                return ExitCode::from(2);
-            }
+            Err(e) => return crate::fail(2, e),
         },
         _ => {
             eprintln!("hyalos: unknown setup command; see hyalos setup --help");

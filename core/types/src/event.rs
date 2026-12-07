@@ -478,6 +478,23 @@ fn unsupported_version(found: &u32, current: &u32) -> String {
     }
 }
 
+/// The ten kinds that record a decision (ADR-0070, ADR-0071, ADR-0089, ADR-0091, ADR-0148), as one
+/// pattern binding the field `$field` of each.
+macro_rules! decision {
+    ($field:ident) => {
+        Event::HoldResolved { $field, .. }
+            | Event::TaskCancelled { $field, .. }
+            | Event::PolicyApproved { $field, .. }
+            | Event::HandleReleased { $field, .. }
+            | Event::AgentIssued { $field, .. }
+            | Event::AgentRevoked { $field, .. }
+            | Event::MergeApproved { $field, .. }
+            | Event::PluginInstalled { $field, .. }
+            | Event::PluginPolicySet { $field, .. }
+            | Event::ProgramDecided { $field, .. }
+    };
+}
+
 /// The log's `kind` value of every event, in one table so [`Event::kind`] and [`Event::KINDS`] agree.
 macro_rules! kinds {
     ($($variant:ident => $kind:literal,)*) => {
@@ -566,16 +583,7 @@ impl Event {
     /// ADR-0148).
     pub fn decided_by(&self) -> Option<Resolution> {
         match self {
-            Event::HoldResolved { by, .. }
-            | Event::TaskCancelled { by, .. }
-            | Event::PolicyApproved { by, .. }
-            | Event::HandleReleased { by, .. }
-            | Event::AgentIssued { by, .. }
-            | Event::AgentRevoked { by, .. }
-            | Event::MergeApproved { by, .. }
-            | Event::PluginInstalled { by, .. }
-            | Event::PluginPolicySet { by, .. }
-            | Event::ProgramDecided { by, .. } => Some(*by),
+            decision!(by) => Some(*by),
             _ => None,
         }
     }
@@ -583,16 +591,7 @@ impl Event {
     /// The signature a decision carries, for the same ten kinds.
     pub fn signed(&self) -> Option<&Signed> {
         match self {
-            Event::HoldResolved { signed, .. }
-            | Event::TaskCancelled { signed, .. }
-            | Event::PolicyApproved { signed, .. }
-            | Event::HandleReleased { signed, .. }
-            | Event::AgentIssued { signed, .. }
-            | Event::AgentRevoked { signed, .. }
-            | Event::MergeApproved { signed, .. }
-            | Event::PluginInstalled { signed, .. }
-            | Event::PluginPolicySet { signed, .. }
-            | Event::ProgramDecided { signed, .. } => Some(signed),
+            decision!(signed) => Some(signed),
             _ => None,
         }
     }
@@ -600,16 +599,7 @@ impl Event {
     /// The decision with `signed` in place of what it carried. Other kinds are returned as they are.
     pub fn with_signed(mut self, value: Signed) -> Self {
         match &mut self {
-            Event::HoldResolved { signed, .. }
-            | Event::TaskCancelled { signed, .. }
-            | Event::PolicyApproved { signed, .. }
-            | Event::HandleReleased { signed, .. }
-            | Event::AgentIssued { signed, .. }
-            | Event::AgentRevoked { signed, .. }
-            | Event::MergeApproved { signed, .. }
-            | Event::PluginInstalled { signed, .. }
-            | Event::PluginPolicySet { signed, .. }
-            | Event::ProgramDecided { signed, .. } => *signed = value,
+            decision!(signed) => *signed = value,
             _ => {}
         }
         self

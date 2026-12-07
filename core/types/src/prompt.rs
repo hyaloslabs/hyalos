@@ -276,36 +276,54 @@ impl Built {
     }
 }
 
+/// The methods both prompts share: none of them adds tainted text, which only a reader's takes.
+macro_rules! shared_prompt {
+    ($name:ident) => {
+        impl $name {
+            pub fn new() -> Self {
+                Self::default()
+            }
+
+            /// The engine's own fixed wording.
+            pub fn literal(&mut self, text: &'static str) -> &mut Self {
+                self.0.push(text, None);
+                self
+            }
+
+            pub fn operator(&mut self, text: &OperatorText) -> &mut Self {
+                self.0.push(text.as_str(), Some(text.provenance()));
+                self
+            }
+
+            pub fn plugin(&mut self, text: &PluginText) -> &mut Self {
+                self.0.plugin(text);
+                self
+            }
+
+            pub fn value<T: Typed>(&mut self, value: &Sourced<T>) -> &mut Self {
+                self.0.value(value);
+                self
+            }
+
+            /// What the prompt was given, for minting its manifest.
+            pub fn inputs(&self) -> StepInputs {
+                self.0.inputs()
+            }
+
+            pub fn into_text(self) -> String {
+                self.0.text
+            }
+        }
+    };
+}
+
 /// An actor's prompt. It cannot hold tainted text (see the module documentation).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActorPrompt(Built);
 
+shared_prompt!(ActorPrompt);
+
 impl ActorPrompt {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The engine's own fixed wording.
-    pub fn literal(&mut self, text: &'static str) -> &mut Self {
-        self.0.push(text, None);
-        self
-    }
-
-    pub fn operator(&mut self, text: &OperatorText) -> &mut Self {
-        self.0.push(text.as_str(), Some(text.provenance()));
-        self
-    }
-
-    pub fn plugin(&mut self, text: &PluginText) -> &mut Self {
-        self.0.plugin(text);
-        self
-    }
-
-    pub fn value<T: Typed>(&mut self, value: &Sourced<T>) -> &mut Self {
-        self.0.value(value);
-        self
-    }
-
     /// A handle's digest, in hex (ADR-0063). It names raw text the broker holds without holding any:
     /// the actor reads the text from the broker, which serves it only if the job's manifest lists this
     /// handle. It adds nothing to what the prompt read, since a digest is the engine's reference; the
@@ -314,15 +332,6 @@ impl ActorPrompt {
         self.0.push(&handle.to_string(), None);
         self
     }
-
-    /// What the prompt was given, for minting its manifest.
-    pub fn inputs(&self) -> StepInputs {
-        self.0.inputs()
-    }
-
-    pub fn into_text(self) -> String {
-        self.0.text
-    }
 }
 
 /// A reader's prompt: everything an actor's takes, and tainted text. A reader has no tools, and the
@@ -330,31 +339,9 @@ impl ActorPrompt {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReaderPrompt(Built);
 
+shared_prompt!(ReaderPrompt);
+
 impl ReaderPrompt {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn literal(&mut self, text: &'static str) -> &mut Self {
-        self.0.push(text, None);
-        self
-    }
-
-    pub fn operator(&mut self, text: &OperatorText) -> &mut Self {
-        self.0.push(text.as_str(), Some(text.provenance()));
-        self
-    }
-
-    pub fn plugin(&mut self, text: &PluginText) -> &mut Self {
-        self.0.plugin(text);
-        self
-    }
-
-    pub fn value<T: Typed>(&mut self, value: &Sourced<T>) -> &mut Self {
-        self.0.value(value);
-        self
-    }
-
     pub fn forge(&mut self, text: &ForgeText) -> &mut Self {
         self.0.push(text.text(), Some(text.provenance()));
         self
@@ -382,14 +369,6 @@ impl ReaderPrompt {
         );
         self.0.push(&block, Some(Provenance::ForgeAuthored));
         self
-    }
-
-    pub fn inputs(&self) -> StepInputs {
-        self.0.inputs()
-    }
-
-    pub fn into_text(self) -> String {
-        self.0.text
     }
 }
 

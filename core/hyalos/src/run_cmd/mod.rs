@@ -307,18 +307,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let (args, source) = crate::passphrase::source(args);
     let request = match parse(&args) {
         Ok(request) => request,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     let env = |name: &str| std::env::var(name).ok();
     let mut setup = match setup(&env) {
         Ok(setup) => setup,
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, message),
     };
     // The release is the operator's decision: the key is opened before anything is written.
     if request.release_issue {
@@ -326,10 +320,7 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(|words| crate::operator::unlock(&setup.config_dir, &words));
         match key {
             Ok(key) => setup.operator = Some(key),
-            Err(message) => {
-                eprintln!("hyalos: --release-issue: {message}");
-                return ExitCode::from(1);
-            }
+            Err(message) => return crate::fail(1, format_args!("--release-issue: {message}")),
         }
     }
     match run_job(&request, setup, &mut std::io::stdout()) {

@@ -99,10 +99,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let options = match parse(command, args.get(1..).unwrap_or_default(), &env) {
         Ok(o) => o,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     if command == Command::Audit {
         return run_audit(&options);
@@ -242,10 +239,7 @@ fn signing<O>(
     let env = |name: &str| std::env::var(name).ok();
     let options = match parse(args, &env) {
         Ok(o) => o,
-        Err(message) => {
-            eprintln!("hyalos: {message}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return crate::fail(2, format_args!("{message}\n{USAGE}")),
     };
     match run(&options) {
         Ok(lines) => {

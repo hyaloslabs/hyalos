@@ -34,25 +34,16 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let config = match paths::config_dir(&env) {
         Ok(config) => config,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return crate::fail(2, e),
     };
     let app = match GitHubApp::load(&config) {
         Ok(app) => app,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     let actions = crate::run_cmd::ACTOR_ACTIONS.map(String::from).into();
     let needed = match permissions_for(&actions) {
         Ok(needed) => needed,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     let mut ok = true;
     let mut installation = None;
@@ -85,10 +76,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             // About the whole App (not installed, a refused JWT, the key, the network): no permission
             // will mint, so say so once.
-            Err(e) => {
-                eprintln!("hyalos: {e}");
-                return ExitCode::from(1);
-            }
+            Err(e) => return crate::fail(1, e),
         };
         if installation.is_none() {
             println!(

@@ -64,10 +64,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let (listen, template) = match options(args) {
         Ok(options) => options,
-        Err(e) => {
-            eprintln!("hyalos: {e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return crate::fail(2, format_args!("{e}\n{USAGE}")),
     };
     let built = setup(&env).and_then(|(log, launcher)| {
         let tools = EngineTools::new(log.clone(), launcher, template)?;
@@ -75,10 +72,7 @@ pub fn run(args: &[String]) -> ExitCode {
     });
     let (log, tools) = match built {
         Ok(found) => found,
-        Err(e) => {
-            eprintln!("hyalos: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return crate::fail(1, e),
     };
     // Runs whose runner stopped carry on from the log (ADR-0069).
     if let Ok(state) = log.read() {
@@ -115,10 +109,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 eprintln!("hyalos: MCP server on http://{bound}{}", mcp::http::PATH);
                 mcp::http::serve(listener, Arc::new(server))
             }
-            Err(e) => {
-                eprintln!("hyalos: {e}");
-                return ExitCode::from(1);
-            }
+            Err(e) => return crate::fail(1, e),
         },
     };
     match served {

@@ -48,3 +48,9 @@ pub mod workflow_run;
 pub fn value<'a>(args: &mut Iter<'a, String>, flag: &str) -> Result<&'a String, String> {
     args.next().ok_or_else(|| format!("{flag} needs a value"))
 }
+
+/// Says why on stderr, as every command does, and exits with `code`.
+pub fn fail(code: u8, why: impl std::fmt::Display) -> std::process::ExitCode {
+    eprintln!("hyalos: {why}");
+    std::process::ExitCode::from(code)
+}

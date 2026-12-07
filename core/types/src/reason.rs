@@ -1,10 +1,5 @@
 //! The answer a gate gives, and the short code that says why (ADR-0009, ADR-0020).
 
-use std::fmt;
-
-use serde::de::{Deserialize, Deserializer, Error};
-use serde::{Serialize, Serializer};
-
 /// What a gate says about one request. There is no fourth value and no default: a gate that cannot
 /// answer says `Unknown`, and unknown holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -31,12 +26,7 @@ pub struct ReasonCode(String);
 
 impl ReasonCode {
     pub fn new(code: &str) -> Option<Self> {
-        let valid = !code.is_empty()
-            && code.len() <= MAX_REASON_LEN
-            && code
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'));
-        valid.then(|| Self(code.to_string()))
+        crate::is_code(code, MAX_REASON_LEN).then(|| Self(code.to_string()))
     }
 
     /// The gate did not answer within its deadline (ADR-0020).
@@ -60,34 +50,10 @@ impl ReasonCode {
     }
 }
 
-impl fmt::Display for ReasonCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for ReasonCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ReasonCode({})", self.0)
-    }
-}
-
-impl Serialize for ReasonCode {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ReasonCode {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        ReasonCode::new(&text).ok_or_else(|| {
-            D::Error::custom(
-                "a reason is 1 to 64 characters of lowercase letters, digits, '.', '_' and '-'",
-            )
-        })
-    }
-}
+text_type!(
+    ReasonCode,
+    "a reason is 1 to 64 characters of lowercase letters, digits, '.', '_' and '-'"
+);
 
 #[cfg(test)]
 mod tests {

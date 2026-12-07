@@ -1,11 +1,6 @@
 //! The name a job's substrate is recorded under (ADR-0011, ADR-0043), and what it could attest to
 //! (ADR-0057).
 
-use std::fmt;
-
-use serde::de::{Deserialize, Deserializer, Error};
-use serde::{Serialize, Serializer};
-
 pub const MAX_SUBSTRATE_NAME_LEN: usize = 64;
 
 /// Which substrate ran a job, such as `container.podman`: the driver, then what it drove, of lowercase
@@ -16,12 +11,7 @@ pub struct SubstrateName(String);
 
 impl SubstrateName {
     pub fn new(name: &str) -> Option<Self> {
-        let valid = !name.is_empty()
-            && name.len() <= MAX_SUBSTRATE_NAME_LEN
-            && name
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'));
-        valid.then(|| Self(name.to_string()))
+        crate::is_code(name, MAX_SUBSTRATE_NAME_LEN).then(|| Self(name.to_string()))
     }
 
     /// What a `job.started` written before schema version 6 reads as: the substrate was not recorded.
@@ -34,34 +24,10 @@ impl SubstrateName {
     }
 }
 
-impl fmt::Display for SubstrateName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for SubstrateName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SubstrateName({})", self.0)
-    }
-}
-
-impl Serialize for SubstrateName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for SubstrateName {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        SubstrateName::new(&text).ok_or_else(|| {
-            D::Error::custom(
-                "a substrate name is 1 to 64 characters of lowercase letters, digits, '.', '_' and '-'",
-            )
-        })
-    }
-}
+text_type!(
+    SubstrateName,
+    "a substrate name is 1 to 64 characters of lowercase letters, digits, '.', '_' and '-'"
+);
 
 /// What the substrate could show about the sandbox a job ran in, as evidence an auditor can check
 /// without trusting the engine (ADR-0011, ADR-0057). No driver offers evidence yet, so each job
