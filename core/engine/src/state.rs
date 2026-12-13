@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use hyalos_types::snapshot::TaskStatus;
 use hyalos_types::snapshot::{
     AcceptedIndexImage, AgentImage, CancelledImage, DraftImage, HandleImage, HoldImage,
     InstallPolicyImage, JobEndImage, JobImage, LinkImage, MergeImage, PendingUpdateImage,
@@ -14,90 +15,10 @@ use hyalos_types::snapshot::{
 };
 use hyalos_types::workflow::MAX_FIELDS;
 use hyalos_types::{
-    AgentId, AgentName, Answer, CredentialTier, Digest, Event, Gate, Grant, HoldId, HoldReason,
-    JobId, JobOutcome, MAX_POLICY_DOCUMENT, Origin, PluginName, PluginSource, ReasonCode,
-    Resolution, SIGNED_SINCE, Sensitive, Signed, Stakes, TaskId, Timestamp, TypedValue, Writers,
+    AgentId, AgentName, Answer, CredentialTier, Digest, Event, Gate, Grant, HoldId, JobId,
+    JobOutcome, MAX_POLICY_DOCUMENT, Origin, PluginName, PluginSource, Resolution, SIGNED_SINCE,
+    Sensitive, Signed, Stakes, TaskId, Timestamp, Writers,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskStatus {
-    Open,
-    /// At least one hold is open (ADR-0009).
-    Held,
-    Completed,
-    /// Ended by a decision while held, or while open with no job (ADR-0029, ADR-0157). Nothing more
-    /// happens to it.
-    Cancelled,
-}
-
-/// A task ended by a decision while held, or while open with no job (ADR-0029, ADR-0157).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cancelled {
-    pub at: Timestamp,
-    pub by: Resolution,
-    pub reason: ReasonCode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Task {
-    pub created_at: Timestamp,
-    pub request: Digest,
-    pub completed_at: Option<Timestamp>,
-    pub open_holds: BTreeSet<HoldId>,
-    pub cancelled: Option<Cancelled>,
-}
-
-impl Task {
-    pub fn status(&self) -> TaskStatus {
-        if self.cancelled.is_some() {
-            TaskStatus::Cancelled
-        } else if self.completed_at.is_some() {
-            TaskStatus::Completed
-        } else if !self.open_holds.is_empty() {
-            TaskStatus::Held
-        } else {
-            TaskStatus::Open
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Job {
-    pub task: TaskId,
-    pub started_at: Timestamp,
-    pub ended: Option<(Timestamp, JobOutcome)>,
-    /// Why it ended, once it has (ADR-0053). A job from an image older than version 7 says
-    /// `legacy.unrecorded`.
-    pub reason: Option<ReasonCode>,
-    /// The typed values it returned, if any (ADR-0069).
-    pub values: Option<Vec<TypedValue>>,
-}
-
-impl Job {
-    pub fn is_running(&self) -> bool {
-        self.ended.is_none()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hold {
-    pub task: TaskId,
-    pub gate: Gate,
-    pub inputs: Digest,
-    pub reason: HoldReason,
-    /// How much the held action matters, which decides who may release it (ADR-0025).
-    pub stakes: Stakes,
-    pub opened_at: Timestamp,
-    pub resolved: Option<Resolved>,
-}
-
-/// How and when a hold was released.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub at: Timestamp,
-    pub by: Resolution,
-    pub reason: ReasonCode,
-}
 
 /// An event that is not legal for the state it would land on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -384,8 +305,21 @@ pub struct State {
     last_at: Option<Timestamp>,
 }
 
-// The plain records the state keeps are the snapshot's own types, so the image is a copy of them
-// (ADR-0125). A field added to one changes the snapshot's bytes; `tests/image_records.rs` pins them.
+// The records the state keeps are the snapshot's own types, so the image is a copy of them (ADR-0125,
+// ADR-0159). A field added to one changes the snapshot's bytes; `tests/image_records.rs` and the types
+// crate's `tests/snapshot.rs` pin them.
+
+pub type Task = TaskImage;
+
+/// A task ended by a decision while held, or while open with no job (ADR-0029, ADR-0157).
+pub type Cancelled = CancelledImage;
+
+pub type Job = JobImage;
+
+pub type Hold = HoldImage;
+
+/// How and when a hold was released.
+pub type Resolved = ResolvedImage;
 
 /// The operator policy in force: the document from the latest `policy.approved` event (ADR-0034).
 /// Before any, there is none, and only the shipped baseline applies.
@@ -424,22 +358,9 @@ pub type SetInstallPolicy = InstallPolicyImage;
 
 /// A credential a human issued to a driving agent (ADR-0068). The MCP server admits a caller who
 /// presents a secret whose SHA-256 is `credential`, until it is revoked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Agent {
-    pub at: Timestamp,
-    pub name: AgentName,
-    pub credential: Digest,
-    pub by: Resolution,
-    pub reason: ReasonCode,
-    pub revoked: Option<Revoked>,
-}
+pub type Agent = AgentImage;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Revoked {
-    pub at: Timestamp,
-    pub by: Resolution,
-    pub reason: ReasonCode,
-}
+pub type Revoked = RevokedImage;
 
 /// An archive that was deleted from the machine, as the log recorded it (ADR-0026).
 pub type Pruned = PrunedImage;
@@ -699,7 +620,7 @@ impl State {
                         .jobs
                         .values()
                         .rfind(|j| j.task == *task)
-                        .is_some_and(|j| j.ended.is_some_and(|(_, o)| o == JobOutcome::Succeeded));
+                        .is_some_and(|j| j.outcome() == Some(JobOutcome::Succeeded));
                 let taken = self.drafts.contains_key(name) || self.plugins.contains_key(name);
                 if !succeeded
                     || taken
@@ -1136,9 +1057,11 @@ impl State {
                 }
             }
             Event::TaskCreated { request } => {
+                let id = TaskId::from_seq(seq);
                 self.tasks.insert(
-                    TaskId::from_seq(seq),
+                    id,
                     Task {
+                        id,
                         created_at: at,
                         request: *request,
                         completed_at: None,
@@ -1155,18 +1078,19 @@ impl State {
             Event::JobStarted {
                 task, credentials, ..
             } => {
+                let id = JobId::from_seq(seq);
                 self.jobs.insert(
-                    JobId::from_seq(seq),
+                    id,
                     Job {
+                        id,
                         task: *task,
                         started_at: at,
                         ended: None,
-                        reason: None,
                         values: None,
                     },
                 );
                 if *credentials == CredentialTier::DescriptorHeld {
-                    self.os_jobs.push(JobId::from_seq(seq));
+                    self.os_jobs.push(id);
                 }
             }
             Event::ProgramDecided {
@@ -1217,8 +1141,11 @@ impl State {
                 reason,
             } => {
                 if let Some(j) = self.jobs.get_mut(job) {
-                    j.ended = Some((at, *outcome));
-                    j.reason = Some(reason.clone());
+                    j.ended = Some(JobEndImage {
+                        at,
+                        outcome: *outcome,
+                        reason: reason.clone(),
+                    });
                 }
                 if let Some(p) = self.pending.as_mut() {
                     p.job_ended = true;
@@ -1235,6 +1162,7 @@ impl State {
                 self.holds.insert(
                     id,
                     Hold {
+                        id,
                         task: *task,
                         gate: *gate,
                         inputs: *inputs,
@@ -1440,9 +1368,11 @@ impl State {
                 reason,
                 ..
             } => {
+                let id = AgentId::from_seq(seq);
                 self.agents.insert(
-                    AgentId::from_seq(seq),
+                    id,
                     Agent {
+                        id,
                         at,
                         name: name.clone(),
                         credential: *credential,
@@ -1489,9 +1419,8 @@ impl State {
     /// The state as a snapshot stores it (ADR-0026). It refuses while an unknown answer is waiting for
     /// its hold, since a snapshot in the middle of that transaction could not be resumed.
     ///
-    /// Every field is named on purpose: adding one to [`State`], [`Task`], [`Job`], [`Hold`] or
-    /// [`Resolved`] stops compiling here until the image carries it. The plain records are the image's
-    /// own types and are copied whole (ADR-0125).
+    /// Every field is named on purpose: adding one to [`State`] stops compiling here until the image
+    /// carries it. The records are the image's own types and are copied whole (ADR-0125, ADR-0159).
     pub fn to_image(&self) -> Result<StateImage, JobId> {
         let State {
             tasks,
@@ -1539,116 +1468,13 @@ impl State {
             install_policy: install_policy.clone(),
             plugins: plugins.values().cloned().collect(),
             merges: merges.clone(),
-            tasks: tasks
-                .iter()
-                .map(|(id, t)| {
-                    let Task {
-                        created_at,
-                        request,
-                        completed_at,
-                        open_holds,
-                        cancelled,
-                    } = t;
-                    TaskImage {
-                        id: *id,
-                        created_at: created_at.as_millis(),
-                        request: *request,
-                        completed_at: completed_at.map(Timestamp::as_millis),
-                        open_holds: open_holds.iter().copied().collect(),
-                        cancelled: cancelled.as_ref().map(|c| {
-                            let Cancelled { at, by, reason } = c;
-                            CancelledImage {
-                                at: at.as_millis(),
-                                by: *by,
-                                reason: reason.clone(),
-                            }
-                        }),
-                    }
-                })
-                .collect(),
-            jobs: jobs
-                .iter()
-                .map(|(id, j)| {
-                    let Job {
-                        task,
-                        started_at,
-                        ended,
-                        reason,
-                        values,
-                    } = j;
-                    JobImage {
-                        id: *id,
-                        task: *task,
-                        started_at: started_at.as_millis(),
-                        ended: ended.map(|(at, outcome)| JobEndImage {
-                            at: at.as_millis(),
-                            outcome,
-                            reason: reason.clone().unwrap_or_else(legacy_reason),
-                        }),
-                        values: values.clone(),
-                    }
-                })
-                .collect(),
-            holds: holds
-                .iter()
-                .map(|(id, h)| {
-                    let Hold {
-                        task,
-                        gate,
-                        inputs,
-                        reason,
-                        stakes,
-                        opened_at,
-                        resolved,
-                    } = h;
-                    HoldImage {
-                        id: *id,
-                        task: *task,
-                        gate: *gate,
-                        inputs: *inputs,
-                        reason: *reason,
-                        stakes: *stakes,
-                        opened_at: opened_at.as_millis(),
-                        resolved: resolved.as_ref().map(|r| {
-                            let Resolved { at, by, reason } = r;
-                            ResolvedImage {
-                                at: at.as_millis(),
-                                by: *by,
-                                reason: reason.clone(),
-                            }
-                        }),
-                    }
-                })
-                .collect(),
+            tasks: tasks.values().cloned().collect(),
+            jobs: jobs.values().cloned().collect(),
+            holds: holds.values().cloned().collect(),
             pruned: pruned.clone(),
             policy: policy.clone(),
             handles: handles.clone(),
-            agents: agents
-                .iter()
-                .map(|(id, a)| {
-                    let Agent {
-                        at,
-                        name,
-                        credential,
-                        by,
-                        reason,
-                        revoked,
-                    } = a;
-                    AgentImage {
-                        id: *id,
-                        at: at.as_millis(),
-                        name: name.clone(),
-                        credential: *credential,
-                        by: *by,
-                        reason: reason.clone(),
-                        revoked: revoked.as_ref().map(|r| RevokedImage {
-                            at: r.at.as_millis(),
-                            by: r.by,
-                            reason: r.reason.clone(),
-                        }),
-                    }
-                })
-                .collect(),
+            agents: agents.values().cloned().collect(),
         })
     }
 
@@ -1681,10 +1507,14 @@ impl State {
             links,
             os_jobs,
         } = image;
-        let mut state = State {
+        let state = State {
             programs,
             links,
             os_jobs,
+            tasks: keyed(tasks, |t| &t.id, |id| format!("task {id} appears twice"))?,
+            jobs: keyed(jobs, |j| &j.id, |id| format!("job {id} appears twice"))?,
+            holds: keyed(holds, |h| &h.id, |id| format!("hold {id} appears twice"))?,
+            agents: keyed(agents, |a| &a.id, |id| format!("agent {id} appears twice"))?,
             accepted_indexes: keyed(
                 accepted_indexes,
                 |a| &a.location,
@@ -1723,72 +1553,6 @@ impl State {
             last_at: last_at.map(Timestamp::from_millis),
             ..State::default()
         };
-        for t in tasks {
-            let task = Task {
-                created_at: Timestamp::from_millis(t.created_at),
-                request: t.request,
-                completed_at: t.completed_at.map(Timestamp::from_millis),
-                open_holds: t.open_holds.into_iter().collect(),
-                cancelled: t.cancelled.map(|c| Cancelled {
-                    at: Timestamp::from_millis(c.at),
-                    by: c.by,
-                    reason: c.reason,
-                }),
-            };
-            if state.tasks.insert(t.id, task).is_some() {
-                return Err(format!("task {} appears twice", t.id));
-            }
-        }
-        for j in jobs {
-            let job = Job {
-                task: j.task,
-                started_at: Timestamp::from_millis(j.started_at),
-                ended: j
-                    .ended
-                    .as_ref()
-                    .map(|e| (Timestamp::from_millis(e.at), e.outcome)),
-                reason: j.ended.as_ref().map(|e| e.reason.clone()),
-                values: j.values,
-            };
-            if state.jobs.insert(j.id, job).is_some() {
-                return Err(format!("job {} appears twice", j.id));
-            }
-        }
-        for h in holds {
-            let hold = Hold {
-                task: h.task,
-                gate: h.gate,
-                inputs: h.inputs,
-                reason: h.reason,
-                stakes: h.stakes,
-                opened_at: Timestamp::from_millis(h.opened_at),
-                resolved: h.resolved.map(|r| Resolved {
-                    at: Timestamp::from_millis(r.at),
-                    by: r.by,
-                    reason: r.reason,
-                }),
-            };
-            if state.holds.insert(h.id, hold).is_some() {
-                return Err(format!("hold {} appears twice", h.id));
-            }
-        }
-        for a in agents {
-            let agent = Agent {
-                at: Timestamp::from_millis(a.at),
-                name: a.name,
-                credential: a.credential,
-                by: a.by,
-                reason: a.reason,
-                revoked: a.revoked.map(|r| Revoked {
-                    at: Timestamp::from_millis(r.at),
-                    by: r.by,
-                    reason: r.reason,
-                }),
-            };
-            if state.agents.insert(a.id, agent).is_some() {
-                return Err(format!("agent {} appears twice", a.id));
-            }
-        }
         let broken = state.invariant_violations();
         if !broken.is_empty() {
             return Err(format!(
@@ -2030,12 +1794,7 @@ fn may_grant_capabilities(by: Resolution) -> bool {
         .may_be_resolved_by(by)
 }
 
-/// The reason a job from before version 7 of the image is read with.
-fn legacy_reason() -> ReasonCode {
-    ReasonCode::new("legacy.unrecorded").unwrap_or_else(ReasonCode::unavailable)
-}
-
-/// A snapshot's list of records by name or location, as the state keeps it. A key twice is refused
+/// A snapshot's list of records by id, name or location, as the state keeps it. A key twice is refused
 /// with `twice`'s message: the image was written from a map, so it cannot be honest.
 fn keyed<K: Ord + Clone, T>(
     records: Vec<T>,

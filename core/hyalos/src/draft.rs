@@ -161,7 +161,7 @@ pub fn replay(
             .jobs()
             .values()
             .rfind(|j| j.task == draft.task)
-            .is_some_and(|j| j.ended.is_some_and(|(_, o)| o == JobOutcome::Succeeded));
+            .is_some_and(|j| j.outcome() == Some(JobOutcome::Succeeded));
     if !succeeded {
         return Err(code("draft.not_succeeded"));
     }

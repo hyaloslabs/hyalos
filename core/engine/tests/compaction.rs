@@ -598,7 +598,7 @@ fn a_snapshot_that_is_not_a_state_this_build_can_read_stops_the_engine() -> Res 
                 for h in &mut i.holds {
                     if h.resolved.is_none() {
                         h.resolved = Some(hyalos_types::snapshot::ResolvedImage {
-                            at: 1,
+                            at: hyalos_types::Timestamp::from_millis(1),
                             by: hyalos_types::Resolution::Human,
                             reason: ReasonCode::unavailable(),
                         });

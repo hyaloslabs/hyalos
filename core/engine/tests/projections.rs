@@ -160,7 +160,10 @@ fn a_task_runs_through_a_hold_to_completion() -> Res {
         })
     );
     assert_eq!(
-        e.state().jobs()[&job].ended,
+        e.state().jobs()[&job]
+            .ended
+            .as_ref()
+            .map(|e| (e.at, e.outcome)),
         Some((at(3), JobOutcome::Held))
     );
     assert_eq!(

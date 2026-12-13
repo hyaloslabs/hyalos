@@ -311,14 +311,7 @@ pub fn start(nonce: &str) -> ExitCode {
         drop(held);
         Ok::<_, String>(summary?.ok())
     })();
-    match started {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            ExitCode::from(1)
-        }
-    }
+    crate::exit(started)
 }
 
 /// `hyalos run --resume <task> [--auto]`: carries on a run whose runner stopped, from the log. Exits 0
@@ -332,8 +325,7 @@ pub fn resume(task: &str, auto: bool) -> ExitCode {
         .filter(|n| *n > 0)
         .map(TaskId::from_seq)
     else {
-        eprintln!("hyalos: --resume takes a task's id");
-        return ExitCode::from(2);
+        return crate::fail(2, "--resume takes a task's id");
     };
     let resumed = (|| {
         let runs = Runs::from_env(&env)?;
@@ -362,14 +354,7 @@ pub fn resume(task: &str, auto: bool) -> ExitCode {
         drop(held);
         Ok::<_, String>(summary?.is_none_or(|s| s.ok()))
     })();
-    match resumed {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            ExitCode::from(1)
-        }
-    }
+    crate::exit(resumed)
 }
 
 /// Starts runners: the server's side (ADR-0069).
@@ -576,10 +561,7 @@ fn last_job_held(state: &State, task: TaskId) -> bool {
         .jobs()
         .values()
         .rfind(|job| job.task == task)
-        .is_some_and(|job| {
-            job.ended
-                .is_some_and(|(_, outcome)| outcome == JobOutcome::Held)
-        })
+        .is_some_and(|job| job.outcome() == Some(JobOutcome::Held))
 }
 
 /// Where a run stands, as the agent is told.
@@ -657,9 +639,9 @@ pub fn view(state: &State, runs: &Runs, task: TaskId) -> Option<RunView> {
     let mut done = 0;
     for job in &jobs {
         updated = updated.max(job.started_at);
-        if let Some((at, outcome)) = job.ended {
-            updated = updated.max(at);
-            if outcome == JobOutcome::Succeeded && job.values.is_some() {
+        if let Some(ended) = &job.ended {
+            updated = updated.max(ended.at);
+            if ended.outcome == JobOutcome::Succeeded && job.values.is_some() {
                 done += 1;
             }
         }
@@ -668,9 +650,7 @@ pub fn view(state: &State, runs: &Runs, task: TaskId) -> Option<RunView> {
         updated = updated.max(at);
     }
     let last = jobs.last();
-    let reason = last
-        .and_then(|j| j.reason.as_ref())
-        .map(|r| r.as_str().to_string());
+    let ended = last.and_then(|j| j.ended.as_ref());
     let held = last_job_held(state, task);
     let phase = if let Some(cancelled) = &recorded.cancelled {
         updated = updated.max(cancelled.at);
@@ -683,7 +663,7 @@ pub fn view(state: &State, runs: &Runs, task: TaskId) -> Option<RunView> {
             failed: false,
             awaiting_release: awaiting_release(state, task, &request),
         }
-    } else if reason.as_deref() == Some(why::CANCELLED) {
+    } else if ended.is_some_and(|e| e.reason.as_str() == why::CANCELLED) {
         Phase::Cancelled
     } else if done == of
         && let Some(values) = last.and_then(|j| j.values.as_ref())
@@ -699,10 +679,10 @@ pub fn view(state: &State, runs: &Runs, task: TaskId) -> Option<RunView> {
             provenance,
         }
     } else {
-        match last.and_then(|j| j.ended) {
-            Some((_, outcome)) => Phase::Ended {
-                outcome,
-                reason: reason.unwrap_or_else(|| "legacy.unrecorded".into()),
+        match ended {
+            Some(e) => Phase::Ended {
+                outcome: e.outcome,
+                reason: e.reason.as_str().to_string(),
             },
             None => Phase::Ended {
                 outcome: JobOutcome::Failed,
@@ -756,7 +736,7 @@ pub fn awaiting_release(state: &State, task: TaskId, request: &Request) -> Optio
     let jobs: Vec<_> = state.jobs().values().filter(|j| j.task == task).collect();
     let answered = jobs
         .iter()
-        .filter(|j| matches!(j.ended, Some((_, JobOutcome::Succeeded))) && j.values.is_some())
+        .filter(|j| j.outcome() == Some(JobOutcome::Succeeded) && j.values.is_some())
         .count();
     let waiting = recorded.completed_at.is_none()
         && recorded.cancelled.is_none()

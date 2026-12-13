@@ -4,12 +4,11 @@
 //! without reading them; this is the layout of those bytes. Like events they are typed values,
 //! digests and references, never secrets, and decoding refuses unknown fields and unknown versions.
 //!
-//! The image mirrors the engine's tasks, jobs, holds and agents field for field, in types of its own
-//! so the engine's can change shape without the stored form changing silently. The engine's plain
-//! records (the policy, handles, merges, plugins and the like) are these types themselves, so a change
-//! to one of them changes the stored form directly; the engine's pinned image of every one catches
-//! it (ADR-0125). When the image changes, [`STATE_VERSION`] is bumped and a step is added, as for
-//! events (ADR-0023).
+//! The engine's state holds these types themselves, so a change to one of them changes the stored form
+//! directly; the pinned images of every one catch it (ADR-0125, ADR-0159). When the image changes,
+//! [`STATE_VERSION`] is bumped and a step is added, as for events (ADR-0023).
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -248,7 +247,7 @@ pub struct MergeImage {
 #[serde(deny_unknown_fields)]
 pub struct AgentImage {
     pub id: AgentId,
-    pub at: u64,
+    pub at: Timestamp,
     pub name: AgentName,
     pub credential: Digest,
     pub by: Resolution,
@@ -256,13 +255,23 @@ pub struct AgentImage {
     pub revoked: Option<RevokedImage>,
 }
 
+/// A recorded decision that ended something: when, by whom and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RevokedImage {
-    pub at: u64,
+pub struct DecisionImage {
+    pub at: Timestamp,
     pub by: Resolution,
     pub reason: ReasonCode,
 }
+
+/// How a credential was revoked (ADR-0068).
+pub type RevokedImage = DecisionImage;
+
+/// How a task was ended while held, or while open with no job (ADR-0029, ADR-0157).
+pub type CancelledImage = DecisionImage;
+
+/// How a hold was released (ADR-0025).
+pub type ResolvedImage = DecisionImage;
 
 /// A `handle.released` event, kept: a manifest may name the handle only while its task stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,22 +314,38 @@ pub struct PrunedImage {
 #[serde(deny_unknown_fields)]
 pub struct TaskImage {
     pub id: TaskId,
-    pub created_at: u64,
+    pub created_at: Timestamp,
     pub request: Digest,
-    pub completed_at: Option<u64>,
-    /// In id order.
-    pub open_holds: Vec<HoldId>,
+    pub completed_at: Option<Timestamp>,
+    pub open_holds: BTreeSet<HoldId>,
     /// Set when the task was cancelled while held. A cancelled task has no open holds, and the holds
     /// that were open stay unresolved: they were ended, not released.
     pub cancelled: Option<CancelledImage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CancelledImage {
-    pub at: u64,
-    pub by: Resolution,
-    pub reason: ReasonCode,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStatus {
+    Open,
+    /// At least one hold is open (ADR-0009).
+    Held,
+    Completed,
+    /// Ended by a decision while held, or while open with no job (ADR-0029, ADR-0157). Nothing more
+    /// happens to it.
+    Cancelled,
+}
+
+impl TaskImage {
+    pub fn status(&self) -> TaskStatus {
+        if self.cancelled.is_some() {
+            TaskStatus::Cancelled
+        } else if self.completed_at.is_some() {
+            TaskStatus::Completed
+        } else if !self.open_holds.is_empty() {
+            TaskStatus::Held
+        } else {
+            TaskStatus::Open
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,16 +353,29 @@ pub struct CancelledImage {
 pub struct JobImage {
     pub id: JobId,
     pub task: TaskId,
-    pub started_at: u64,
+    pub started_at: Timestamp,
     pub ended: Option<JobEndImage>,
+    /// The typed values it returned, if any (ADR-0069).
     pub values: Option<Vec<TypedValue>>,
+}
+
+impl JobImage {
+    pub fn is_running(&self) -> bool {
+        self.ended.is_none()
+    }
+
+    /// How it ended, once it has.
+    pub fn outcome(&self) -> Option<JobOutcome> {
+        self.ended.as_ref().map(|e| e.outcome)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobEndImage {
-    pub at: u64,
+    pub at: Timestamp,
     pub outcome: JobOutcome,
+    /// Why it ended (ADR-0053). A job from an image older than version 7 says `legacy.unrecorded`.
     pub reason: ReasonCode,
 }
 
@@ -349,17 +387,10 @@ pub struct HoldImage {
     pub gate: Gate,
     pub inputs: Digest,
     pub reason: HoldReason,
+    /// How much the held action matters, which decides who may release it (ADR-0025).
     pub stakes: Stakes,
-    pub opened_at: u64,
+    pub opened_at: Timestamp,
     pub resolved: Option<ResolvedImage>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResolvedImage {
-    pub at: u64,
-    pub by: Resolution,
-    pub reason: ReasonCode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -618,18 +649,18 @@ mod tests {
             last_at: Some(4_000),
             tasks: vec![TaskImage {
                 id: TaskId::from_seq(1),
-                created_at: 1_000,
+                created_at: Timestamp::from_millis(1_000),
                 request: d(1),
                 completed_at: None,
-                open_holds: vec![HoldId::from_seq(5)],
+                open_holds: [HoldId::from_seq(5)].into(),
                 cancelled: None,
             }],
             jobs: vec![JobImage {
                 id: JobId::from_seq(2),
                 task: TaskId::from_seq(1),
-                started_at: 2_000,
+                started_at: Timestamp::from_millis(2_000),
                 ended: Some(JobEndImage {
-                    at: 3_000,
+                    at: Timestamp::from_millis(3_000),
                     outcome: JobOutcome::Held,
                     reason: ReasonCode::unavailable(),
                 }),
@@ -642,7 +673,7 @@ mod tests {
                 inputs: d(3),
                 reason: HoldReason::Unknown,
                 stakes: Stakes::irreversible(),
-                opened_at: 3_000,
+                opened_at: Timestamp::from_millis(3_000),
                 resolved: None,
             }],
             pruned: vec![PrunedImage {
@@ -668,13 +699,13 @@ mod tests {
             }],
             agents: vec![AgentImage {
                 id: AgentId::from_seq(14),
-                at: 4_800,
+                at: Timestamp::from_millis(4_800),
                 name: AgentName::new("claude-code").unwrap(),
                 credential: d(6),
                 by: Resolution::Human,
                 reason: ReasonCode::unavailable(),
                 revoked: Some(RevokedImage {
-                    at: 4_900,
+                    at: Timestamp::from_millis(4_900),
                     by: Resolution::Human,
                     reason: ReasonCode::unavailable(),
                 }),
@@ -763,7 +794,7 @@ mod tests {
 
         // A nested field is named by the entry's id, not its position.
         let mut b = a.clone();
-        b.tasks[0].completed_at = Some(9);
+        b.tasks[0].completed_at = Some(Timestamp::from_millis(9));
         assert_eq!(
             a.first_difference(&b).as_deref(),
             Some("state.tasks[id 1].completed_at: the replay has null, the snapshot has 9")
@@ -771,7 +802,7 @@ mod tests {
 
         // The alphabetically earlier field wins when two differ, whichever way round they are given.
         let mut b = a.clone();
-        b.holds[0].opened_at = 1;
+        b.holds[0].opened_at = Timestamp::from_millis(1);
         b.last_seq = 10;
         for found in [a.first_difference(&b), b.first_difference(&a)] {
             let found = found.unwrap();

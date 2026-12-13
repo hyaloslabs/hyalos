@@ -55,3 +55,12 @@ pub fn fail(code: u8, why: impl std::fmt::Display) -> std::process::ExitCode {
     eprintln!("hyalos: {why}");
     std::process::ExitCode::from(code)
 }
+
+/// The exit code of a run: 0 if it succeeded, 1 if it did not or could not be carried out, saying why.
+pub fn exit(succeeded: Result<bool, String>) -> std::process::ExitCode {
+    match succeeded {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::from(1),
+        Err(message) => fail(1, message),
+    }
+}

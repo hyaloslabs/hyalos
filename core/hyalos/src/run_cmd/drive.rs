@@ -390,16 +390,16 @@ impl Run<'_> {
             .map(|(id, job)| (*id, job.clone()))
             .collect();
         for (id, job) in jobs {
-            let Some((_, outcome)) = job.ended else {
+            let Some(ended) = &job.ended else {
                 continue;
             };
             let last = Summary {
                 job: id,
-                outcome,
+                outcome: ended.outcome,
                 revoked: Ok(()),
             };
-            let restarted = job.reason.as_ref().map(ReasonCode::as_str) == Some(why::RESTARTED);
-            match (outcome, &job.values) {
+            let restarted = ended.reason.as_str() == why::RESTARTED;
+            match (ended.outcome, &job.values) {
                 (JobOutcome::Succeeded, Some(values)) if done.steps < total => {
                     let step = typed.get(done.steps).unwrap_or(flow.actor());
                     if !flow.accept(step, values, &mut done.values) {

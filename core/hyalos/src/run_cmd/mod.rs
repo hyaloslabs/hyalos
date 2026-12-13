@@ -323,14 +323,7 @@ pub fn run(args: &[String]) -> ExitCode {
             Err(message) => return crate::fail(1, format_args!("--release-issue: {message}")),
         }
     }
-    match run_job(&request, setup, &mut std::io::stdout()) {
-        Ok(summary) if summary.ok() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::from(1),
-        Err(message) => {
-            eprintln!("hyalos: {message}");
-            ExitCode::from(1)
-        }
-    }
+    crate::exit(run_job(&request, setup, &mut std::io::stdout()).map(|s| s.ok()))
 }
 
 pub(crate) fn setup(env: Env<'_>) -> Result<Setup, String> {
