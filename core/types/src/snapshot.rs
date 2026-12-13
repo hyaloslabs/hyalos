@@ -802,7 +802,7 @@ mod tests {
 
         // The alphabetically earlier field wins when two differ, whichever way round they are given.
         let mut b = a.clone();
-        b.holds[0].opened_at = 1;
+        b.holds[0].opened_at = Timestamp::from_millis(1);
         b.last_seq = 10;
         for found in [a.first_difference(&b), b.first_difference(&a)] {
             let found = found.unwrap();
