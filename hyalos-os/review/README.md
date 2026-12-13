@@ -104,7 +104,7 @@ review-scope` fails when a lockfile moves without its row (ADR-0135). In short:
 | TLSNotary (`tlsn`, `tlsn-core`, `tlsn-attestation` at tag `v0.1.0-beta.1`, commit `40a0695`) | Our use: trust settings, what we accept and what we report | Its protocol and cryptography (ADR-005 of `hyalos-kernel-core`) |
 | `sha2` 0.10.9, `p256` 0.13.2, `k256` 0.13.4 | Our use | Their internals |
 | `rustls` 0.23.46, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12 and 0.26.11, `tokio-rustls` 0.26.6, `ring` 0.17.14, `rcgen` 0.13.2, `ureq` 2.12.1 | Our TLS configuration, the trust anchors, and our own certificate check (`Pin` in `hyalos-os/attest/src/lib.rs`). The connectors reach GitHub, Discord and OSV through `ureq`'s default configuration, so those roots decide where a credential is sent and whether OSV's data is OSV's (the `webpki-roots` rows) | The crates' internals (ADR-008 of `hyalos-kernel-core`) |
-| `serde_json` 1.0.149 | Our use in the connectors: the request bodies they send and the replies they read | Its internals |
+| `serde_json` 1.0.157 | Our use in the connectors: the request bodies they send and the replies they read | Its internals |
 | `bincode` 1.3.3 | Our use: it decodes untrusted presentations | |
 | Utility crates (`serde`, `tokio`, `libc`, `wat` and the rest in `scope.toml`) | | Excluded, each with its reason |
 
