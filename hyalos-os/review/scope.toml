@@ -410,7 +410,7 @@ reason = "Derive and data model; the records' shapes are our code and reviewed t
 
 [[component]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 part = "use"
 position = "covered"
 upstream_audit = "none found (searched 2026-12-03)"
@@ -418,7 +418,7 @@ reason = "The connector tools (connect/src/discord.rs) build each request body w
 
 [[component]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 part = "internals"
 position = "excluded"
 upstream_audit = "not searched (utility, 2026-11-24)"
