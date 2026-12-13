@@ -23,9 +23,7 @@ impl Run<'_> {
             step.role
         );
         if let Some(failure) = interrupted(&self.interrupt, job, out) {
-            return self
-                .end(job, out, JobOutcome::Failed, failure, Ok(()))
-                .map(Some);
+            return self.failed(job, out, failure, Ok(()));
         }
         let (protocol, model) = step_model(self.request);
         // A deterministic step runs its plugin, and calls no model and reads no issue (ADR-0102).
@@ -34,11 +32,7 @@ impl Run<'_> {
         let call_issue = call.issue.filter(|_| !deterministic);
         let plugin = match self.plugin_call(flow, supplied, step, values) {
             Ok(plugin) => plugin,
-            Err(failure) => {
-                return self
-                    .end(job, out, JobOutcome::Failed, failure, Ok(()))
-                    .map(Some);
-            }
+            Err(failure) => return self.failed(job, out, failure, Ok(())),
         };
         let now = self.clock.now();
         let manifest = Manifest {
@@ -73,9 +67,7 @@ impl Run<'_> {
             .map(|i| i.clone().with_grants(self.grants(&flow.plugins(step))))
         else {
             let failure = Failure::new(workflow_run::codes::INPUTS_MISMATCH, "no inputs");
-            return self
-                .end(job, out, JobOutcome::Failed, failure, Ok(()))
-                .map(Some);
+            return self.failed(job, out, failure, Ok(()));
         };
         let signed = match self
             .engine
@@ -84,18 +76,12 @@ impl Run<'_> {
             Ok(signed) => signed,
             Err(e) => {
                 let failure = Failure::new(why::NO_MANIFEST, format!("no manifest: {e}"));
-                return self
-                    .end(job, out, JobOutcome::Failed, failure, Ok(()))
-                    .map(Some);
+                return self.failed(job, out, failure, Ok(()));
             }
         };
         let token = match self.token(&manifest, now) {
             Ok(token) => token,
-            Err(failure) => {
-                return self
-                    .end(job, out, JobOutcome::Failed, failure, Ok(()))
-                    .map(Some);
-            }
+            Err(failure) => return self.failed(job, out, failure, Ok(())),
         };
         let revoke = |run: &Run<'_>, out: &mut dyn Write| {
             token
@@ -106,9 +92,7 @@ impl Run<'_> {
             Ok(job_dir) => job_dir,
             Err(failure) => {
                 let revoked = revoke(self, out);
-                return self
-                    .end(job, out, JobOutcome::Failed, failure, revoked)
-                    .map(Some);
+                return self.failed(job, out, failure, revoked);
             }
         };
         // The issue the step reads is held as a handle first, if the operator releases it to the
@@ -169,17 +153,26 @@ impl Run<'_> {
             }
             Ok(_) => {
                 let failure = Failure::new("reader.bad_answer", "the values do not fit the step");
-                self.end(job, out, JobOutcome::Failed, failure, revoked)
-                    .map(Some)
+                self.failed(job, out, failure, revoked)
             }
             // A broker lost while it ran the step holds the task, as in an actor's job (ADR-0106).
             Err(failure) if failure.reason.as_str() == "reader.broker_unavailable" => self
                 .hold_lost(job, out, "broker", why::BROKER_LOST, revoked)
                 .map(Some),
-            Err(failure) => self
-                .end(job, out, JobOutcome::Failed, failure, revoked)
-                .map(Some),
+            Err(failure) => self.failed(job, out, failure, revoked),
         }
+    }
+
+    /// Ends the step's job as failed, which stops the run.
+    fn failed(
+        &mut self,
+        job: JobId,
+        out: &mut dyn Write,
+        failure: Failure,
+        revoked: Result<(), String>,
+    ) -> Result<Option<Summary>, String> {
+        self.end(job, out, JobOutcome::Failed, failure, revoked)
+            .map(Some)
     }
 }
 

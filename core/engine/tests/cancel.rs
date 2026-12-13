@@ -611,10 +611,10 @@ fn a_snapshot_that_cancels_a_task_it_could_not_have_is_not_started_from() -> Res
     .unwrap_err();
     assert!(error.contains("may not cancel it"), "{error}");
     // Cancelled and completed.
-    let error = with(&|i| i.tasks[0].completed_at = Some(9)).unwrap_err();
+    let error = with(&|i| i.tasks[0].completed_at = Some(at(9))).unwrap_err();
     assert!(error.contains("both completed and cancelled"), "{error}");
     // Cancelled but still listing an open hold.
-    let error = with(&|i| i.tasks[0].open_holds = vec![i.holds[0].id]).unwrap_err();
+    let error = with(&|i| i.tasks[0].open_holds = [i.holds[0].id].into()).unwrap_err();
     assert!(error.contains("wrong open holds"), "{error}");
     Ok(())
 }

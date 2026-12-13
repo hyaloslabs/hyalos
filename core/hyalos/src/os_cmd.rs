@@ -154,9 +154,10 @@ pub fn show(task: &str, env: Env<'_>) -> Result<String, (u8, String)> {
     for (id, job) in state.jobs().iter().filter(|j| j.1.task == task) {
         let held = state.os_jobs().contains(id);
         os |= held;
-        let ended = job.ended.as_ref().map(|e| format!("{:?}", e.1));
-        let ended = ended.unwrap_or_else(|| "Running".into());
-        let reason = job.reason.as_ref().map_or("-", ReasonCode::as_str);
+        let (ended, reason) = match &job.ended {
+            Some(e) => (format!("{:?}", e.outcome), e.reason.as_str()),
+            None => ("Running".into(), "-"),
+        };
         let tier = if held { " descriptor_held" } else { "" };
         jobs += &format!("job {} {ended} {reason}{tier}\n", id.seq());
         for l in state.links().iter().filter(|l| l.job == *id) {

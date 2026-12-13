@@ -44,7 +44,7 @@ fn everything(
     if agents {
         // A name that did not parse would leave its agent out, which the pinned bytes catch.
         let revoked = Some(RevokedImage {
-            at: 5_900,
+            at: ms(5_900),
             by: Resolution::Human,
             reason: ReasonCode::unavailable(),
         });
@@ -56,7 +56,7 @@ fn everything(
         .filter_map(|(id, at, name, credential, revoked)| {
             Some(AgentImage {
                 id: AgentId::from_seq(id),
-                at,
+                at: ms(at),
                 name: AgentName::new(name)?,
                 credential: d(credential),
                 by: Resolution::Human,
@@ -89,12 +89,12 @@ fn everything(
         // A task that was held and then cancelled; its holds are not open any more.
         image.tasks.push(TaskImage {
             id: TaskId::from_seq(20),
-            created_at: 5_000,
+            created_at: ms(5_000),
             request: d(8),
             completed_at: None,
-            open_holds: vec![],
+            open_holds: [].into(),
             cancelled: Some(CancelledImage {
-                at: 5_500,
+                at: ms(5_500),
                 by: Resolution::Human,
                 reason: ReasonCode::unavailable(),
             }),
@@ -110,18 +110,18 @@ fn base(pruned: Vec<PrunedImage>) -> StateImage {
         tasks: vec![
             TaskImage {
                 id: TaskId::from_seq(1),
-                created_at: 1_000,
+                created_at: ms(1_000),
                 request: d(1),
                 completed_at: None,
-                open_holds: vec![HoldId::from_seq(5)],
+                open_holds: [HoldId::from_seq(5)].into(),
                 cancelled: None,
             },
             TaskImage {
                 id: TaskId::from_seq(8),
-                created_at: 2_000,
+                created_at: ms(2_000),
                 request: d(3),
-                completed_at: Some(3_000),
-                open_holds: vec![],
+                completed_at: Some(ms(3_000)),
+                open_holds: [].into(),
                 cancelled: None,
             },
         ],
@@ -129,9 +129,9 @@ fn base(pruned: Vec<PrunedImage>) -> StateImage {
             JobImage {
                 id: JobId::from_seq(2),
                 task: TaskId::from_seq(1),
-                started_at: 1_500,
+                started_at: ms(1_500),
                 ended: Some(JobEndImage {
-                    at: 1_800,
+                    at: ms(1_800),
                     outcome: JobOutcome::Held,
                     reason: ReasonCode::new("legacy.unrecorded")
                         .unwrap_or_else(ReasonCode::unavailable),
@@ -141,7 +141,7 @@ fn base(pruned: Vec<PrunedImage>) -> StateImage {
             JobImage {
                 id: JobId::from_seq(7),
                 task: TaskId::from_seq(6),
-                started_at: 2_500,
+                started_at: ms(2_500),
                 ended: None,
                 values: None,
             },
@@ -154,7 +154,7 @@ fn base(pruned: Vec<PrunedImage>) -> StateImage {
                 inputs: d(2),
                 reason: HoldReason::Unknown,
                 stakes: Stakes::irreversible().touching(Sensitive::Credentials),
-                opened_at: 1_800,
+                opened_at: ms(1_800),
                 resolved: None,
             },
             HoldImage {
@@ -164,9 +164,9 @@ fn base(pruned: Vec<PrunedImage>) -> StateImage {
                 inputs: d(4),
                 reason: HoldReason::TimedOut,
                 stakes: Stakes::routine(),
-                opened_at: 3_500,
+                opened_at: ms(3_500),
                 resolved: Some(ResolvedImage {
-                    at: 3_900,
+                    at: ms(3_900),
                     by: Resolution::Policy,
                     reason: ReasonCode::unavailable(),
                 }),

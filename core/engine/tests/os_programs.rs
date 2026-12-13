@@ -393,8 +393,8 @@ fn engine_2_3_engine_side_end_os_job_without_a_link_writes_ended_and_completed()
     );
     assert!(e.state().links().is_empty());
     assert_eq!(
-        e.state().jobs()[&job].reason,
-        Some(code("os.record_unreadable")?)
+        e.state().jobs()[&job].ended.as_ref().map(|e| &e.reason),
+        Some(&code("os.record_unreadable")?)
     );
     Ok(())
 }
@@ -636,8 +636,9 @@ fn engine_s_05_5_e1_a_version_26_log_loads_and_replays_to_the_same_state() -> Re
     let job = &state.jobs()[&JobId::from_seq(2)];
     assert_eq!(job.task, TaskId::from_seq(1));
     assert_eq!(job.started_at, at(2));
-    assert_eq!(job.ended, Some((at(5), JobOutcome::Succeeded)));
-    assert_eq!(job.reason, Some(code("step.submitted")?));
+    let ended = job.ended.as_ref().ok_or("an ended job")?;
+    assert_eq!((ended.at, ended.outcome), (at(5), JobOutcome::Succeeded));
+    assert_eq!(ended.reason, code("step.submitted")?);
     assert_eq!(
         job.values,
         Some(vec![

@@ -527,7 +527,7 @@ impl EngineTools {
                     .jobs()
                     .iter()
                     .filter(|(_, job)| job.task == *id)
-                    .map(|(job_id, job)| json!({"job": job_id.seq(), "status": job_status(job.ended.as_ref().map(|e| e.1))}))
+                    .map(|(job_id, job)| json!({"job": job_id.seq(), "status": job_status(job.outcome())}))
                     .collect();
                 json!({
                     "task": id.seq(),

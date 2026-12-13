@@ -162,10 +162,7 @@ fn a_gate_that_times_out_leaves_the_task_held_with_one_open_decision() -> Res {
     );
     assert_eq!(h.resolved, None);
     // The job that asked is over, so nothing keeps running on a late "allow".
-    assert_eq!(
-        state.jobs()[&r.job].ended.map(|(_, o)| o),
-        Some(JobOutcome::Held)
-    );
+    assert_eq!(state.jobs()[&r.job].outcome(), Some(JobOutcome::Held));
     assert!(state.invariant_violations().is_empty());
     // The log tells it in order, and the answer on record is unknown, not the late allow.
     assert_eq!(

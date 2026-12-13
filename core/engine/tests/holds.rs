@@ -551,8 +551,8 @@ fn a_hold_from_before_stakes_existed_reads_as_needing_a_human() -> Res {
 fn a_hold_ends_its_job_and_releasing_the_hold_does_not_bring_the_job_back() -> Res {
     let mut w = world("deadline-no-revival")?;
     let h = w.held(Stakes::routine())?;
-    let ended = w.engine.state().jobs()[&h.job].ended;
-    assert_eq!(ended.map(|e| e.1), Some(JobOutcome::Held));
+    let ended = w.engine.state().jobs()[&h.job].ended.clone();
+    assert_eq!(ended.as_ref().map(|e| e.outcome), Some(JobOutcome::Held));
 
     w.engine
         .decide_hold(w.now(), h.hold, Decider::Policy, ReasonCode::unavailable())?;
