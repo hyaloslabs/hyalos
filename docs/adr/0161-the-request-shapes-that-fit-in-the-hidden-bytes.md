@@ -47,10 +47,31 @@ call is refused for its credential. That leaves eight pairs: space, tab, CR or L
 |---|---|
 | 1. A hidden JSON prefix | Impossible. The run is the credential, or the credential and two bytes, so no body byte can precede the shown bytes. |
 | 2. Added or repeated headers | Impossible. The smallest header with its line break, `\r\na:`, needs four bytes beyond the credential, and there are two. `adr_0141_no_hidden_run_holds_a_credential_and_a_header` holds the inequality. |
-| 3. Other line endings | The eight pairs above are sent by the probe. *Results: pending the operator's run.* |
+| 3. Other line endings | The eight pairs above are sent by the probe. Run by the operator on 2026-12-20 (results below): five refused with 400, and three answered with 200. |
 | 4. Junk bearer, line break, `x-api-key` | Not tested. It needs no bearer credential, so its room is the run less the line break and `x-api-key:`, 96 bytes at most. The operator holds no API key and API key lengths are not measured, so it stays the fifth limit (notary ADR-012). |
 | 5. A 108-byte run with a credential and a header | Impossible, as 2. |
-| 6. A 106-byte credential and a line break | It is the pair CR then LF, sent by the probe. |
+| 6. A 106-byte credential and a line break | It is the pair CR then LF, sent by the probe: 400 on 2026-12-20. |
+
+**The operator's run, 2026-12-20,** with a 108-byte bearer credential:
+
+| Request | Status |
+|---|---|
+| Control before | 200 |
+| The existing forged shape | 400 |
+| Control after | 200 |
+| Space then CR | 200 |
+| Space then LF | 400 |
+| Tab then CR | 200 |
+| Tab then LF | 400 |
+| CR then CR | 200 |
+| CR then LF | 400 |
+| LF then CR | 400 |
+| LF then LF | 400 |
+| Control last | 200 |
+
+Verdict: the probe failed closed (exit 1). Every 200 is on a pair whose second byte is CR, the one
+pair ending CR LF being refused. *The reading of these 200s, and what follows from them, is not
+decided yet.*
 
 The probe sends each pair after the operator's credential, between controls, and prints only case
 names, status codes and a verdict. The operator's credential is 108 bytes, which makes the run 110:
