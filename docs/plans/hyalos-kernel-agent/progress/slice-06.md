@@ -24,13 +24,15 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 | The task setup file | **no**: `~/.config/hyalos/hyalos-os/tasks` does not exist |
 | A notary with a fresh canary | **no** notary process was running |
 
-**For the developer**, before the proof:
-1. Build `hyalos` from `main` at or after `42abe49`, and the hyalOS install as `docs/operations/hyalos-tasks.md` step 1 says (it now includes `hyalos-task-start`).
-2. Write `<config>/hyalos-os/tasks/advisories` (`docs/operations/hyalos-tasks.md`, *The task setup file*).
-3. Start the notary with a canary pass from the last 24 hours.
-4. Approve a policy that permits `run_program` if the one in force does not (step 6).
+**Prepared on 2026-12-20**, with the developer's go-ahead to prepare bot1:
+- **Build:** `main` at `42abe49` was built on bot1 into `~/.cache/hyalos-agent-build` by `~/.local/state/hyalos-agent/build.sh`.
+- **Install:** `~/.local/state/hyalos-agent/install.sh` installed `hyalos` (`~/.local/bin` and `~/.local/lib/hyalos-engine`), the hyalOS programs including `hyalos-task-start` (`~/.local/lib/hyalos-os`), and the notary and canary (`~/.local/state/hyalos-joint/customer`).
+- **Rollback:** the 0.1.10 binaries are kept in `~/.local/state/hyalos-agent/prev-0.1.10/`, and the log was backed up first (`log-before-agent.db`, 159 events).
+- **Task setup:** the guest and the task's files were copied to `~/.local/share/hyalos-tasks/advisories/` (mode 644), and `~/.config/hyalos/hyalos-os/tasks/advisories` was written (mode 600).
+- **Notary:** it runs on `127.0.0.1:7047` from its existing directory, with the same signing and transport keys as the engine's `settings`. The policy in force permits `run_program`.
+- **Archon:** it finds both workflows in a checkout of `issue/631` (`~/projects/hyalos-agent`). A real run of `hyalos-os-pass` against task 999999 ran `hyalos pass-authorisation` and failed `there is no such task`, as it should.
 
-Then the proof's steps (plan, Slice 6, end-to-end run) are yours, in your own terminal on bot1: issue the credential, export it, launch both workflows, sign, authorise, verify, revoke. Paste the outputs here, and I read them from here.
+**Still blocking:** `canary check` got 401 from the provider on its control request, so the model credential in `~/.config/hyalos/hyalos-os/model.key` is no longer accepted and the canary is not fresh. The developer replaces the credential, which the executor never reads.
 
 ## Preflight
 
