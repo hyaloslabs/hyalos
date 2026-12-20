@@ -45,7 +45,8 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 - Stop condition: "Stop if the proof needs a code change."
 - The developer approved the fix as its own PR. #643 (`cb136fc`) points the runner's standard output at the run's log once `task <id>` is sent; its test `local_3_7_…` passed in CI. bot1's `hyalos` was rebuilt from the fix commit `03f4ccf` and installed. Nothing in hyalOS changed.
 
-**Second proof run:** waiting on the developer.
+**Second proof run, 2026-12-20: succeeded.** The evidence is under *Proof on bot1* below.
+
 
 ## Preflight
 
@@ -77,6 +78,50 @@ Workflow input mechanism: `archon workflow run <name> --input <name>=<value>`, o
 Workflow input keys: `task` and `authorisation`, declared by `.archon/workflows/hyalos-os-pass.yaml` itself, which its bash node reads as `INPUTS_TASK` and `INPUTS_AUTHORISATION`, assigned unquoted and quoted where used.
 
 The `wait` and `pass` bash nodes rely on these variables from the developer's shell: `PATH` (to find `hyalos`), and `HYALOS_DATA_DIR`, `HYALOS_CONFIG_DIR`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` when set. Neither uses `HYALOS_AGENT_CREDENTIAL`.
+
+## Proof on bot1
+
+The developer played the operator, the agent's user and the customer, each step in their own terminal on bot1. The executor read the outputs on bot1 and ran only reads: `status`, `result`, `os show` and the customer's `hyalos-verify`.
+
+Agent credential issued: 2026-12-20, `hyalos agent issue archon-agent` (agent 160), by the developer. The executor never read or printed it.
+
+**S-07.1.e1, S-05.2.e1, S-05.1.e1 and S-05.5.e1** (`hyalos` built from #643's commit `03f4ccf`, the same code as `main` at `cb136fc`):
+
+1. **Start.** The developer ran `archon workflow run hyalos-os-task --workflow-source . --no-worktree` (Archon run `b8e98e6f-449e-4deb-a859-6d0aa992f230`). `start` answered v1 task `170`, hyalOS task `78d440b0072becf4bab1c968e478dc6e606aca6539450e5e31a78326ea27267e` and program `b0fd2d817b3c950dffe3399fecc01a16c1bc8543de4ea841992e7259c3e42141`.
+2. **Sign, authorise and pass.**
+   - The program was already signed (2026-12-06).
+   - The customer ran `notary authorize … --attempts 1 --again`.
+   - The developer ran `hyalos-os-pass` from the second checkout (Archon run `42e99928-fe9d-447a-b977-ceac4a2ab1b2`): one bash node, 155 ms, "Task 170 keeps the customer's authorisation." The identifier is not recorded here.
+3. **Run and report.**
+   - `wait` printed `19:58:55 task 170: working`, then `20:04:26 task 170: completed`, and exited 0.
+   - `report` read `job_result`: "The `job_result` outcome for task 170 is **succeeded**, with reason code `os.ok`", with the identity, the program, record SHA-256 `67353091a282336060c0347028db2657c721380a7bf04187fb32afbf353adb63` and record path `/home/chad/.local/share/hyalos/hyalos-os/runs/171/record`.
+   - The job, 171, ended `Succeeded os.ok descriptor_held`. Its log line reads `ok: 20 inputs, 17 inferences by claude-haiku-5-5`, and `sent: discord:1584300407163846680`.
+4. **Customer.**
+   - `sha256sum` of the record gives `67353091a282336060c0347028db2657c721380a7bf04187fb32afbf353adb63`, `job_result`'s `record_sha256`.
+   - The guest file in the run directory is named `guest`, and it is byte-identical to the setup's `micropython.wasm`.
+   - The command was `env -i PATH=/usr/bin:/bin hyalos-verify /home/chad/.local/share/hyalos/hyalos-os/runs/171/record /home/chad/.config/hyalos/hyalos-ledger/ledger --operator-public /home/chad/.local/state/hyalos-joint/customer/operator.pub --notary-public /home/chad/.local/state/hyalos-joint/customer/notary.pub --guest /home/chad/.local/share/hyalos/hyalos-os/runs/171/guest`. It exited 0. Its report lines include:
+     ```
+     audit passed
+     proven: every link's signature verifies under the operator's public key
+     proven: this record is at link 7 of 8, with one result for its run
+     proven: all 17 answers were attested by the trusted notary for this run and position, inside the run's window, each with a sequence number equal to its position
+     attempt 1 of at most 1 under this authorisation, 3 authorised earlier, for this exact task on this notary
+     provider canary: forged body refused at 2026-12-20 18:35:28 UTC, the oldest pass in this record, checked by the customer on this notary
+     ```
+   - The inputs: the record's 20 `inputs_hex` entries, decoded, equal in order the 20 records framed in the run directory's one `inputs` file (`hyalos.inputs/2`, 20 records, no trailing bytes). Records 0 to 2 are byte for byte the setup's `contract`, `sdk.py` and `script.py`. Records 3 to 19 are the advisory data lines, such as `GHSA-29mw-wpgm-hmr9	npm	lodash	4.17.20	MODERATE	…`. The check parsed the framing with `python3` in place of `jq | xxd`, as neither is known to be on bot1.
+5. **IDs.** Archon run `b8e98e6f-449e-4deb-a859-6d0aa992f230`, v1 task `170`, job `171`.
+
+**S-05.5.e2.** A copy of the record with one byte flipped, verified the same way: `refused: this record's task is not the one its guest and inputs give`, exit 1.
+
+**S-07.3.e1.** The dry run of `hyalos-os-task` resolved the wait node's line to `task='131'`, and the shell assigns `131` (`printf "[%s]" "$task"` printed `[131]`).
+
+**S-07.3.e2.** On bot1, `hyalos status 999999 --json` answered `there is no such task` and exited 1. `hyalos-wait.sh 999999` printed `cannot read the status of task 999999` and exited 4, so the node fails.
+
+**S-07.4.e1.** The program of run 2 was already signed, and the identifier went in during the wait. `wait` saw only `working` and then `completed`: the authorised wait and the running job both read `working`, and the job's start (19:58:55 to 20:03:48) was not a state the poll could tell apart. The workflow still reached the terminal status and reported the result.
+
+**prd M2.** `hyalos os show` of tasks 165 and 170 lists no `Held` job.
+
+**First run (task 165, job 166).** It ended `failed os.monitor_failed` on the runner's broken pipe, fixed by #643. Its record also passes the customer's audit (exit 0).
 
 ## Acceptance
 
