@@ -43,6 +43,9 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 - Why: `hyalos run --mcp-start` writes `task <id>` to its stdout, the MCP server's pipe, and then runs the job in the same process with that stdout. The monitor inherits it (`os_launch::live` sets only stdin), and after the record is committed it prints `committed: …` with `println!` (`hyalos-os/monitor/src/main.rs:939`). By then the `start` node's `hyalos mcp` has exited, so the pipe is closed, the print panics, and the monitor exits 101.
 - Slice 5's tests did not catch it: their stub monitor prints nothing, and the server stays up while they run.
 - Stop condition: "Stop if the proof needs a code change."
+- The developer approved the fix as its own PR. #643 (`cb136fc`) points the runner's standard output at the run's log once `task <id>` is sent; its test `local_3_7_…` passed in CI. bot1's `hyalos` was rebuilt from the fix commit `03f4ccf` and installed. Nothing in hyalOS changed.
+
+**Second proof run:** waiting on the developer.
 
 ## Preflight
 
