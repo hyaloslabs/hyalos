@@ -1,6 +1,6 @@
 # ADR-0160: The agent-started task runs once the program is signed and its authorisation is kept
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

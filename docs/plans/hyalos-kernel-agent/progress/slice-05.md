@@ -4,11 +4,11 @@
 |---|---|
 | **Status** | done |
 | **Issue** | #630 |
-| **PR** | see the PR that closes #630 |
+| **PR** | #642 |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
 | **Date** | 2026-12-20 |
 
-The trusted core is **29,459 / 30,000** as `cargo xtask lines` counts it, within this pack's cap of 29,521 (62 to spare). `part core/hyalos/src/mcp` is 931, unchanged. This slice adds 190 counted lines against the ledger's estimate of about 140 (see Discoveries).
+The trusted core is **29,459 / 30,000** (CI's `lint` job, `cargo xtask lines`), within this pack's cap of 29,521 (62 to spare). `part core/hyalos/src/mcp` is 931, unchanged. This slice adds 190 counted lines against the ledger's estimate of about 140 (see Discoveries).
 
 ## The budget question, answered
 
@@ -30,7 +30,7 @@ The worktree was rebased onto `main` at `625e212`. CI on `625e212` was green bef
 
 ## Acceptance
 
-`cargo` does not run on the developer's host, so CI is the evidence. The run id is recorded below once CI has run on this PR's head.
+`cargo` does not run on the developer's host, so CI run `50642792800` at `7cedbf5` is the evidence. Every job passed with its `HYALOS_REQUIRE_*` variables set: lint, both test jobs, simulation (every seed), job spec, mcp conformance, dependency audit, `hyalos-os` and the sandbox image. `os_agent` ran 64 tests, 64 passed and none ignored or skipped. The two new notary tests passed in the `hyalos-os` job. An earlier run on `c8f0b19` failed only `lint`, on a clippy `type_complexity` in a test helper, which `7cedbf5` names.
 
 | ID | How it is shown |
 |---|---|
@@ -79,7 +79,7 @@ The worktree was rebased onto `main` at `625e212`. CI on `625e212` was green bef
 - The discard-and-release step is `os_agent::release`, and the pure mapping is `os_agent::next`, returning `Next::{Go, Wait, End(code)}`.
 - `run_cmd::os::begin` does the run directory's rename and the `job` marker for both paths, so the operator's `run` is unchanged in behaviour.
 - The busy file is written only if absent and removed only once `restart` passes, so the status does not flicker during `restart`'s one-second wait.
-- The repository decision is [ADR-0160](../../../adr/0160-the-agent-started-task-runs-once-signed-and-authorised.md), which goes in Proposed.
+- The repository decision is [ADR-0160](../../../adr/0160-the-agent-started-task-runs-once-signed-and-authorised.md). It went in Proposed and is set Accepted in this PR's last commit, with the developer's approval.
 
 ## Discoveries
 
