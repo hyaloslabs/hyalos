@@ -1,6 +1,6 @@
 # ADR-0161: The request shapes that fit in the hidden bytes, and which the canary sends
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
