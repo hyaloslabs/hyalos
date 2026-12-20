@@ -46,7 +46,7 @@ The `start` and `report` nodes are model nodes. Their prompts and the tools' ans
 
 2. Relay the task identity to the customer. They authorise it at their notary (`notary authorize --dir <notary directory> --task <identity> --attempts 1`) and give you the identifier it prints. **Decision:** sign the program in your own terminal: `hyalos os sign <program>`.
 
-3. Once the customer returns the identifier, launch the pass workflow in your own terminal, while the first workflow's `wait` node keeps polling:
+3. Once the customer returns the identifier, launch the pass workflow in your own terminal, while the first workflow's `wait` node keeps polling. Archon runs one workflow at a time in a checkout and refuses a second one there ("This worktree is in use"), so launch it from another checkout of the repository, such as one made with `git worktree add --detach <path>`:
 
    ```
    archon workflow run hyalos-os-pass --input task=<v1 task id> --input authorisation=<identifier>

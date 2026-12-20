@@ -97,4 +97,6 @@ Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.
 ## Discoveries
 
 - Archon does not substitute `$INPUTS.<name>` into a bash node: a declared input reaches it only as `INPUTS_<NAME>`. The pass workflow's first draft, written from the bundled workflows' prompts, would have passed an empty task id. The probe above found it before the proof, and the pass node reads `INPUTS_TASK` and `INPUTS_AUTHORISATION`.
+- Archon refuses a second workflow in a checkout while one runs there ("This worktree is in use by `hyalos-os-task`"), even with `--no-worktree`. The pass workflow is launched from a second checkout (`git worktree add --detach`), and `docs/operations/archon.md` step 3 says so.
+- The proof's four inputs give the task identity the joint run of 2026-12-06 authorised, so the customer's `notary authorize` needed `--again` for a new round. It was run before the task held any identifier, so the task kept the newest round. The program was the same, already signed, and `os sign` refused it with `os.already_signed`.
 - A workflow is run from its committed checkout with `--workflow-source .`: `archon workflow run` otherwise reads definitions from the repository's base branch, `main`, which has no `.archon/` until this slice merges.
