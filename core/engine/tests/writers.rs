@@ -117,7 +117,10 @@ fn two_engines_on_one_log_each_see_the_others_events_before_writing() -> Res {
         done.values,
         Some(vec![TypedValue::Choice(1), TypedValue::Bool(true)])
     );
-    assert_eq!(done.ended.as_ref().map(|e| &e.reason), Some(&code("step.answered")));
+    assert_eq!(
+        done.ended.as_ref().map(|e| &e.reason),
+        Some(&code("step.answered"))
+    );
     Ok(())
 }
 
