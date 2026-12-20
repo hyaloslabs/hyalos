@@ -1,6 +1,6 @@
 # ADR-0125: The state holds the snapshot's record types
 
-**Status:** Accepted. Supersedes [ADR-0026](0026-compacting-the-log-by-signed-snapshot.md)'s rule that the engine's conversion names every field, for the plain records only.
+**Status:** Accepted. Supersedes [ADR-0026](0026-compacting-the-log-by-signed-snapshot.md)'s rule that the engine's conversion names every field, for the plain records only. Superseded in part by [ADR-0159](0159-tasks-jobs-holds-and-agents-are-the-snapshot-s-types-too.md), under which tasks, jobs, holds and agents are the snapshot's types too.
 
 ## Context
 

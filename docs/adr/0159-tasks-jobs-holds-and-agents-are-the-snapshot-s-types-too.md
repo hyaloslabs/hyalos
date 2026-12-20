@@ -1,6 +1,6 @@
 # ADR-0159: Tasks, jobs, holds and agents are the snapshot's types too
 
-**Status:** Proposed. Supersedes [ADR-0125](0125-the-state-holds-the-snapshot-s-record-types.md)'s rule that tasks, jobs, holds and agents are converted field by field.
+**Status:** Accepted. Supersedes [ADR-0125](0125-the-state-holds-the-snapshot-s-record-types.md)'s rule that tasks, jobs, holds and agents are converted field by field.
 
 ## Context
 
