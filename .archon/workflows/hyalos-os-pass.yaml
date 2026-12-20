@@ -13,7 +13,8 @@ inputs:
 nodes:
   - id: pass
     bash: |
-      # Archon shell-quotes a substituted value, so each is assigned unquoted.
-      task=$INPUTS.task
-      authorisation=$INPUTS.authorisation
+      # Archon hands a bash node each declared input as the variable INPUTS_<NAME>; it does not
+      # substitute $INPUTS.<name> into bash. Assigned unquoted, then quoted where used.
+      task=$INPUTS_TASK
+      authorisation=$INPUTS_AUTHORISATION
       hyalos pass-authorisation "$task" "$authorisation"

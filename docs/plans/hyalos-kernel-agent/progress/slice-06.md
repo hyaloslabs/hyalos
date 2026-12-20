@@ -58,8 +58,8 @@ exit 4 calls 1     (not json,  WAIT_POLLS=2 WAIT_INTERVAL=0)
 The `wait` node's block in `.archon/workflows/hyalos-os-task.yaml` only assigns the substituted task id and runs `bash .archon/scripts/hyalos-wait.sh "$task"`.
 
 MCP config top-level key: hyalos
-Workflow input mechanism: `archon workflow run <name> --input <name>=<value>`, one per input, from Archon's CLI help (`archon workflow run --help` on bot1: "--input <name>=<value> Supply a declared workflow input"). A workflow declares its inputs under a top-level `inputs:` map of `<name>: { description: … }`, and a node reads one as `$INPUTS.<name>`. That form is from the workflows bundled in bot1's Archon binary (`archon-build`, `archon-deliver` and others), read with `grep -a`. The spike's file shows only the message argument, `$ARGUMENTS`.
-Workflow input keys: `task` and `authorisation`, declared by `.archon/workflows/hyalos-os-pass.yaml` itself in the form above. Archon's own validator says to assign a substitution unquoted, then quote the variable. The pass node does that, which also holds if `$INPUTS` is not shell-quoted, since a task id and an identifier hold no space or shell character.
+Workflow input mechanism: `archon workflow run <name> --input <name>=<value>`, one per input. The flag is from Archon's CLI help (`archon workflow run --help` on bot1: "--input <name>=<value> Supply a declared workflow input"). A workflow declares its inputs under a top-level `inputs:` map of `<name>: { description: … }`, the form of the workflows bundled in bot1's Archon binary. A bash node gets each one as the environment variable `INPUTS_<NAME>`, not by substituting `$INPUTS.<name>`, which Archon substitutes only in prompts and `when:`. A throwaway bash-only workflow with no model showed this on bot1 (Archon v0.18.0, 2026-12-20): `--input task="131 x"` gave `$INPUTS.task` as `.task` and `INPUTS_TASK` as `131 x`.
+Workflow input keys: `task` and `authorisation`, declared by `.archon/workflows/hyalos-os-pass.yaml` itself, which its bash node reads as `INPUTS_TASK` and `INPUTS_AUTHORISATION`, assigned unquoted and quoted where used.
 
 The `wait` and `pass` bash nodes rely on these variables from the developer's shell: `PATH` (to find `hyalos`), and `HYALOS_DATA_DIR`, `HYALOS_CONFIG_DIR`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` when set. Neither uses `HYALOS_AGENT_CREDENTIAL`.
 
@@ -92,4 +92,5 @@ Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.
 
 ## Discoveries
 
-None yet.
+- Archon does not substitute `$INPUTS.<name>` into a bash node: a declared input reaches it only as `INPUTS_<NAME>`. The pass workflow's first draft, written from the bundled workflows' prompts, would have passed an empty task id. The probe above found it before the proof, and the pass node reads `INPUTS_TASK` and `INPUTS_AUTHORISATION`.
+- A workflow is run from its committed checkout with `--workflow-source .`: `archon workflow run` otherwise reads definitions from the repository's base branch, `main`, which has no `.archon/` until this slice merges.
