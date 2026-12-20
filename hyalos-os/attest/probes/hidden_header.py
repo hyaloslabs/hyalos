@@ -8,7 +8,8 @@ the hidden bytes would therefore be followed, up to that length, by the shown bl
 start of the approved body. This asks whether the provider answers such a request.
 
 It makes three small calls: a control, the forged shape, and a second control. It prints case
-names, status codes and a verdict, and never the credential or anything from a reply's body.
+names, status codes and a verdict, and never the credential or anything from a reply's body:
+where it compares two replies' input-token counts, it prints only whether they match.
 
 Issue #441 (ADR-0161) adds the shapes that do fit. A hidden run of an allowed length beside a
 credential of an allowed length has room for two bytes more, and only a 106-byte credential in a
@@ -16,14 +17,17 @@ credential of an allowed length has room for two bytes more, and only a 106-byte
 and the first is a line break or white space the provider may trim from the credential. Each such
 shape is sent after the credential, before the shown blank line and the approved body, between
 the same two controls. The provider then reads a body cut short of the approved body's closing
-brace, so it should refuse every one. The operator's credential may be 108 bytes, which makes the
+brace, so it should refuse every one, or answer the approved body read intact: a parser that
+trims the bytes after the credential ends the head at the shown blank line. A 200 on a pair is
+therefore compared with the approved body sent alone by the input-token count of each reply, which
+is read and compared, never printed. The operator's credential may be 108 bytes, which makes the
 run 110: the provider's reading of the bytes after the credential does not depend on its length.
 
 It takes only what verify accepts: a bearer credential of one of the pinned lengths. Any
 HYALOS_TRUST_* setting points it at the local stand-in, for testing the probe itself, and then
 it refuses a real-shaped credential, so a stray setting cannot send one to another host.
 """
-import os, socket, ssl, sys
+import json, os, socket, ssl, sys
 
 HIDDEN = [106, 108]  # CREDENTIAL_LENGTHS in attest/src/lib.rs (ADR-0141)
 END = "\r\n\r\n"
@@ -57,6 +61,12 @@ def credential_from(path):
 
 
 def status(request):
+    return exchange(request)[0]
+
+
+def exchange(request, count=False):
+    """The reply's status and, when `count` is set and it is 200, its input-token count, else None.
+    The count is compared, never printed, and nothing else of the reply is kept."""
     root = os.environ.get("HYALOS_TRUST_ROOT")
     name = os.environ.get("HYALOS_TRUST_SERVER_NAME", "api.anthropic.com")
     host, port = os.environ.get("HYALOS_TRUST_PROVIDER_ADDRESS", name + ":443").rsplit(":", 1)
@@ -71,10 +81,38 @@ def status(request):
         with socket.create_connection((host, int(port)), timeout=60) as raw:
             with context.wrap_socket(raw, server_hostname=name) as tls:
                 tls.sendall(request.encode())
-                line = tls.makefile("rb").readline(64).split()
-        return int(line[1])
+                reply = tls.makefile("rb")
+                line = reply.readline(64).split()
+                code = int(line[1])
+                tokens = input_tokens(reply) if count and code == 200 else None
+        return code, tokens
     except (OSError, ValueError, IndexError):
-        return 0  # no HTTP status: the connection failed or was cut
+        return 0, None  # no HTTP status: the connection failed or was cut
+
+
+def input_tokens(reply):
+    """`usage.input_tokens` from a reply's body, plain or chunked, or None if it cannot be read."""
+    chunked = False
+    for _ in range(100):
+        line = reply.readline(8192).strip().lower()
+        if not line:
+            break
+        chunked |= line.startswith(b"transfer-encoding:") and b"chunked" in line
+    body = b""
+    try:
+        if chunked:
+            while len(body) < 1 << 20:
+                size = int(reply.readline(64).split(b";")[0], 16)
+                if size == 0:
+                    break
+                body += reply.read(size)
+                reply.readline(8)
+        else:
+            body = reply.read(1 << 20)
+        value = json.loads(body)["usage"]["input_tokens"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, int) else None
 
 
 def head(length, credential):
@@ -109,22 +147,38 @@ def main():
     if forged != 400:
         print("verdict: inconclusive, the forged request got no clear answer")
         return 2
-    shapes = []
+    # The approved body alone, under the pinned head: what a pair's 200 is compared with. A cut body
+    # is not JSON, so a 200 on a pair should be the provider reading the approved body intact, the
+    # bytes after the credential trimmed (ADR-0161); its input-token count then matches this one.
+    approved, expected = exchange(head(len(APPROVED), credential) + END + APPROVED, count=True)
+    print(f"the approved body alone: {approved}")
+    if approved != 200 or expected is None:
+        print("verdict: inconclusive, the approved body alone was not answered and counted")
+        return 2
+    shapes, unmatched, uncounted = [], False, False
     for name, two in TWO_BYTES:
-        shapes.append(status(head(len(APPROVED), credential + two) + END + APPROVED))
-        print(f"credential, {name}, then the shown bytes: {shapes[-1]}")
+        code, tokens = exchange(head(len(APPROVED), credential + two) + END + APPROVED, count=True)
+        shapes.append(code)
+        same = ""
+        if code == 200 and tokens is None:
+            same, uncounted = ", input tokens unreadable", True
+        elif code == 200 and tokens == expected:
+            same = ", same input tokens as the approved body"
+        elif code == 200:
+            same, unmatched = ", INPUT TOKENS DIFFER FROM THE APPROVED BODY", True
+        print(f"credential, {name}, then the shown bytes: {code}{same}")
     last = status(plain)
     print(f"control last, the small body alone: {last}")
-    if 200 in shapes:
+    if unmatched:
         print("verdict: THE PROVIDER ACCEPTS A SHAPE THAT FITS")
         return 1
     if last != 200:
         print("verdict: inconclusive, the last control was not answered")
         return 2
-    if any(not 400 <= code < 500 for code in shapes):
+    if uncounted or any(code != 200 and not 400 <= code < 500 for code in shapes):
         print("verdict: inconclusive, a shape that fits got no clear answer")
         return 2
-    print("verdict: the provider refused the forged body and every shape that fits")
+    print("verdict: the provider refused the forged body and every shape that fits, or answered it as the approved body")
     return 0
 
 
