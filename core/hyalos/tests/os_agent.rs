@@ -1012,8 +1012,11 @@ fn ran(name: &str, permit: bool) -> Res<(Machine, String, u64, File)> {
     Ok((m, credential, task, lock))
 }
 
-/// Each job of `task`, by its sequence number, and how it ended, if it has.
-fn jobs(m: &Machine, task: u64) -> Res<Vec<(u64, Option<(JobOutcome, String)>)>> {
+/// How a job ended, if it has: its outcome and reason.
+type Ended = Option<(JobOutcome, String)>;
+
+/// Each job of `task`, by its sequence number, and how it ended.
+fn jobs(m: &Machine, task: u64) -> Res<Vec<(u64, Ended)>> {
     let events = m.events()?;
     let end = |seq: u64| {
         events.iter().find_map(|e| match e {
@@ -1035,7 +1038,7 @@ fn jobs(m: &Machine, task: u64) -> Res<Vec<(u64, Option<(JobOutcome, String)>)>>
 }
 
 /// `task`'s one job and how it ended.
-fn only_job(m: &Machine, task: u64) -> Res<(u64, Option<(JobOutcome, String)>)> {
+fn only_job(m: &Machine, task: u64) -> Res<(u64, Ended)> {
     let found = jobs(m, task)?;
     match found[..] {
         [ref one] => Ok(one.clone()),
