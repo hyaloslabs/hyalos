@@ -122,7 +122,7 @@ case "$1" in
     [ -f "$dir/ledger-key.pem" ] || exit 1
     printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'STUB-PUBLIC' '-----END PUBLIC KEY-----'
     ;;
-  task) cat 'ROOT/facts' ;;
+  task) while [ -e 'ROOT/hold-task' ]; do sleep 0.05; done; cat 'ROOT/facts' ;;
   live)
     {
       printf 'cwd %s\n' "$(readlink /proc/$$/cwd)"; printf 'pgrp %s\n' "$(cut -d' ' -f5 /proc/$$/stat)"
@@ -721,6 +721,14 @@ pub fn wait_for(what: &str, done: impl Fn() -> bool) -> Res {
     Ok(())
 }
 
+/// A marker naming `job` and the process `pid`, on `boot`.
+pub fn marker_for(job: u64, pid: i32, boot: &str) -> Res<String> {
+    let start = stat_of(pid).ok_or("the process has no stat")?.3;
+    Ok(format!(
+        "job {job}\npid {pid}\nstart {start}\nboot {boot}\n"
+    ))
+}
+
 /// The boot id, as the marker holds it.
 pub fn boot_id() -> Res<String> {
     Ok(std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
@@ -951,12 +959,14 @@ impl Machine {
 /// The stand-in `hyalos-task-start` (`docs/plans/hyalos-kernel-agent`, Slice 3). It records its
 /// arguments in `<root>/task-start.log` and the packages file it was given in
 /// `<root>/task-start.packages`, then answers as `<root>/task-start` says: when that is absent, the
-/// lines `task <identity>` (`<root>/identity`, else [`TASK`]) and `program` [`PROGRAM`], exit 0;
-/// otherwise its text and exit 1, as the helper answers a reason code.
+/// lines `task <identity>` (`<root>/identity`, else [`TASK`]) and `program` [`PROGRAM`], exit 0,
+/// having written the waiting directory's `guest` and `inputs` (the guest, and [`FETCHED`]) as the
+/// real helper does (Slice 5); otherwise its text and exit 1, as the helper answers a reason code.
 const TASK_START: &str = r#"#!/bin/sh
 printf 'argv %s\n' "$*" >> 'ROOT/task-start.log'
 cat "$3" >> 'ROOT/task-start.packages'
 if [ -e 'ROOT/task-start' ]; then cat 'ROOT/task-start'; exit 1; fi
+(umask 077; printf 'STUB-GUEST\n' > "$4/guest"; printf 'FETCHED-INPUTS with CANARY-7f3a\n' > "$4/inputs")
 printf 'task %s\nprogram %s\n' "$(cat 'ROOT/identity' 2>/dev/null || echo TASK_HEX)" PROGRAM_HEX
 "#;
 
@@ -1146,4 +1156,85 @@ pub fn mcp_request(id: u64, method: &str, mut params: serde_json::Value) -> serd
         "io.modelcontextprotocol/clientCapabilities": {},
     });
     serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// Slice 5 of `docs/plans/hyalos-kernel-agent`: the agent's runner, `os_agent::drive`, in this
+/// process, against this machine's KVM stand-in (design.md §6, *integration, in-process runner*).
+impl Machine {
+    /// Kills the runners the server started and holds `task`'s runner lock in their place, so that
+    /// no read resumes one (a spawned runner would look for the real `/dev/kvm`). Released when the
+    /// file drops. Call it while the task still waits on both.
+    pub fn take_runner(&self, task: u64) -> Res<std::fs::File> {
+        for pid in self.runner_pids() {
+            if let Some(pid) = Pid::from_raw(pid) {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+        wait_for("the runner to go", || self.runner_pids().is_empty())?;
+        let path = self.runs().join(format!("task-{task}.lock"));
+        let lock = std::fs::File::options().write(true).open(path)?;
+        lock.try_lock()
+            .map_err(|e| format!("the runner lock: {e}"))?;
+        Ok(lock)
+    }
+
+    /// `os_agent::drive` of `task` in this process: the cancel file watched, a 30-minute deadline, a
+    /// 1-second wait for a stopped monitor or a leftover's processes, and `after_start`.
+    pub fn drive(&self, task: u64, after_start: impl FnOnce()) -> Result<(), String> {
+        let env = self.env();
+        let runs = hyalos::runs::Runs::from_env(&env)?;
+        let task = hyalos_types::TaskId::from_seq(task);
+        let mut interrupt = Interrupt::none();
+        interrupt.watch(runs.file(task, "cancel"));
+        let deadline = Duration::from_secs(30 * 60);
+        let stop: Stop = (&interrupt, Instant::now, deadline, Duration::from_secs(1));
+        hyalos::os_agent::drive(&runs, task, &env, &self.kvm(), &stop, after_start)
+    }
+
+    /// [`Machine::drive`] of `task` on a thread while `meanwhile` acts; once the runner returns,
+    /// `meanwhile`'s error or the runner's. If `meanwhile` fails, the agent's cancel file is
+    /// written, so a runner still waiting returns.
+    pub fn drive_while(&self, task: u64, meanwhile: impl FnOnce() -> Res) -> Res {
+        std::thread::scope(|s| -> Res {
+            let runner = s.spawn(|| self.drive(task, || ()));
+            let during = meanwhile();
+            if during.is_err() {
+                std::fs::write(self.runs().join(format!("task-{task}.cancel")), "")?;
+            }
+            let ran = runner.join().map_err(|_| "the runner panicked")?;
+            during?;
+            Ok(ran?)
+        })
+    }
+
+    /// Makes the stub's `task` wait, with `hold`, until it is released.
+    pub fn hold_task(&self, hold: bool) -> Res {
+        let flag = self.root.join("hold-task");
+        if hold {
+            std::fs::write(flag, "")?;
+        } else {
+            std::fs::remove_file(flag)?;
+        }
+        Ok(())
+    }
+
+    /// The operator approves `policy` with the `hyalos` binary, in their own terminal.
+    pub fn approve_cli(&self, policy: &str) -> Res {
+        let file = self.root.join("policy.cedar");
+        std::fs::write(&file, policy)?;
+        let out = self.decision(&["policy", "approve", &file.display().to_string()])?;
+        if !out.status.success() {
+            return Err(format!("policy approve: {:?}", text(&out)).into());
+        }
+        Ok(())
+    }
+
+    /// The operator runs `hyalos os <verb> <program>`, `sign` or `revoke`.
+    pub fn os_decide(&self, verb: &str, program: &str) -> Res {
+        let out = self.decision(&["os", verb, program])?;
+        if !out.status.success() {
+            return Err(format!("os {verb}: {:?}", text(&out)).into());
+        }
+        Ok(())
+    }
 }

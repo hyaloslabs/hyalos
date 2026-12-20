@@ -5,17 +5,19 @@
 //! its start files after the task, prints `task <id>`, and waits, open, until the agent stops it or
 //! the operator cancels it. `hyalos run --resume <id>` waits the same way.
 
-use std::{ffi::OsStr, fs::File, io::Write, process::Stdio, time::Duration, time::Instant};
+use std::time::{Duration, Instant};
+use std::{ffi::OsStr, fs::File, io::Write, path::Path, process::Stdio};
 
-use hyalos_engine::{Engine, State, TaskStatus};
-use hyalos_types::{Clock, Digest, Event, Origin, TaskId};
+use hyalos_engine::{Admission, Engine, State, TaskStatus};
+use hyalos_types::{Clock, Digest, Event, JobOutcome, Origin, ReasonCode, TaskId, reason::code};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::SystemClock;
+use crate::interrupt::Interrupt;
 use crate::os_launch::{self, FETCH_LIMIT, HELPER_LIMIT};
-use crate::os_settings::{OsSettings, Refused, install_safe};
+use crate::os_settings::{LEDGER_DIR, OS_DIR, OsSettings, Refused, install_safe};
 use crate::paths::{self, Env};
-use crate::run_cmd::os::os_request;
+use crate::run_cmd::os::{self as run, Facts, Stop, os_request};
 use crate::runs::{Runs, lock, write_private};
 
 /// The lock every agent start holds from before `task.created` until its start files are renamed.
@@ -78,7 +80,18 @@ pub fn start(runs: &Runs, nonce: &str, mut doc: OsStart, env: Env<'_>) -> Result
     drop(start_lock);
     // Standard output is line-buffered, so the line reaches the server as it is written.
     writeln!(std::io::stdout(), "task {}", task.seq()).map_err(text)?;
-    drive(runs, task, env).map(|()| true)
+    wait_and_run(runs, task, env).map(|()| true)
+}
+
+/// [`drive`] as `hyalos run` starts it: the agent's stop interrupts a running job through the cancel
+/// file, the job has a fixed 30 minutes from its start (GT6), and nothing runs between its start and
+/// the second admission.
+pub fn wait_and_run(runs: &Runs, task: TaskId, env: Env<'_>) -> Result<(), String> {
+    let mut interrupt = Interrupt::none();
+    interrupt.watch(runs.file(task, "cancel"));
+    let deadline = Duration::from_secs(30 * 60);
+    let stop: Stop = (&interrupt, Instant::now, deadline, run::WAIT);
+    drive(runs, task, env, Path::new(run::KVM), &stop, || ())
 }
 
 /// Everything up to `task.created`: the setup directory, the helper, then under [`START_LOCK`],
@@ -157,27 +170,174 @@ fn start_lock(runs: &Runs) -> Result<File, String> {
     }
 }
 
-/// The wait (ADR-0156), its runner holding `task-<id>.lock`: every [`POLL`] it catches up with the
-/// log and reads the cancel file. The agent's cancel ends the task with `task.completed` and no job.
-/// Once the task is no longer open, the operator's `task.cancelled` included, it removes the waiting
-/// directory and returns.
-pub fn drive(runs: &Runs, task: TaskId, env: Env<'_>) -> Result<(), String> {
+/// The wait and the run (ADR-0156; design.md §2.4, §4), its runner holding `task-<id>.lock`. Every
+/// [`POLL`] it catches up with the log and reads the cancel and authorisation files. The agent's
+/// cancel ends a task with no job with `task.completed`. Once the program stands and an identifier is
+/// kept, or the task has a job a killed runner left, it waits for the ledger lock and [`attempt`]s
+/// the run under it, never answering `os.busy`. `after_start` is called once, between the job's start
+/// and the second admission: `hyalos run` passes a no-op, and a test acts there. Once the task is no
+/// longer open, the operator's `task.cancelled` included, it removes the waiting directory and the
+/// busy file and returns. Its error is the runner's, never the job's, whose end is in the log.
+pub fn drive(
+    runs: &Runs,
+    task: TaskId,
+    env: Env<'_>,
+    kvm: &Path,
+    stop: &Stop,
+    after_start: impl FnOnce(),
+) -> Result<(), String> {
     let mut engine = caught_up(env)?;
-    if runs.os_start(engine.state(), task).is_none() {
+    let Some(doc) = runs.os_start(engine.state(), task) else {
         return Err(format!("task {task} is not a hyalOS task an agent started"));
-    }
+    };
     let open =
         |e: &Engine| e.state().tasks().get(&task).map(|t| t.status()) == Some(TaskStatus::Open);
+    // Left by a runner that stopped: they count only once the task has ended.
+    for ext in ["refused", "busy"].iter().filter(|_| open(&engine)) {
+        let _ = std::fs::remove_file(runs.file(task, ext));
+    }
+    let (mut after_start, how) = (Some(after_start), (env, kvm, stop));
     while open(&engine) {
-        if runs.file(task, "cancel").exists() {
+        let state = engine.state();
+        let job = state.jobs().values().any(|j| j.task == task);
+        let ready = job || (stands(state, &doc) && authorisation(runs, task).is_some());
+        if !job && runs.file(task, "cancel").exists() {
             submit(&mut engine, Event::TaskCompleted { task })?;
-        } else {
+        } else if !ready || !attempt(&mut engine, runs, task, how, &mut after_start)? {
             std::thread::sleep(POLL);
         }
         engine.catch_up().map_err(text)?;
     }
     let _ = std::fs::remove_dir_all(runs.file(task, "os"));
+    let _ = std::fs::remove_file(runs.file(task, "busy"));
     Ok(())
+}
+
+/// One try at the run, if the ledger lock is free (design.md §2.4, wait-and-run row): `restart`, then
+/// `prepare` on the waiting directory's files, the check that their facts still make `task.created`'s
+/// request, the first admission, the job's start, `after_start`, the second admission against the log
+/// as it now stands, the step's credentials and its monitor. `Ok(false)` while the task waits on.
+fn attempt(
+    engine: &mut Engine,
+    runs: &Runs,
+    task: TaskId,
+    (env, kvm, stop): (Env<'_>, &Path, &Stop),
+    after_start: &mut Option<impl FnOnce()>,
+) -> Result<bool, String> {
+    let (config, data) = (paths::config_dir(env)?, paths::data_dir(env)?);
+    let staging = data.join(OS_DIR).join("staging");
+    let Ok(ledger) = File::open(config.join(LEDGER_DIR)) else {
+        return refuse(engine, runs, task, code("os.ledger_missing"));
+    };
+    if ledger.try_lock().is_err() {
+        return Ok(false);
+    }
+    // A status hint alone, never read to decide (design.md §2.3).
+    let busy = runs.file(task, "busy");
+    match run::restart(env, stop.3) {
+        Err((_, e)) if e == "os.busy: job" => {
+            let _ = busy.exists() || write_private(&busy, b"os.busy\n").is_ok();
+            return Ok(false);
+        }
+        restarted => restarted.map_err(|e| e.1)?,
+    }
+    let _ = std::fs::remove_file(&busy);
+    engine.catch_up().map_err(text)?;
+    let state = engine.state();
+    let open = state
+        .tasks()
+        .get(&task)
+        .filter(|t| t.status() == TaskStatus::Open);
+    let Some(t) = open else { return Ok(true) };
+    if state.jobs().values().any(|j| j.task == task) {
+        return Err(format!("task {task} is open with a job"));
+    }
+    let request = t.request;
+    let files = ["guest", "inputs"].map(|f| runs.file(task, "os").join(f));
+    let Some(id) = authorisation(runs, task) else {
+        return Ok(false);
+    };
+    let prepared = run::prepare(&files, &id, env, kvm);
+    engine.catch_up().map_err(text)?;
+    let first = match &prepared {
+        Err(r) => Next::End(r.0.clone()),
+        Ok(p) if os_request(p.3.0, p.3.1) != request => Next::End(code("os.inputs_changed")),
+        Ok(p) => next(false, engine.admit_program(p.3.1, p.3.2.as_slice())),
+    };
+    let (Next::Go, Ok((kernel, vars, _, facts))) = (&first, prepared) else {
+        release(ledger, &staging);
+        return match first {
+            Next::End(reason) => refuse(engine, runs, task, reason),
+            _ => Ok(false),
+        };
+    };
+    let Facts(_, program, may_touch, _) = facts;
+    let job = engine.start_os_job_on(SystemClock.now(), task);
+    let job = job.map_err(text)?;
+    let (dir, moved) = run::begin(&staging, job);
+    after_start.take().into_iter().for_each(|after| after());
+    let caught = engine.catch_up().is_ok();
+    let (outcome, reason, link) =
+        match next(true, engine.admit_program(program, may_touch.as_slice())) {
+            _ if !moved => run::failed("os.run_dir_failed"),
+            _ if !caught => run::failed("os.policy_unavailable"),
+            Next::End(reason) => (JobOutcome::Failed, reason, None),
+            _ => match run::credentials(&config, &kernel, facts) {
+                Ok(handed) => run::monitor(&kernel, &vars, handed, facts, &dir, stop),
+                Err(reason) => run::failed(&reason),
+            },
+        };
+    let ended = engine.end_os_job(SystemClock.now(), job, outcome, reason, link);
+    ended.map_err(text)?;
+    let _ = std::fs::remove_file(staging.with_file_name("job"));
+    Ok(true)
+}
+
+/// What an admission means for an agent-started task (design.md §2.4), before its job or after:
+/// [`Next::Go`] when admitted; `Unsigned` before the job waits again on the signature, and after it
+/// ends the job `failed os.program_unsigned`; `Forbidden` ends the task with no job, or the job
+/// `failed`, with its reason. Never `Held`, unlike the operator's `hyalos os run`.
+pub fn next(after_job: bool, admission: Admission) -> Next {
+    match admission {
+        Admission::Admitted => Next::Go,
+        Admission::Unsigned if !after_job => Next::Wait,
+        Admission::Unsigned => Next::End(code("os.program_unsigned")),
+        Admission::Forbidden(reason) => Next::End(reason),
+    }
+}
+
+/// What [`next`] answers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    Go,
+    Wait,
+    End(ReasonCode),
+}
+
+/// A run that does not start a job (design.md §2.4): the staged copy is removed and the ledger lock
+/// released.
+pub fn release(ledger: File, staging: &Path) {
+    let _ = std::fs::remove_dir_all(staging);
+    drop(ledger);
+}
+
+/// Ends `task` with no job for `reason` (design.md §2.5): `task-<id>.refused` holds the code alone,
+/// synced, before `task.completed` is written.
+fn refuse(e: &mut Engine, runs: &Runs, task: TaskId, reason: ReasonCode) -> Result<bool, String> {
+    let path = runs.file(task, "refused");
+    let _ = std::fs::remove_file(&path);
+    write_private(&path, format!("{}\n", reason.as_str()).as_bytes())?;
+    File::open(&path).and_then(|f| f.sync_all()).map_err(text)?;
+    submit(e, Event::TaskCompleted { task }).map(|_| true)
+}
+
+/// The reason code in `task-<id>.refused`, if it holds one and a newline.
+pub fn refused(runs: &Runs, task: TaskId) -> Option<String> {
+    let text = std::fs::read_to_string(runs.file(task, "refused")).ok()?;
+    let reason = text
+        .strip_suffix('\n')
+        .filter(|r| ReasonCode::new(r).is_some());
+    reason.map(String::from)
 }
 
 /// The engine, caught up with the log, stamping each write no earlier than the last (ADR-0069).
@@ -244,9 +404,17 @@ pub fn stands(state: &State, doc: &OsStart) -> bool {
     programs.any(|p| p.stands && p.program.to_string() == program)
 }
 
-/// What a waiting agent-started task waits on, as design.md §2.2 words it.
-/// `stopped` says whether its runner had stopped before the read resumed it.
-pub fn waiting(state: &State, runs: &Runs, task: TaskId, doc: &OsStart, stopped: bool) -> String {
+/// What an open agent-started task waits on, or its running job, as design.md §2.2 words it.
+/// `stopped` says whether its runner had stopped before the read resumed it, and `running` is the
+/// job it runs, if any.
+pub fn waiting(
+    state: &State,
+    runs: &Runs,
+    task: TaskId,
+    doc: &OsStart,
+    how: (bool, Option<u64>),
+) -> String {
+    let (stopped, running) = how;
     let (program, identity) = (doc.program.as_deref(), doc.hyalos_task.as_deref());
     let (program, identity) = (program.unwrap_or_default(), identity.unwrap_or_default());
     let signed = stands(state, doc);
@@ -261,6 +429,7 @@ pub fn waiting(state: &State, runs: &Runs, task: TaskId, doc: &OsStart, stopped:
             task.seq()
         ),
         _ if stopped => "its runner stopped, so it is resuming".into(),
+        _ if running.is_some() => format!("running job {}", running.unwrap_or_default()),
         (false, false) => format!("waits for {sign}, and for {authorise}"),
         (false, true) => format!("waits for {sign}"),
         (true, false) => format!("waits for {authorise}"),

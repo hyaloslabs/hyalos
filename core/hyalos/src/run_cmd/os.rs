@@ -63,16 +63,16 @@ pub const WAIT: Duration = Duration::from_secs(5);
 pub type Stop<'a> = (&'a Interrupt, fn() -> Instant, Duration, Duration);
 
 /// How a job ends: its outcome, its reason, and the record it links.
-type JobEnd = (JobOutcome, ReasonCode, Option<RecordLink>);
+pub(crate) type JobEnd = (JobOutcome, ReasonCode, Option<RecordLink>);
 /// A marker's job, and its monitor's pid, start time and boot id once written.
 type Marker<'a> = (u64, Option<(i32, u64, &'a str)>);
 
 /// The descriptors the monitor inherits, each with the `HYALOS_*_FD` variable that names it (C8).
-type Handed = Vec<(&'static str, File)>;
+pub(crate) type Handed = Vec<(&'static str, File)>;
 
 /// A run past preflight: the install's `task-kernel`, C8's variables, the staging directory holding
 /// the copies, and their facts.
-type Prepared = (PathBuf, Vec<(&'static str, OsString)>, PathBuf, Facts);
+pub(crate) type Prepared = (PathBuf, Vec<(&'static str, OsString)>, PathBuf, Facts);
 
 /// What `hyalos os run` was asked (C3), or `None` for bad usage: the guest and inputs files, an
 /// authorisation of 64 letters and digits, and minutes from 1 to 1440, the deadline.
@@ -157,13 +157,7 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path, stop: &Stop) -> Result<Str
     engine.stamp_forward();
     let started = engine.start_os_job(SystemClock.now(), os_request(task, program));
     let job = started.map_err(|e| (1, e.to_string()))?;
-    // The copies become the run directory before the monitor can start (C3).
-    let runs = staging.with_file_name("runs");
-    let dir = runs.join(job.seq().to_string());
-    let marker = staging.with_file_name("job");
-    let moved = paths::make_private_dir(&runs).is_ok()
-        && std::fs::rename(&staging, &dir).is_ok()
-        && std::fs::write(&marker, format!("job {}\n", job.seq())).is_ok();
+    let (marker, (dir, moved)) = (staging.with_file_name("job"), begin(&staging, job));
     let (outcome, reason, link) = match engine.admit_program(program, may_touch.as_slice()) {
         _ if !moved => failed("os.run_dir_failed"),
         Admission::Unsigned => (JobOutcome::Held, code("os.program_unsigned"), None),
@@ -202,11 +196,25 @@ pub fn run(args: &[String], env: Env<'_>, kvm: &Path, stop: &Stop) -> Result<Str
     }
 }
 
+/// Job `job`'s first steps (C3): the copies in `staging` become its run directory before the monitor
+/// can start, and the marker names the job. The run directory, and whether both were done.
+pub(crate) fn begin(staging: &Path, job: JobId) -> (PathBuf, bool) {
+    let (runs, marker) = (
+        staging.with_file_name("runs"),
+        staging.with_file_name("job"),
+    );
+    let dir = runs.join(job.seq().to_string());
+    let moved = paths::make_private_dir(&runs).is_ok()
+        && std::fs::rename(staging, &dir).is_ok()
+        && std::fs::write(marker, format!("job {}\n", job.seq())).is_ok();
+    (dir, moved)
+}
+
 /// R8, under the lock and before preflight: the jobs a killed engine left without an end. Unless
 /// the host has rebooted since, what is left of the marker's monitor is killed, for at most `wait`
 /// (`os.busy` while a process remains, the marker kept); then each such job's monitor, found by its
 /// working directory, is killed with its session, and the job ends `failed engine.restarted`.
-fn restart(env: Env<'_>, wait: Duration) -> Result<(), (u8, String)> {
+pub(crate) fn restart(env: Env<'_>, wait: Duration) -> Result<(), (u8, String)> {
     let data = paths::data_dir(env).map_err(|e| (1, e))?;
     let path = data.join("hyalos-os/job");
     let text = std::fs::read_to_string(&path);
@@ -257,7 +265,7 @@ fn parse_marker(text: &str) -> Option<Marker<'_>> {
 }
 
 /// A job that ends `failed` for `reason`, with no link.
-fn failed(reason: &str) -> JobEnd {
+pub(crate) fn failed(reason: &str) -> JobEnd {
     (JobOutcome::Failed, code(reason), None)
 }
 
@@ -265,7 +273,7 @@ fn failed(reason: &str) -> JobEnd {
 /// never read: with a kind, its bindings line in a sealed memfd and the credential file the line
 /// names; with questions, the model credential, opened once for the install's `attest pinned` (C19)
 /// and once for the monitor, and the transport key. A refusal is a reason code alone.
-fn credentials(config: &Path, kernel: &Path, facts: Facts) -> Result<Handed, String> {
+pub(crate) fn credentials(config: &Path, kernel: &Path, facts: Facts) -> Result<Handed, String> {
     let store = config.join(os_settings::OS_DIR);
     let attest = kernel.with_file_name("attest");
     let mut handed = Handed::new();
@@ -348,7 +356,12 @@ fn credential(path: &Path, what: &str) -> Result<File, String> {
 /// binaries and kernel image, `kvm`, the ledger key; then the guest and inputs copied, mode 600,
 /// into a fresh `<data>/hyalos-os/staging`, and the facts `task-kernel task` prints about the
 /// copies.
-fn prepare(files: &[PathBuf; 2], id: &str, env: Env<'_>, kvm: &Path) -> Result<Prepared, Refused> {
+pub(crate) fn prepare(
+    files: &[PathBuf; 2],
+    id: &str,
+    env: Env<'_>,
+    kvm: &Path,
+) -> Result<Prepared, Refused> {
     let not_set_up = |_: String| refused("os.not_set_up", "config");
     let config = paths::config_dir(env).map_err(not_set_up)?;
     let data = paths::data_dir(env).map_err(not_set_up)?;
@@ -404,7 +417,14 @@ pub fn read_facts(kernel: &Path, guest: &Path, inputs: &Path) -> Result<Facts, R
 /// closes once it is started (R6), adds it to the marker, and waits for it, polling every 100 ms: at the deadline or on an interrupt it is stopped (Flow 4), and however it
 /// ended every process left in its session is killed. How the job ends comes from its exit alone,
 /// and a record it left is linked by its hash if the engine can read it.
-fn monitor(bin: &Path, vars: &Vars, fds: Handed, facts: Facts, dir: &Path, stop: &Stop) -> JobEnd {
+pub(crate) fn monitor(
+    bin: &Path,
+    vars: &Vars,
+    fds: Handed,
+    facts: Facts,
+    dir: &Path,
+    stop: &Stop,
+) -> JobEnd {
     let Facts(task, program, may_touch, _) = facts;
     let kind = may_touch.map_or_else(|| "none".into(), |k| k.to_string());
     let spawned = os_launch::live(bin, dir, &kind, vars, &fds);

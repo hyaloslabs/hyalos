@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use hyalos_engine::{
-    ApprovalError, Decider, Engine, EngineError, RecordLink, RuleViolation, State, approvals,
-    replay,
+    Admission, ApprovalError, Decider, Engine, EngineError, RecordLink, RuleViolation, State,
+    TaskStatus, approvals, replay,
 };
 use hyalos_log::{Log, LogKey};
 use hyalos_types::snapshot::StateImage;
@@ -680,5 +680,88 @@ fn engine_s_05_5_e1_a_version_26_log_loads_and_replays_to_the_same_state() -> Re
     let reopened = Engine::open(&p, key())?;
     assert_eq!(reopened.state().os_jobs(), [job]);
     assert_eq!(stands(&reopened, d(6)), Some(true));
+    Ok(())
+}
+
+/// `docs/plans/hyalos-kernel-agent` Slice 5, 5.5 (design.md §2.4): `start_os_job_on` starts a hyalOS
+/// job on a task that is already open, an agent-started task, in one write of `job.started` alone,
+/// with the tier and attestation `start_os_job` gives; the job joins `os_jobs`, so its record can be
+/// linked; and a second job, while the first runs, or a job on a task that is not open, is refused.
+#[test]
+fn local_5_5_start_os_job_on_starts_a_job_on_an_open_task() -> Res {
+    let (p, mut e) = engine("start-on")?;
+    e.submit(at(1), Origin::Engine, Event::TaskCreated { request: d(9) })?;
+    let task = TaskId::from_seq(1);
+    let job = e.start_os_job_on(at(2), task)?;
+    assert_eq!(job, JobId::from_seq(2));
+    assert_eq!(rows(&p)?[1..], [(2, at(2), "job.started".to_string())]);
+    let events = Log::open(&p, key())?.events()?;
+    let started = Event::decode(
+        &events[1].kind,
+        events[1].schema_version,
+        &events[1].payload,
+    )?;
+    assert_eq!(started, started_on(1)?);
+    assert_eq!(e.state().jobs()[&job].task, task);
+    assert_eq!(e.state().os_jobs(), [job]);
+    assert!(
+        e.start_os_job_on(at(3), task).is_err(),
+        "one running job per task"
+    );
+    e.end_os_job(
+        at(4),
+        job,
+        JobOutcome::Succeeded,
+        code("os.ok")?,
+        Some(link(0x73)?),
+    )?;
+    assert_eq!(e.state().links().len(), 1, "its record is linked");
+    assert!(
+        e.start_os_job_on(at(5), task).is_err(),
+        "the task has ended"
+    );
+    assert!(
+        e.start_os_job_on(at(6), TaskId::from_seq(99)).is_err(),
+        "no such task"
+    );
+    assert_eq!(rows(&p)?.len(), 5, "nothing written by a refusal");
+    // `start_os_job` keeps its one write of both events.
+    let job = e.start_os_job(at(7), d(10))?;
+    assert_eq!(e.state().jobs()[&job].task, TaskId::from_seq(job.seq() - 1));
+    Ok(())
+}
+
+/// `job.started` of a hyalOS job on task `task`, as both engine calls write it.
+fn started_on(task: u64) -> Res<Event> {
+    Ok(Event::JobStarted {
+        task: TaskId::from_seq(task),
+        substrate: SubstrateName::new("hyalos").ok_or("substrate")?,
+        credentials: CredentialTier::DescriptorHeld,
+        attestation: Attestation::None(code("attestation.hyalos_record")?),
+    })
+}
+
+/// Slice 5, 5.2 (design.md §2.5, §4): a revoke recorded after `job.started` and before the second
+/// admission makes that admission `Unsigned`, and the agent's runner ends the job `failed
+/// os.program_unsigned`, never `Held`. The engine orders the events, so no thread race is needed.
+#[test]
+fn local_5_2_a_revoke_after_job_started_fails_the_job() -> Res {
+    let (_, mut e) = engine("revoke-after-start")?;
+    let program = d(0x72);
+    sign(&mut e, 1, program)?;
+    e.submit(at(2), Origin::Engine, Event::TaskCreated { request: d(9) })?;
+    let task = TaskId::from_seq(2);
+    let job = e.start_os_job_on(at(3), task)?;
+    revoke(&mut e, 4, program)?;
+    assert_eq!(e.admit_program(program, &[]), Admission::Unsigned);
+    let reason = code("os.program_unsigned")?;
+    e.end_os_job(at(5), job, JobOutcome::Failed, reason.clone(), None)?;
+    let ended = e.state().jobs()[&job]
+        .ended
+        .clone()
+        .ok_or("the job ended")?;
+    assert_eq!((ended.outcome, ended.reason), (JobOutcome::Failed, reason));
+    assert_eq!(e.state().tasks()[&task].status(), TaskStatus::Completed);
+    assert!(e.state().holds().is_empty(), "nothing is held");
     Ok(())
 }

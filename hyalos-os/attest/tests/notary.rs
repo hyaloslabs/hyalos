@@ -1067,6 +1067,78 @@ fn adr_0152_an_intent_naming_another_task_is_refused_task_and_spends_nothing() {
     );
 }
 
+/// The operator's tool on `rig`, presenting `authorisation` instead of the rig's own.
+fn presenting(rig: &Rig, authorisation: &str) -> Command {
+    tool(
+        &rig.who,
+        &rig.standin.root,
+        &rig.standin.address,
+        &rig.notary.address,
+        &rig.notary.transport,
+        &rig.notary.signing,
+        authorisation,
+    )
+}
+
+/// ADR-0152, plan 5.6 of `docs/plans/hyalos-kernel-agent` (S-05.3.e2): once the customer authorises
+/// the same task again with `--again`, a run presenting the older round's identifier is refused
+/// `authorisation` at the first line, before any session: it holds no number and no ticket. The
+/// newest round's identifier is then served with ticket 0.
+#[test]
+fn adr_0152_an_older_round_after_again_is_refused_before_any_session() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("adr-0152-older-round", &[]);
+    let made = Command::new(program("notary"))
+        .args(["authorize", "--dir"])
+        .arg(&rig.notary.dir)
+        .args(["--task", TASK, "--attempts", "1", "--again"])
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let newest = String::from_utf8(made.stdout).unwrap().trim().to_string();
+    assert_ne!(newest, rig.notary.authorisation);
+    let before = sequences(&rig.notary.dir);
+    let output = rig.ask("never.presentation", INTENT, 0);
+    assert_eq!(word(&output), "authorisation");
+    assert!(!rig.file("never.presentation").exists());
+    assert!(rig.notary.line_after(0).ends_with("refused authorisation"));
+    assert_eq!(sequences(&rig.notary.dir), before, "something was spent");
+    let output = run_ask(
+        presenting(&rig, &newest),
+        &rig.file("one.presentation"),
+        INTENT,
+        0,
+    );
+    assert_eq!(said(&output)["sequence"], 0);
+}
+
+/// ADR-0152, plan 5.7 of `docs/plans/hyalos-kernel-agent` (S-05.4.e1): a well-formed identifier the
+/// customer never issued is refused `authorisation` at the first line, before any session, and
+/// spends nothing. The issued one is still served with ticket 0.
+#[test]
+fn adr_0152_an_identifier_never_issued_is_refused_before_any_session() {
+    let _one = one_at_a_time();
+    let rig = Rig::new("adr-0152-never-issued", &[]);
+    let never = "7".repeat(64);
+    assert_ne!(never, rig.notary.authorisation);
+    let before = sequences(&rig.notary.dir);
+    let output = run_ask(
+        presenting(&rig, &never),
+        &rig.file("never.presentation"),
+        INTENT,
+        0,
+    );
+    assert_eq!(word(&output), "authorisation");
+    assert!(!rig.file("never.presentation").exists());
+    assert!(rig.notary.line_after(0).ends_with("refused authorisation"));
+    assert_eq!(sequences(&rig.notary.dir), before, "something was spent");
+    assert_eq!(said(&rig.ask("one.presentation", INTENT, 0))["sequence"], 0);
+}
+
 /// ADR-0152: intent bytes whose hash is not the run told, or that are no intent link, are refused
 /// `task` and spend nothing. The run's own link opens the session.
 #[tokio::test(flavor = "multi_thread")]

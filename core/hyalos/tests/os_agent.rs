@@ -1,10 +1,15 @@
 //! `docs/plans/hyalos-kernel-agent` Slice 3 (ADR-0156, ADR-0157): a driving agent starts a hyalOS
 //! task the operator set up with `start_os_task` or `hyalos start-os`, and the task waits, open,
-//! until the agent stops it or the operator's `hyalos cancel` ends it.
+//! until the agent stops it or the operator's `hyalos cancel` ends it. Slice 4 follows it and hands
+//! it the customer's identifier; Slice 5 (at the end) runs it once both are in place, and reads its
+//! result.
 //!
 //! The `hyalos` binary runs over stdio with an issued agent credential, against `os_fixture`'s
 //! machine with a stand-in `hyalos-task-start` in its install directory. The runners the server
-//! starts outlive it, so each test kills its own when it ends. None of these tests skips.
+//! starts outlive it, so each test kills its own when it ends. Slice 5's tests replace the spawned
+//! runner with `os_agent::drive` in this process, on the machine's KVM stand-in, and S-04.3.e1 runs
+//! its own test again in a child process whose environment holds `HYALOS_AGENT_CREDENTIAL`. None of
+//! these tests skips.
 
 mod os_fixture;
 
@@ -13,9 +18,15 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime};
 
+use hyalos::os_agent::{Next, next, release};
 use hyalos::run_cmd::os::os_request;
-use hyalos_types::{Clock, Digest, Event, Origin};
-use os_fixture::{AUTHORISATION, Machine, PROGRAM, Res, TASK, mcp_request, text, wait_for};
+use hyalos_engine::Admission;
+use hyalos_types::{Clock, Digest, Event, JobOutcome, Origin, ReasonCode, TaskId};
+use os_fixture::{
+    AUTHORISATION, Machine, PERMIT_PROGRAMS, PROGRAM, Res, STUB_RECORD, STUB_RECORD_SHA256,
+    STUB_REFUSAL, TASK, TOKEN_KIND0, boot_id, env_of, handed_of, marker_for, mcp_request,
+    started_lines, stat_of, text, wait_for,
+};
 use serde_json::{Value, json};
 
 /// Another task identity the stand-in helper can be made to answer.
@@ -705,6 +716,9 @@ fn local_4_1_each_waiting_row_reads_its_fixed_status() -> Res {
         json!(["signature"])
     );
     assert_eq!(status(&m, &credential, task)?.1, sign_row());
+    // Held here, so the runner waits on the ledger once both are in place, and never runs (Slice 5).
+    let ledger = File::open(m.ledger())?;
+    ledger.try_lock()?;
     let out = m.decision(&["os", "sign", PROGRAM])?;
     assert!(out.status.success(), "{:?}", text(&out));
     assert_eq!(
@@ -967,5 +981,808 @@ fn local_4_3_an_ended_task_answers_task_not_waiting() -> Res {
     let reply = pass(&m, &credential, second, &"cd".repeat(32))?;
     assert_eq!(refusal(&reply), "os.task_not_waiting");
     assert_eq!(kept(&m, second), Some(format!("{AUTHORISATION}\n")));
+    Ok(())
+}
+
+// Slice 5: the run once both are in place, and its result.
+
+/// A task started over stdio, the operator's permit approved when `permit`, whose spawned runner this
+/// test has replaced: the machine, the agent's credential, the task and the runner lock it holds.
+fn in_process(name: &str, permit: bool) -> Res<(Machine, String, u64, File)> {
+    let (m, credential) = agent(name)?;
+    if permit {
+        m.approve_cli(PERMIT_PROGRAMS)?;
+    }
+    let task = waiting(&m, &credential)?;
+    let lock = m.take_runner(task)?;
+    Ok((m, credential, task, lock))
+}
+
+/// The identifier passed and the program signed.
+fn both(m: &Machine, credential: &str, task: u64) -> Res {
+    pass(m, credential, task, AUTHORISATION)?;
+    m.os_decide("sign", PROGRAM)
+}
+
+/// [`in_process`] with both in place, run in this process to its end.
+fn ran(name: &str, permit: bool) -> Res<(Machine, String, u64, File)> {
+    let (m, credential, task, lock) = in_process(name, permit)?;
+    both(&m, &credential, task)?;
+    m.drive(task, || ())?;
+    Ok((m, credential, task, lock))
+}
+
+/// Each job of `task`, by its sequence number, and how it ended, if it has.
+fn jobs(m: &Machine, task: u64) -> Res<Vec<(u64, Option<(JobOutcome, String)>)>> {
+    let events = m.events()?;
+    let end = |seq: u64| {
+        events.iter().find_map(|e| match e {
+            Event::JobEnded {
+                job,
+                outcome,
+                reason,
+            } if job.seq() == seq => Some((*outcome, reason.as_str().to_string())),
+            _ => None,
+        })
+    };
+    let mut found = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        if matches!(e, Event::JobStarted { task: t, .. } if t.seq() == task) {
+            found.push((i as u64 + 1, end(i as u64 + 1)));
+        }
+    }
+    Ok(found)
+}
+
+/// `task`'s one job and how it ended.
+fn only_job(m: &Machine, task: u64) -> Res<(u64, Option<(JobOutcome, String)>)> {
+    let found = jobs(m, task)?;
+    match found[..] {
+        [ref one] => Ok(one.clone()),
+        _ => Err(format!("task {task} has jobs {found:?}").into()),
+    }
+}
+
+/// `job_result` of `task`.
+fn result_of(m: &Machine, credential: &str, task: u64) -> Res<Value> {
+    m.call(credential, "job_result", json!({"task": task.to_string()}))
+}
+
+/// `hyalos status <task> --json`, which needs no credential: its status and message.
+fn cli_status(m: &Machine, task: u64) -> Res<(String, String)> {
+    let out = m.run(&["status", &task.to_string(), "--json"])?;
+    let shown: Value = serde_json::from_slice(&out.stdout)?;
+    let field = |k: &str| shown[k].as_str().unwrap_or_default().to_string();
+    Ok((field("status"), field("statusMessage")))
+}
+
+/// An error naming `what` unless `ok`, for the closures that act while a runner runs, which must
+/// not panic: the runner would be left waiting.
+fn ensure(ok: bool, what: impl std::fmt::Display) -> Res {
+    if ok {
+        Ok(())
+    } else {
+        Err(what.to_string().into())
+    }
+}
+
+/// Whether nothing was ever `Held` in the log.
+fn never_held(m: &Machine) -> Res<bool> {
+    let held = |e: &Event| {
+        matches!(
+            e,
+            Event::JobEnded {
+                outcome: JobOutcome::Held,
+                ..
+            }
+        )
+    };
+    Ok(!m.events()?.iter().any(held))
+}
+
+/// Whether a record was ever linked.
+fn linked(m: &Machine) -> Res<bool> {
+    Ok(m.events()?
+        .iter()
+        .any(|e| matches!(e, Event::RecordLinked { .. })))
+}
+
+/// The task's refusal file, if any.
+fn refused_file(m: &Machine, task: u64) -> Option<String> {
+    std::fs::read_to_string(m.runs().join(format!("task-{task}.refused"))).ok()
+}
+
+const LEDGER_ROW: &str = "waits for the hyalOS ledger, then runs";
+
+#[test]
+fn s_02_3_e1_signing_last_starts_the_run_and_the_identity_is_unchanged() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-02-3-e1", true)?;
+    let _runners = m.runners();
+    pass(&m, &credential, task, AUTHORISATION)?;
+    m.drive_while(task, || {
+        ensure(
+            status(&m, &credential, task)?.1 == sign_row(),
+            "waits on the signature",
+        )?;
+        std::thread::sleep(Duration::from_millis(1500));
+        ensure(m.lives().is_empty(), "nothing runs before the signature")?;
+        m.os_decide("sign", PROGRAM)
+    })?;
+    assert_eq!(
+        m.lives().len(),
+        1,
+        "the run started with no further command"
+    );
+    let (_, end) = only_job(&m, task)?;
+    assert_eq!(end, Some((JobOutcome::Succeeded, "os.ok".into())));
+    let result = result_of(&m, &credential, task)?;
+    assert_eq!(result["structuredContent"]["hyalos_task"], TASK);
+    assert_eq!(
+        m.task_start_log().lines().count(),
+        1,
+        "nothing is fetched again"
+    );
+    Ok(())
+}
+
+#[test]
+fn s_02_3_e2_the_authorisation_last_starts_the_run_with_the_starts_identity() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-02-3-e2", true)?;
+    let _runners = m.runners();
+    m.os_decide("sign", PROGRAM)?;
+    m.drive_while(task, || {
+        ensure(
+            status(&m, &credential, task)?.1 == authorise_row(),
+            "waits on the authorisation",
+        )?;
+        std::thread::sleep(Duration::from_millis(1500));
+        ensure(
+            m.lives().is_empty(),
+            "nothing runs before the authorisation",
+        )?;
+        pass(&m, &credential, task, AUTHORISATION).map(drop)
+    })?;
+    assert_eq!(m.lives().len(), 1);
+    let doc: Value =
+        serde_json::from_slice(&std::fs::read(m.runs().join(format!("task-{task}.json")))?)?;
+    let result = result_of(&m, &credential, task)?;
+    assert_eq!(
+        result["structuredContent"]["hyalos_task"],
+        doc["hyalos_task"]
+    );
+    assert_eq!(result["structuredContent"]["program"], doc["program"]);
+    Ok(())
+}
+
+#[test]
+fn s_02_3_e3_a_held_ledger_is_waited_for_then_the_run_starts() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-02-3-e3", true)?;
+    let _runners = m.runners();
+    let ledger = File::open(m.ledger())?;
+    ledger.try_lock()?;
+    both(&m, &credential, task)?;
+    let mr = &m;
+    m.drive_while(task, move || {
+        let row = status(mr, &credential, task)?;
+        ensure(
+            row == ("working".into(), LEDGER_ROW.into()),
+            format!("{row:?}"),
+        )?;
+        std::thread::sleep(Duration::from_millis(1500));
+        ensure(
+            mr.lives().is_empty() && jobs(mr, task)?.is_empty(),
+            "no job while it is held",
+        )?;
+        drop(ledger);
+        Ok(())
+    })?;
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Succeeded, "os.ok".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn local_5_3_a_held_ledger_is_waited_for() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-3-ledger", true)?;
+    let _runners = m.runners();
+    let ledger = File::open(m.ledger())?;
+    ledger.try_lock()?;
+    both(&m, &credential, task)?;
+    let mr = &m;
+    m.drive_while(task, move || {
+        // Several polls under a held lock: never `os.busy`, never ended, still open.
+        std::thread::sleep(Duration::from_millis(2500));
+        ensure(refused_file(mr, task).is_none(), "no refusal")?;
+        let busy = mr.runs().join(format!("task-{task}.busy"));
+        ensure(!busy.exists(), "a held ledger is not a leftover job")?;
+        let done = mr
+            .events()?
+            .iter()
+            .any(|e| matches!(e, Event::TaskCompleted { .. }));
+        ensure(!done, "the task is not ended")?;
+        ensure(listed(mr, task)?.0 == "open", "still open")?;
+        drop(ledger);
+        Ok(())
+    })?;
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Succeeded, "os.ok".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn s_02_4_e1_no_tool_or_command_signs_or_starts_the_run() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-02-4-e1", true)?;
+    let _runners = m.runners();
+    let owned = task.to_string();
+    let t = owned.as_str();
+    m.drive_while(task, || {
+        let start = json!({"task": "advisories", "inputs": ["PyPI jinja2"]});
+        for (tool, arguments) in [
+            ("list_tasks", json!({})),
+            ("start_job", json!({})),
+            ("job_status", json!({"task": t})),
+            ("job_result", json!({"task": t})),
+            ("list_approvals", json!({})),
+            ("list_learnings", json!({})),
+            ("start_os_task", start),
+            (
+                "pass_authorisation",
+                json!({"task": t, "authorisation": AUTHORISATION}),
+            ),
+        ] {
+            m.call(&credential, tool, arguments)?;
+        }
+        for args in [
+            vec!["tasks"],
+            vec!["start"],
+            vec!["status", t],
+            vec!["result", t],
+            vec!["approvals"],
+            vec!["learnings"],
+            vec!["start-os", "advisories", "PyPI jinja2"],
+            vec!["pass-authorisation", t, AUTHORISATION],
+            vec!["stop", "999"],
+        ] {
+            m.run(&args)?;
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        ensure(m.lives().is_empty(), "the run has not started")?;
+        ensure(
+            status(&m, &credential, task)?.1 == sign_row(),
+            "the program is still unsigned",
+        )?;
+        let decided = m
+            .events()?
+            .iter()
+            .any(|e| matches!(e, Event::ProgramDecided { .. }));
+        ensure(!decided, "nothing signed the program")?;
+        std::fs::write(m.runs().join(format!("task-{t}.cancel")), "")?;
+        Ok(())
+    })?;
+    assert!(jobs(&m, task)?.is_empty());
+    assert_eq!(status(&m, &credential, task)?.1, "cancelled (agent)");
+    Ok(())
+}
+
+#[test]
+fn s_02_7_e1_a_revoke_before_the_job_puts_the_task_back_to_waiting() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-02-7-e1", true)?;
+    let _runners = m.runners();
+    let ledger = File::open(m.ledger())?;
+    ledger.try_lock()?;
+    both(&m, &credential, task)?;
+    let mr = &m;
+    m.drive_while(task, move || {
+        ensure(
+            status(mr, &credential, task)?.1 == LEDGER_ROW,
+            "both in place",
+        )?;
+        mr.os_decide("revoke", PROGRAM)?;
+        wait_for("the signature row", || {
+            status(mr, &credential, task).is_ok_and(|s| s.1 == sign_row())
+        })?;
+        drop(ledger);
+        std::thread::sleep(Duration::from_millis(1500));
+        let row = status(mr, &credential, task)?;
+        ensure(row == ("working".into(), sign_row()), format!("{row:?}"))?;
+        ensure(
+            jobs(mr, task)?.is_empty() && mr.lives().is_empty(),
+            "no job",
+        )?;
+        ensure(listed(mr, task)?.0 == "open", "the task does not end")?;
+        std::fs::write(mr.runs().join(format!("task-{task}.cancel")), "")?;
+        Ok(())
+    })?;
+    assert!(jobs(&m, task)?.is_empty());
+    assert!(never_held(&m)?);
+    Ok(())
+}
+
+#[test]
+fn agent_s_02_8_e1_revoking_the_agents_credential_stops_nothing() -> Res {
+    let (m, _credential, task, _lock) = in_process("agent-s-02-8-e1", true)?;
+    let _runners = m.runners();
+    let out = m.run(&["agent", "list"])?;
+    let listed = String::from_utf8(out.stdout)?;
+    let id = listed
+        .lines()
+        .find(|l| l.contains("claude-code"))
+        .and_then(|l| l.split('\t').next())
+        .ok_or(listed.clone())?
+        .to_string();
+    let t = task.to_string();
+    m.drive_while(task, || {
+        let out = m.decision(&["agent", "revoke", &id])?;
+        ensure(out.status.success(), format!("{:?}", text(&out)))?;
+        ensure(cli_status(&m, task)?.0 == "working", "the task still waits")?;
+        // The thin CLI needs no credential.
+        let out = m.run(&["pass-authorisation", &t, AUTHORISATION])?;
+        ensure(out.status.success(), format!("{:?}", text(&out)))?;
+        m.os_decide("sign", PROGRAM)
+    })?;
+    assert_eq!(m.lives().len(), 1);
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Succeeded, "os.ok".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn s_03_1_e1_the_result_names_the_record_and_where_it_is() -> Res {
+    let (m, credential, task, _lock) = ran("agent-s-03-1-e1", true)?;
+    let _runners = m.runners();
+    let (job, _) = only_job(&m, task)?;
+    let result = result_of(&m, &credential, task)?;
+    assert_ne!(result["isError"], true, "{result}");
+    let record = m.run_dir(job).join("record");
+    assert_eq!(
+        result["structuredContent"],
+        json!({
+            "task": task, "outcome": "succeeded", "reason": "os.ok",
+            "hyalos_task": TASK, "program": PROGRAM, "record_sha256": STUB_RECORD_SHA256,
+            "record": record.display().to_string(),
+        })
+    );
+    // The hash is the file's own, as `sha256sum` reads it; the result is not marked untrusted.
+    assert_eq!(std::fs::read_to_string(&record)?, STUB_RECORD);
+    let summed = std::process::Command::new("sha256sum")
+        .arg(record)
+        .output()?;
+    assert!(String::from_utf8(summed.stdout)?.starts_with(STUB_RECORD_SHA256));
+    assert!(!result.to_string().contains("untrusted"), "{result}");
+    Ok(())
+}
+
+/// A run whose monitor refuses, as the notary's refusal ends it: the stub prints
+/// [`STUB_REFUSAL`] and exits 1.
+fn refused_run(name: &str) -> Res<(Machine, String, u64, File)> {
+    let (m, credential, task, lock) = in_process(name, true)?;
+    m.live("fail")?;
+    both(&m, &credential, task)?;
+    m.drive(task, || ())?;
+    Ok((m, credential, task, lock))
+}
+
+#[test]
+fn s_03_2_e1_a_failed_run_is_an_error_with_no_record_and_no_monitor_text() -> Res {
+    let (m, credential, task, _lock) = refused_run("agent-s-03-2-e1")?;
+    let _runners = m.runners();
+    let result = result_of(&m, &credential, task)?;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(
+        result["structuredContent"],
+        json!({"task": task, "outcome": "failed", "reason": "os.monitor_failed"})
+    );
+    let status = status(&m, &credential, task)?;
+    assert_eq!(
+        status,
+        (
+            "completed".into(),
+            "ended failed (os.monitor_failed)".into()
+        )
+    );
+    assert!(!result.to_string().contains(STUB_REFUSAL));
+    assert!(!status.1.contains(STUB_REFUSAL));
+    Ok(())
+}
+
+#[test]
+fn s_05_3_e1_core_side_a_refusing_monitor_fails_the_job_and_links_nothing() -> Res {
+    let (m, credential, task, _lock) = refused_run("agent-s-05-3-e1")?;
+    let _runners = m.runners();
+    let (job, end) = only_job(&m, task)?;
+    assert_eq!(end, Some((JobOutcome::Failed, "os.monitor_failed".into())));
+    assert!(!linked(&m)?, "no record is linked");
+    assert!(
+        !m.run_dir(job).join("record").exists(),
+        "no record is written"
+    );
+    let env = env_of(&m.lives()[0]);
+    assert!(env.contains(&format!("HYALOS_NOTARY_AUTHORISATION={AUTHORISATION}")));
+    let result = result_of(&m, &credential, task)?;
+    assert!(!result.to_string().contains(STUB_REFUSAL));
+    Ok(())
+}
+
+#[test]
+fn s_03_4_e1_a_poller_that_missed_every_state_reads_the_end_and_the_result() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-03-4-e1", true)?;
+    let _runners = m.runners();
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("working".into(), both_row())
+    );
+    both(&m, &credential, task)?;
+    m.drive(task, || ())?;
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("completed".into(), "ended succeeded (os.ok)".into())
+    );
+    let result = result_of(&m, &credential, task)?;
+    assert_eq!(
+        result["structuredContent"]["record_sha256"],
+        STUB_RECORD_SHA256
+    );
+    Ok(())
+}
+
+#[test]
+fn s_04_2_e1_os_show_shows_the_agents_task_as_an_operators() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-04-2-e1", true)?;
+    let _runners = m.runners();
+    let t = task.to_string();
+    let out = m.run(&["os", "show", &t])?;
+    assert!(
+        text(&out).1.contains("os.no_such_task"),
+        "no job yet: {:?}",
+        text(&out)
+    );
+    both(&m, &credential, task)?;
+    m.drive(task, || ())?;
+    let (job, _) = only_job(&m, task)?;
+    let out = m.run(&["os", "show", &t])?;
+    assert!(out.status.success(), "{:?}", text(&out));
+    assert_eq!(
+        text(&out).0,
+        format!(
+            "task {task} Completed\njob {job} Succeeded os.ok descriptor_held\nhyalos task {TASK}\nprogram {PROGRAM}\nrecord {STUB_RECORD_SHA256}\nlink os.ok\n"
+        )
+    );
+    Ok(())
+}
+
+/// The variable that makes S-04.3.e1's own process its child half: the machine's root and the task.
+const CHILD: &str = "HYALOS_OS_AGENT_CHILD";
+
+#[test]
+fn s_04_3_e1_the_credential_arrives_by_descriptor_and_the_agents_is_nowhere() -> Res {
+    if let Ok(child) = std::env::var(CHILD) {
+        let (root, task) = child.rsplit_once(' ').ok_or("root and task")?;
+        return Ok(Machine::at(root.into()).drive(task.parse()?, || ())?);
+    }
+    let (m, credential, task, _lock) = in_process("agent-s-04-3-e1", true)?;
+    let _runners = m.runners();
+    m.store_credentials()?;
+    m.facts(TASK, PROGRAM, "0", 0)?;
+    both(&m, &credential, task)?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "s_04_3_e1_the_credential_arrives_by_descriptor_and_the_agents_is_nowhere",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(CHILD, format!("{} {task}", m.root.display()))
+        .env("HYALOS_AGENT_CREDENTIAL", &credential)
+        .status()?;
+    assert!(status.success(), "the child's run failed");
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Succeeded, "os.ok".into()))
+    );
+    let lives = m.lives();
+    assert_eq!(lives.len(), 1);
+    let handed = handed_of(&lives[0]);
+    let kind0 = m.kind_file(0).display().to_string();
+    assert!(
+        handed
+            .iter()
+            .any(|h| h.0 == "HYALOS_EFFECT_FD" && h.3 == kind0),
+        "{handed:?}"
+    );
+    let started = started_lines(&lives[0]);
+    assert!(!started.contains("HYALOS_AGENT_CREDENTIAL"), "{started}");
+    assert!(!started.contains(&credential), "{started}");
+    assert!(!started.contains(TOKEN_KIND0), "{started}");
+    assert!(
+        !env_of(&lives[0])
+            .iter()
+            .any(|v| v.starts_with("HYALOS_AGENT"))
+    );
+    Ok(())
+}
+
+#[test]
+fn s_04_3_e2_a_symlinked_credential_is_refused_unusable() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-s-04-3-e2", true)?;
+    let _runners = m.runners();
+    m.store_credentials()?;
+    m.facts(TASK, PROGRAM, "0", 0)?;
+    let file = m.kind_file(0);
+    std::fs::remove_file(&file)?;
+    let real = m.root.join("kind0.real");
+    m.private(&real, TOKEN_KIND0)?;
+    std::os::unix::fs::symlink(real, file)?;
+    both(&m, &credential, task)?;
+    m.drive(task, || ())?;
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Failed, "os.effect_credential_unusable".into()))
+    );
+    assert!(m.lives().is_empty(), "the monitor never starts");
+    Ok(())
+}
+
+#[test]
+fn s_05_2_e1_run_side_the_identifier_reaches_the_monitor_unchanged() -> Res {
+    let (m, _credential, _task, _lock) = ran("agent-s-05-2-e1", true)?;
+    let _runners = m.runners();
+    let lives = m.lives();
+    assert_eq!(lives.len(), 1);
+    assert_eq!(env_of(&lives[0]), m.monitor_env());
+    assert!(env_of(&lives[0]).contains(&format!("HYALOS_NOTARY_AUTHORISATION={AUTHORISATION}")));
+    Ok(())
+}
+
+#[test]
+fn local_5_1_changed_waiting_files_end_the_task_inputs_changed() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-1-changed", true)?;
+    let _runners = m.runners();
+    both(&m, &credential, task)?;
+    // The waiting directory's inputs changed after the start, and so the facts read from them.
+    let inputs = m.runs().join(format!("task-{task}.os/inputs"));
+    std::fs::write(inputs, "OTHER-INPUTS\n")?;
+    m.facts(OTHER, PROGRAM, "none", 0)?;
+    m.drive(task, || ())?;
+    assert_eq!(
+        refused_file(&m, task).as_deref(),
+        Some("os.inputs_changed\n")
+    );
+    assert!(jobs(&m, task)?.is_empty(), "no job starts");
+    assert!(m.lives().is_empty());
+    assert_eq!(
+        status(&m, &credential, task)?,
+        (
+            "completed".into(),
+            "ended failed (os.inputs_changed)".into()
+        )
+    );
+    let result = result_of(&m, &credential, task)?;
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"],
+        json!({"task": task, "outcome": "failed", "reason": "os.inputs_changed"})
+    );
+    assert!(!linked(&m)?);
+    assert_eq!(listed(&m, task)?.0, "completed");
+    Ok(())
+}
+
+#[test]
+fn local_5_1_forbidden_at_the_first_admission_starts_no_job() -> Res {
+    // No permit approved: the baseline forbids every program, signed or not.
+    let (m, credential, task, _lock) = ran("agent-local-5-1-forbidden", false)?;
+    let _runners = m.runners();
+    assert_eq!(
+        refused_file(&m, task).as_deref(),
+        Some("os.policy_forbids\n")
+    );
+    assert!(jobs(&m, task)?.is_empty(), "no job starts");
+    assert_eq!(
+        status(&m, &credential, task)?,
+        (
+            "completed".into(),
+            "ended failed (os.policy_forbids)".into()
+        )
+    );
+    assert!(!m.staging().exists(), "the staged copy is discarded");
+    Ok(())
+}
+
+#[test]
+fn local_5_2_each_admission_maps_as_the_table_says() -> Res {
+    let code = |c: &str| ReasonCode::new(c).ok_or("a code");
+    let forbids = code("os.policy_forbids")?;
+    for after_job in [false, true] {
+        assert_eq!(next(after_job, Admission::Admitted), Next::Go);
+        // Forbidden: before the job the task ends with no job; after it, the job ends failed.
+        assert_eq!(
+            next(after_job, Admission::Forbidden(forbids.clone())),
+            Next::End(forbids.clone())
+        );
+    }
+    assert_eq!(next(false, Admission::Unsigned), Next::Wait);
+    assert_eq!(
+        next(true, Admission::Unsigned),
+        Next::End(code("os.program_unsigned")?)
+    );
+    Ok(())
+}
+
+#[test]
+fn local_5_2_a_refusal_before_the_job_discards_the_copy_and_releases_the_lock() -> Res {
+    let m = Machine::new("agent-local-5-2-release")?;
+    m.ready()?;
+    std::fs::create_dir_all(m.staging())?;
+    std::fs::write(m.staging().join("guest"), "STUB-GUEST\n")?;
+    let ledger = File::open(m.ledger())?;
+    ledger.try_lock()?;
+    release(ledger, &m.staging());
+    assert!(!m.staging().exists(), "the staged copy is removed");
+    File::open(m.ledger())?.try_lock()?;
+    Ok(())
+}
+
+#[test]
+fn local_5_2_a_revoke_before_the_job_returns_the_task_to_waiting() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-2-before", true)?;
+    let _runners = m.runners();
+    both(&m, &credential, task)?;
+    // The runner's `prepare` waits in `task-kernel task` while the operator revokes.
+    m.hold_task(true)?;
+    m.drive_while(task, || {
+        wait_for("prepare to read the facts", || {
+            m.stub_log().contains("argv task ")
+        })?;
+        m.os_decide("revoke", PROGRAM)?;
+        m.hold_task(false)?;
+        wait_for("the signature row", || {
+            status(&m, &credential, task).is_ok_and(|s| s.1 == sign_row())
+        })?;
+        ensure(!m.staging().exists(), "the staged copy is discarded")?;
+        let free = File::open(m.ledger())?.try_lock().is_ok();
+        ensure(free, "the ledger lock is released")?;
+        ensure(jobs(&m, task)?.is_empty() && m.lives().is_empty(), "no job")?;
+        ensure(listed(&m, task)?.0 == "open", "the task waits on")?;
+        std::fs::write(m.runs().join(format!("task-{task}.cancel")), "")?;
+        Ok(())
+    })?;
+    assert!(jobs(&m, task)?.is_empty());
+    assert!(never_held(&m)?);
+    Ok(())
+}
+
+#[test]
+fn local_5_2_the_runner_ends_the_job_on_a_revoke_after_it_started() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-2-after", true)?;
+    let _runners = m.runners();
+    both(&m, &credential, task)?;
+    let revoked = std::cell::Cell::new(false);
+    m.drive(task, || revoked.set(m.os_decide("revoke", PROGRAM).is_ok()))?;
+    assert!(revoked.get(), "the hook revoked the program");
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Failed, "os.program_unsigned".into()))
+    );
+    assert!(m.lives().is_empty(), "the monitor never starts");
+    assert!(never_held(&m)?);
+    assert_eq!(
+        status(&m, &credential, task)?,
+        (
+            "completed".into(),
+            "ended failed (os.program_unsigned)".into()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn local_5_3_a_busy_job_is_retried_and_the_status_stays_waiting() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-3-busy", true)?;
+    let _runners = m.runners();
+    both(&m, &credential, task)?;
+    // A leftover job whose monitor `kill_session` cannot remove: a zombie this test does not reap.
+    let job = m.leftover()?;
+    let mut child = std::process::Command::new("/usr/bin/setsid")
+        .args(["sleep", "30"])
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let zombie = i32::try_from(child.id())?;
+    let _reaper = m.reaper(vec![zombie]);
+    wait_for("the child to lead its session", || {
+        stat_of(zombie).is_some_and(|s| s.2 == zombie)
+    })?;
+    m.write_marker(&marker_for(job, zombie, &boot_id()?)?)?;
+    let busy = m.runs().join(format!("task-{task}.busy"));
+    m.drive_while(task, || {
+        wait_for("the busy file", || busy.exists())?;
+        let row = status(&m, &credential, task)?;
+        ensure(
+            row == ("working".into(), "waits on a leftover job".into()),
+            format!("{row:?}"),
+        )?;
+        // Retried at every poll, with no limit.
+        std::thread::sleep(Duration::from_millis(3000));
+        ensure(busy.exists(), "still busy")?;
+        ensure(
+            jobs(&m, task)?.is_empty() && m.lives().is_empty(),
+            "no job of the task",
+        )?;
+        let _ = child.kill();
+        child.wait()?;
+        Ok(())
+    })?;
+    let events = m.events()?;
+    let leftover = events.iter().find_map(|e| match e {
+        Event::JobEnded { job: j, reason, .. } if j.seq() == job => Some(reason.as_str()),
+        _ => None,
+    });
+    assert_eq!(leftover, Some("engine.restarted"));
+    assert!(!busy.exists(), "the busy file is removed");
+    assert_eq!(
+        only_job(&m, task)?.1,
+        Some((JobOutcome::Succeeded, "os.ok".into()))
+    );
+    assert!(never_held(&m)?);
+    Ok(())
+}
+
+#[test]
+fn local_5_4_a_killed_running_job_ends_engine_restarted() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-4-killed", true)?;
+    let _runners = m.runners();
+    both(&m, &credential, task)?;
+    // What a runner killed while its job ran leaves: the job started, its marker, no end.
+    let now = hyalos::clock::SystemClock.now();
+    let job = m
+        .engine()?
+        .start_os_job_on(now, TaskId::from_seq(task))?
+        .seq();
+    std::fs::create_dir_all(m.run_dir(job))?;
+    m.write_marker(&format!("job {job}\n"))?;
+    assert_eq!(
+        status(&m, &credential, task)?.1,
+        format!("running job {job}")
+    );
+    m.drive(task, || ())?;
+    assert_eq!(
+        jobs(&m, task)?,
+        [(
+            job,
+            Some((JobOutcome::Failed, "engine.restarted".to_string()))
+        )],
+        "ended, and no second job"
+    );
+    assert!(m.lives().is_empty());
+    assert_eq!(
+        status(&m, &credential, task)?,
+        ("completed".into(), "ended failed (engine.restarted)".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn local_5_4_a_malformed_file_never_starts_the_monitor() -> Res {
+    let (m, credential, task, _lock) = in_process("agent-local-5-4-malformed", true)?;
+    let _runners = m.runners();
+    m.os_decide("sign", PROGRAM)?;
+    let path = m.runs().join(format!("task-{task}.authorisation"));
+    m.private(&path, &format!("{}\n", "-".repeat(64)))?;
+    m.drive_while(task, || {
+        std::thread::sleep(Duration::from_millis(1500));
+        ensure(m.lives().is_empty(), "the monitor never starts")?;
+        ensure(
+            status(&m, &credential, task)?.1 == authorise_row(),
+            "read as absent",
+        )?;
+        // The positive control: a well-formed identifier in its place.
+        std::fs::remove_file(&path)?;
+        m.private(&path, &format!("{AUTHORISATION}\n"))
+    })?;
+    assert_eq!(m.lives().len(), 1);
     Ok(())
 }

@@ -1193,21 +1193,22 @@ impl Engine {
     }
 
     /// Starts a hyalOS step (ADR-0148): `task.created` for `request`, then the job's `job.started`
-    /// on substrate `hyalos` with the `descriptor_held` tier, in one write, so no hyalOS task exists
-    /// without its job. The job is the returned one; its task is the event before it.
+    /// on substrate `hyalos` with the `descriptor_held` tier, in one write. The job is the returned
+    /// one; its task is the event before it. An operator's `hyalos os run` starts its task this way,
+    /// with its job; a task an agent started exists before its job, which
+    /// [`Engine::start_os_job_on`] starts, and may end with none (ADR-0156).
     pub fn start_os_job(&mut self, at: Timestamp, request: Digest) -> Result<JobId, EngineError> {
-        let none =
-            ReasonCode::new("attestation.hyalos_record").unwrap_or_else(ReasonCode::unavailable);
         let head = self.write_retrying(at, |state| {
-            let started = Event::JobStarted {
-                task: TaskId::from_seq(state.last_seq() + 1),
-                substrate: SubstrateName::new("hyalos").unwrap_or_else(SubstrateName::unrecorded),
-                credentials: CredentialTier::DescriptorHeld,
-                attestation: Attestation::None(none.clone()),
-            };
-            let created = Event::TaskCreated { request };
-            vec![(Origin::Engine, created), (Origin::Engine, started)]
+            let started = os_job(TaskId::from_seq(state.last_seq() + 1));
+            vec![(Origin::Engine, Event::TaskCreated { request }), started]
         })?;
+        Ok(JobId::from_seq(head.seq))
+    }
+
+    /// Starts a hyalOS job on `task`, an open task that has none yet (`docs/plans/hyalos-kernel-agent`,
+    /// design.md §2.4): `job.started` as [`Engine::start_os_job`] writes it, under the same rules.
+    pub fn start_os_job_on(&mut self, at: Timestamp, task: TaskId) -> Result<JobId, EngineError> {
+        let head = self.write_retrying(at, |_| vec![os_job(task)])?;
         Ok(JobId::from_seq(head.seq))
     }
 
@@ -1254,4 +1255,17 @@ impl Engine {
         };
         Policies::load(document).map_err(|error| PolicyUnavailable { since, error })
     }
+}
+
+/// A hyalOS job's `job.started` on `task` (ADR-0148): substrate `hyalos`, the `descriptor_held`
+/// tier, which makes it one of the state's `os_jobs`, and no attestation.
+fn os_job(task: TaskId) -> (Origin, Event) {
+    let none = ReasonCode::new("attestation.hyalos_record").unwrap_or_else(ReasonCode::unavailable);
+    let started = Event::JobStarted {
+        task,
+        substrate: SubstrateName::new("hyalos").unwrap_or_else(SubstrateName::unrecorded),
+        credentials: CredentialTier::DescriptorHeld,
+        attestation: Attestation::None(none),
+    };
+    (Origin::Engine, started)
 }

@@ -1054,14 +1054,6 @@ fn completed(events: &[Event], job: u64) -> bool {
         .any(|e| matches!(e, Event::TaskCompleted { task } if task.seq() == job - 1))
 }
 
-/// A marker naming `job` and the process `pid`, on `boot`.
-fn marker_for(job: u64, pid: i32, boot: &str) -> Res<String> {
-    let start = stat_of(pid).ok_or("the process has no stat")?.3;
-    Ok(format!(
-        "job {job}\npid {pid}\nstart {start}\nboot {boot}\n"
-    ))
-}
-
 #[test]
 fn engine_s_01_4_run_side_an_interrupt_stops_the_monitor_and_ends_the_job_failed() -> Res {
     // The operator's cancel file, one of `Interrupt`'s three ways (core/hyalos/src/interrupt.rs).

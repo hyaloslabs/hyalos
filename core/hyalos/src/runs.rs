@@ -341,7 +341,7 @@ pub fn resume(task: &str, auto: bool) -> ExitCode {
         let _ = std::fs::remove_file(runs.file(task, "failed"));
         let summary = (|| {
             if OsStart::read(&runs.file(task, "json")).is_some() {
-                return os_agent::drive(&runs, task, &env).map(|()| None);
+                return os_agent::wait_and_run(&runs, task, &env).map(|()| None);
             }
             let request = read_request(&runs.file(task, "json"))?;
             let mut setup = run_cmd::setup(&env)?;
