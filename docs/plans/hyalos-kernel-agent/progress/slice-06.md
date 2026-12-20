@@ -32,7 +32,9 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 - **Notary:** it runs on `127.0.0.1:7047` from its existing directory, with the same signing and transport keys as the engine's `settings`. The policy in force permits `run_program`.
 - **Archon:** it finds both workflows in a checkout of `issue/631` (`~/projects/hyalos-agent`). A real run of `hyalos-os-pass` against task 999999 ran `hyalos pass-authorisation` and failed `there is no such task`, as it should.
 
-**Still blocking:** `canary check` got 401 from the provider on its control request, so the model credential in `~/.config/hyalos/hyalos-os/model.key` is no longer accepted and the canary is not fresh. The developer replaces the credential, which the executor never reads.
+**Canary:** the developer replaced the model credential on 2026-12-20, after `canary check` had got 401 on its control. `canary check` then passed ("the provider refused the forged body", exit 0), and `canary status` reads `fresh`. The notary was restarted under `setsid` after it was found to have exited with the ssh session that started it.
+
+**Waiting on:** the developer's proof run (issue the credential, the two workflows, sign, authorise). bot1 is ready for it.
 
 ## Preflight
 
