@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | executing |
+| **Status** | done |
 | **Type** | Feature |
 | **Size** | M — 6 slices |
 | **Modifiers** | security, integration, public-api |
@@ -186,7 +186,14 @@ None.
 
 ## Retro
 
-_Written by the final slice._
+Written by Slice 6 on 2026-12-20. The cold read passed after 10 rounds, the last on 2026-12-06. This table compares what it predicted with what the six progress files recorded.
 
 | Cold read predicted | What diverged | Slice | Lesson for the next pack |
 |---|---|---|---|
+| The line budget is tight: the schema move saves about 120 lines, not 170, so Slice 5 might not fit (PF13) | It held, narrowly. Slice 1's sweep found 187 lines against about 148, Slice 3 spent 303 against 165, and Slice 5 spent 190 against 140. The core ended at 29,459, then 29,461 with #643, against the 29,521 cap. | 1, 3, 5 | Estimates of new core code ran 1.4 to 1.8 times low. Budget a pack's slices at about 1.5 times the estimate, or pay for them first. |
+| The fixture's "no removed line" check fails on a correct append (PV17) | Every slice that appended to a list changed its last line, as predicted, and the `jq` data compares held | 3, 4 | Compare data, not diff lines. |
+| Admission needs `may_touch`, so the order is restart, prepare, admit (bQ2) | It held. Slice 5 also had to catch up with the log after `prepare`, and fail closed when the catch-up after `after_start` fails: two steps the plan did not name. | 5 | Name every read of shared state between two checks. |
+| Slice 6's Archon input form is read on bot1 (bS6-1, re-classed non-blocking) | The read was needed and was not enough. The help gives only `--input`, the bundled workflows give `inputs:`, and a probe showed that a bash node gets `INPUTS_<NAME>`, not `$INPUTS.<name>`. The first draft would have passed an empty task id. | 6 | Probe a third-party tool's substitution with a throwaway workflow before writing to it. Reading its help is not enough. |
+| bot1 is prepared before Slice 6 (R11) | It was not: `hyalos` was 0.1.10, `hyalos-task-start` and the setup file were missing, the notary was down, and the model credential answered 401. The developer had the executor prepare it, and replaced the credential themselves. | 6 | A pack that ends on a live host lists the host's preparation as a slice step with its own checks, or a script. |
+| No cold-read question touched how the runner's output outlives the MCP server | The first proof run's job ended `os.monitor_failed`: the runner kept the server's pipe as its stdout, and the real monitor's last print panicked once the server had exited. #643 fixed it, the only code change after Slice 5. Slice 5's stub monitor printed nothing, and its tests' server stayed up. | 5, 6 | Stubs should do what the real process does at its boundaries: print, exit and outlive its parent. A process that outlives its parent must not keep its parent's pipes. |
+| Not predicted | Archon runs one workflow per checkout, the proof's inputs had been authorised on 2026-12-06 (so `--again` was needed), and the program was already signed. All three are recorded in `docs/operations/archon.md` or Slice 6's progress file. | 6 | A live proof on a host with history meets that history. Check the notary's rounds and the program's signature first. |

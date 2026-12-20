@@ -2,15 +2,15 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #631 |
-| **PR** | none (no PR is opened) |
+| **PR** | this PR |
 | **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
 | **Date** | 2026-12-20 |
 
-## Blocked on
+## bot1: its preparation and the proof runs
 
-**Stop condition:** "Stop if bot1 lacks Archon or `~/projects/archon-spike` (A1), `/dev/kvm` (A2), a built install with `hyalos-task-start`, or a notary with a fresh canary (design.md §7 R11). The developer prepares bot1 before this slice; the executor does not set it up."
+The slice first stopped on its preflight condition: "Stop if bot1 lacks Archon or `~/projects/archon-spike` (A1), `/dev/kvm` (A2), a built install with `hyalos-task-start`, or a notary with a fresh canary (design.md §7 R11). The developer prepares bot1 before this slice; the executor does not set it up."
 
 I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 
@@ -45,7 +45,7 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 - Stop condition: "Stop if the proof needs a code change."
 - The developer approved the fix as its own PR. #643 (`cb136fc`) points the runner's standard output at the run's log once `task <id>` is sent; its test `local_3_7_…` passed in CI. bot1's `hyalos` was rebuilt from the fix commit `03f4ccf` and installed. Nothing in hyalOS changed.
 
-**Second proof run, 2026-12-20: succeeded.** The evidence is under *Proof on bot1* below.
+**Second proof run, 2026-12-20: succeeded.** The evidence is under *Proof on bot1* below. After it, the developer revoked the credential and cancelled task 175, the S-07.1.e2 run, which read `cancelled (operator, cancelled.operator)`.
 
 
 ## Preflight
@@ -84,6 +84,7 @@ The `wait` and `pass` bash nodes rely on these variables from the developer's sh
 The developer played the operator, the agent's user and the customer, each step in their own terminal on bot1. The executor read the outputs on bot1 and ran only reads: `status`, `result`, `os show` and the customer's `hyalos-verify`.
 
 Agent credential issued: 2026-12-20, `hyalos agent issue archon-agent` (agent 160), by the developer. The executor never read or printed it.
+Agent credential revoked: 2026-12-20, `hyalos agent revoke 160`, by the developer (`hyalos agent list`: `revoked … (agent.revoked)`). The developer also revoked the older `claude-code` (2) and `archon-spike` (130) credentials.
 
 **S-07.1.e1, S-05.2.e1, S-05.1.e1 and S-05.5.e1** (`hyalos` built from #643's commit `03f4ccf`, the same code as `main` at `cb136fc`):
 
@@ -119,13 +120,13 @@ Agent credential issued: 2026-12-20, `hyalos agent issue archon-agent` (agent 16
 
 **S-07.4.e1.** The program of run 2 was already signed, and the identifier went in during the wait. `wait` saw only `working` and then `completed`: the authorised wait and the running job both read `working`, and the job's start (19:58:55 to 20:03:48) was not a state the poll could tell apart. The workflow still reached the terminal status and reported the result.
 
+**S-07.1.e2.** The program could not be left unsigned: it has been signed since 2026-12-06, and `os revoke` would be another decision. So the developer ran the workflow again and the customer authorised nothing, a run that can never get both. The run was Archon `3b787c96-054a-4fac-8a46-b4f4a8bc064b`, with `WAIT_POLLS=2` so the limit came after a minute. `start` answered task `175`. `wait` printed `20:10:24 task 175: working` and `task 175 is still working after 2 polls`, then exited 5. `report` was skipped (upstream failed: wait), and Archon ended "Workflow did not complete successfully". No success was reported. Afterwards task 175 still read `working`, waiting for the customer's authorisation, as `docs/operations/archon.md` says a task does when the wait gives up.
+
 **prd M2.** `hyalos os show` of tasks 165 and 170 lists no `Held` job.
 
 **First run (task 165, job 166).** It ended `failed os.monitor_failed` on the runner's broken pipe, fixed by #643. Its record also passes the customer's audit (exit 0).
 
 ## Acceptance
-
-Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.4) wait for the proof on bot1.
 
 | ID | How it is shown |
 |---|---|
@@ -137,14 +138,32 @@ Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.
 | S-06.4.e1 | `grep -n "do not show a hyalOS task" docs/operations/hyalos-tasks.md` prints nothing |
 | S-07.2.e1 | The two credential greps on `.archon/` print nothing |
 | S-07.3.e1 (static) | The four quoting greps print nothing |
+| S-05.1 (verifier side), S-05.1.e1 | *Proof on bot1*, step 4: the verifier passes the record, which binds the guest and the inputs to the relayed identity, and the record's 20 decoded `inputs_hex` entries are the 20 framed records of the run's `inputs` |
+| S-05.2, S-05.2.e1 | *Proof on bot1*, steps 2 and 3: the identifier went in through the pass workflow's bash node, and the notary served all 17 answers of job 171, which ended with a record |
+| S-05.5, S-05.5.e1 | *Proof on bot1*, step 4: `hyalos-verify` under `env -i` exits 0, `audit passed` |
+| S-05.5.e2 | *Proof on bot1*: the one-byte copy is refused, exit 1 |
+| S-06.4, S-06.4.e1 | The `:212` statement is gone, `mcp.md` lists both tools and both commands, and `cargo xtask docs` is CI's `lint` job on this PR |
+| S-07.1, S-07.1.e1 | *Proof on bot1*: Archon run `b8e98e6f…`, task 170, job 171, `completed` and `succeeded`, with the record verified |
+| S-07.1.e2 | *Proof on bot1*: the run that is never authorised ends at the wait's limit, exit 5, `report` skipped, no success (see Deviations) |
+| S-07.2, S-07.2.e1 | The two credential greps on `.archon/` print nothing, and `HYALOS_AGENT_CREDENTIAL` appears only as `$HYALOS_AGENT_CREDENTIAL` |
+| S-07.3, S-07.3.e1, S-07.3.e2 | *Proof on bot1*: `task='131'` assigns `131`, and an unknown task's status fails the wait with exit 4 |
+| S-07.4, S-07.4.e1 | The wait-script stub check (only `completed` exits 0) and *Proof on bot1*: the wait saw only `working` and `completed`, and `report` read `succeeded` |
+| S-07.5, S-07.5.e1 | `docs/operations/archon.md` sets `DO_NOT_TRACK=1` (or `ARCHON_TELEMETRY_DISABLED=1`), and every passphrase, credential and decision step is the developer's, in their own terminal |
+| S-07.6, S-07.6.e1 | `allowed_tools: []` and `mcp:` each appear twice, once for each driving node, and the config names only `hyalos` |
+| 6.4 | The two dated lines under *Proof on bot1*, issued and revoked, with no credential |
+| prd M2 | *Proof on bot1*: no `Held` job in tasks 165 and 170 |
 
 ## Deviations
 
 | Plan said | Reality | Why | Contract affected |
 |---|---|---|---|
 | The MCP config's top-level key is expected to be `mcpServers`, and the `jq` line reads `.mcpServers \| keys` | The spike's file has no wrapper. Its top-level key is the server's name, `hyalos`, so the `jq` line is `jq -r 'keys \| join(",")'`, which prints `hyalos` | Copied from bot1's `~/projects/archon-spike/.archon/mcp/hyalos.json`, as the Contracts require | n |
-| Inputs read from the spike's file and Archon's CLI help | The `inputs:` declaration and the `$INPUTS.<name>` substitution are from the workflows bundled in bot1's Archon binary. The `--input` flag is from the CLI help. | The help shows how to supply an input, not how a workflow declares one. The bundled workflows show it without guessing. | n |
+| Inputs read from the spike's file and Archon's CLI help | The `inputs:` declaration is from the workflows bundled in bot1's Archon binary, and the `--input` flag is from the CLI help. A bash node reads an input as `INPUTS_<NAME>`, found by a probe workflow on bot1. | The help shows how to supply an input, not how a workflow declares or reads one. `$INPUTS.<name>` is not substituted in a bash node. | n |
 | The spike's config runs `/home/chad/.local/bin/hyalos` with `mcp --base main` | The committed config runs `hyalos` from `PATH` with `mcp` | A committed file names no user's home. `--base` matters only to `start_job`. | n |
+| The proof needs no code change | Slice 5's runner kept the MCP server's pipe as its stdout, and the monitor's last print panicked once the server had exited (task 165, `os.monitor_failed`). #643 fixed it, and the proof ran on that fix. | Found only by the real monitor printing after a real server had gone. The developer approved the fix as its own PR. | n |
+| S-07.1.e2: the operator never signs | The program had been signed since 2026-12-06, so in the run the customer never authorised, and the wait's limit was cut to 2 polls (`WAIT_POLLS=2`) | Leaving it unsigned would take an `os revoke`, another decision. Like the unsigned run, a run that never gets both can never report success. | n |
+| Step 4 decodes `inputs_hex` with `jq` and `xxd -r -p` | `python3` decoded `inputs_hex` and parsed `hyalos.inputs/2` from its framing, then compared the records | Neither `jq` nor `xxd` is known to be on bot1. The comparison is exact: the same 20 records, in order, with nothing after them. | n |
+| The developer launches the pass workflow while `wait` polls | It is launched from a second checkout | Archon refuses a second workflow in the same checkout | n |
 
 ## Decisions
 
@@ -155,4 +174,5 @@ Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.
 - Archon does not substitute `$INPUTS.<name>` into a bash node: a declared input reaches it only as `INPUTS_<NAME>`. The pass workflow's first draft, written from the bundled workflows' prompts, would have passed an empty task id. The probe above found it before the proof, and the pass node reads `INPUTS_TASK` and `INPUTS_AUTHORISATION`.
 - Archon refuses a second workflow in a checkout while one runs there ("This worktree is in use by `hyalos-os-task`"), even with `--no-worktree`. The pass workflow is launched from a second checkout (`git worktree add --detach`), and `docs/operations/archon.md` step 3 says so.
 - The proof's four inputs give the task identity the joint run of 2026-12-06 authorised, so the customer's `notary authorize` needed `--again` for a new round. It was run before the task held any identifier, so the task kept the newest round. The program was the same, already signed, and `os sign` refused it with `os.already_signed`.
+- An agent-started runner is a long-lived child of a short-lived MCP server. Anything it or its children print must not go to the server's pipe (#643). The tests now hold this for the runner itself, but only a real monitor printing after its server had exited showed it.
 - A workflow is run from its committed checkout with `--workflow-source .`: `archon workflow run` otherwise reads definitions from the repository's base branch, `main`, which has no `.archon/` until this slice merges.
