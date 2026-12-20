@@ -611,6 +611,44 @@ fn local_3_5_bad_arguments_are_refused_before_the_helper() -> Res {
     Ok(())
 }
 
+/// The runner's standard output is the server's pipe only for the line `task <id>`: once it is sent,
+/// the pipe reads to its end while the task still waits, so the monitor, started much later, never
+/// prints to a pipe the server has closed (`docs/plans/hyalos-kernel-agent`, Slice 6's first proof
+/// run, which ended `os.monitor_failed` on a broken pipe).
+#[test]
+fn local_3_7_the_runner_lets_go_of_the_servers_pipe_once_it_has_said_the_task() -> Res {
+    let (m, _credential) = agent("agent-local-3-7")?;
+    let _runners = m.runners();
+    let nonce = "7".repeat(32);
+    plant(&m, &nonce, &doc(&nonce, None), Duration::ZERO)?;
+    let mut runner = m
+        .hyalos(&["run", "--mcp-start", &nonce])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut out = runner.stdout.take().ok_or("the runner's pipe")?;
+    let (send, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = send.send(std::io::Read::read_to_string(&mut out, &mut said).map(|_| said));
+    });
+    let said = read.recv_timeout(Duration::from_secs(60));
+    let Ok(Ok(said)) = said else {
+        let _ = runner.kill();
+        return Err("the runner held the server's pipe open while its task waited".into());
+    };
+    let task: u64 = said
+        .strip_prefix("task ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .ok_or_else(|| format!("{said:?}"))?
+        .parse()?;
+    // It reached the end of the pipe because the runner let go of it, not because it stopped.
+    assert!(running(&m, task), "the runner stopped");
+    assert_eq!(listed(&m, task)?, ("open".to_string(), vec![]));
+    Ok(())
+}
+
 #[test]
 fn local_3_6_a_missing_setup_directory_is_unknown() -> Res {
     let (m, credential) = agent("agent-local-3-6")?;

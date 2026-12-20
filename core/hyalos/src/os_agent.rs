@@ -78,8 +78,11 @@ pub fn start(runs: &Runs, nonce: &str, mut doc: OsStart, env: Env<'_>) -> Result
         std::fs::rename(runs.starting(nonce, ext), runs.file(task, ext)).map_err(text)?;
     }
     drop(start_lock);
-    // Standard output is line-buffered, so the line reaches the server as it is written.
+    // Standard output is line-buffered, so the line reaches the server as it is written. From then
+    // on it is the run's log, as a resumed runner's is: the server's pipe closes when the server
+    // exits, and the monitor, which inherits it, prints once it has committed the record.
     writeln!(std::io::stdout(), "task {}", task.seq()).map_err(text)?;
+    rustix::stdio::dup2_stdout(std::io::stderr()).map_err(text)?;
     wait_and_run(runs, task, env).map(|()| true)
 }
 
