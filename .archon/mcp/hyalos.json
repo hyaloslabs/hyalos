@@ -1,0 +1,11 @@
+{
+  "hyalos": {
+    "command": "hyalos",
+    "args": ["mcp"],
+    "env": {
+      "HYALOS_AGENT_CREDENTIAL": "$HYALOS_AGENT_CREDENTIAL",
+      "HOME": "$HOME",
+      "PATH": "$PATH"
+    }
+  }
+}

@@ -2,7 +2,9 @@
 
 `hyalos mcp` is the engine's MCP server, on revision 2026-07-28 ([ADR-0010](../adr/0010-mcp-primary-interface-two-principals.md), [ADR-0067](../adr/0067-the-mcp-server-and-the-conformance-suite.md)). Its tools:
 - `start_job` runs the fix-issue workflow on a GitHub issue, as `hyalos run --issue-number` does ([ADR-0069](../adr/0069-jobs-the-driving-agent-starts-as-mcp-tasks.md)).
-- `job_status` and `job_result` read that job, for clients without the Tasks extension.
+- `job_status` and `job_result` read that job, or a hyalOS task the agent started, for clients without the Tasks extension.
+- `start_os_task` starts a hyalOS task you set up, by name, with the agent's input lines; it waits for your signature and the customer's authorisation before it runs ([ADR-0156](../adr/0156-an-agent-starts-a-hyalos-task-that-waits.md)).
+- `pass_authorisation` hands such a waiting task the identifier the customer's notary printed ([ADR-0158](../adr/0158-the-agent-hands-a-waiting-task-the-customers-authorisation.md)).
 - `list_tasks` returns the newest tasks in the event log, with each task's status and the outcome of each of its jobs.
 - `list_approvals` returns the holds waiting for your decision, with the command you run for each ([ADR-0074](../adr/0074-approvals-shown-to-the-driving-agent.md)).
 - `list_learnings` returns what the event log says happened, grouped: how jobs ended and why, what gates refused or could not decide, how holds were decided, and the values each job returned. Each learning has its provenance and the events it was learned from, by sequence number and hash, so you can check it with `hyalos log verify`. Values a model chose after reading the issue are marked untrusted ([ADR-0112](../adr/0112-learnings-queried-over-the-event-log.md)).
@@ -31,6 +33,8 @@ Each tool has one command that makes the same call and prints the same answer ([
 | `hyalos result <task>` | `job_result` |
 | `hyalos approvals [--limit <n>]` | `list_approvals` |
 | `hyalos learnings [--limit <n>]` | `list_learnings` |
+| `hyalos start-os <name> <input-line>...` | `start_os_task` |
+| `hyalos pass-authorisation <task> <identifier>` | `pass_authorisation` |
 | `hyalos stop <task>` | `tasks/cancel` |
 
 - Each prints the tool's text; `--json` prints its structured content instead, and is always JSON.
@@ -144,6 +148,38 @@ If a runner stops (a crash, a reboot), the task resumes from the log:
 - A runner that stopped with an error (not a crash) is not resumed by itself: the task says it waits for you, and `runs/task-<id>.failed` and `task-<id>.log` say why. Fix that, then run `hyalos run --resume <task>`.
 
 If `start_job` fails at once, its message is the runner's reason, as `hyalos run` would print it. Nothing is written to the log in that case.
+
+## hyalOS tasks the agent starts
+
+You set the task up first: its setup file, the install with `hyalos-task-start`, the ledger and a policy that permits `run_program` ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)). That page lists the task names the agent may start; no tool lists them.
+
+1. The agent calls `start_os_task` with `task` (the name, such as `advisories`) and `inputs` (its input lines), or runs `hyalos start-os <name> <input-line>...`. Hyalos fetches once and answers with the v1 task id, the hyalOS task identity, the program digest and what the task waits on. The task waits, open, with no job.
+2. The agent's user relays the identity to the customer, who authorises it at their notary and returns the identifier. You sign the program with `hyalos os sign <program>` in your own terminal.
+3. The agent calls `pass_authorisation` with `task` and `authorisation`, or runs `hyalos pass-authorisation <task> <identifier>`. It checks only the identifier's form and keeps it. It writes no event and never answers with the identifier.
+4. Once both are in place, the task runs one job by itself, and `job_result` or `hyalos result <task>` gives the outcome. A succeeded run's result holds the task identity, the program, the record's SHA-256 and the record's path, for the customer to verify. It is not marked untrusted, since no model chose it. Any other end is a tool error with the outcome and a reason code, never the monitor's text.
+
+Any agent credential may pass the identifier for any waiting task, as any may stop one, and so may anyone who runs the thin CLI. The first well-formed identifier kept stands; a second answers `os.authorisation_given`. A wrong one is not checked here: once the program is signed, the run fails at the notary with nothing spent. While the program is still unsigned, you may end the task with `hyalos cancel <task>`.
+
+`job_status` and `hyalos status <task>` read the task as follows:
+
+| Where it stands | Status | Message |
+| --- | --- | --- |
+| Neither the signature nor the identifier | `working` | `waits for the operator to sign program <program> (hyalos os sign <program>, in their own terminal), and for the customer's authorisation of hyalOS task <identity> (pass_authorisation)` |
+| Identifier kept, program not signed | `working` | `waits for the operator to sign program <program> (hyalos os sign <program>, in their own terminal)` |
+| Program signed, no identifier | `working` | `waits for the customer's authorisation of hyalOS task <identity> (pass_authorisation)` |
+| Both in place, no job yet | `working` | `waits for the hyalOS ledger, then runs`, or `waits on a leftover job` while a killed run's monitor is still being stopped |
+| Job running | `working` | `running job <job>` |
+| Runner stopped | `working` | `its runner stopped, so it is resuming`, or `its runner stopped with an error, so it waits for the operator (hyalos run --resume <id>)` |
+| Ended | `completed` | `ended <outcome> (<reason>)` |
+| Refused before its job started | `completed` | `ended failed (<reason>)` |
+| Cancelled by you | `cancelled` | `cancelled (operator, <reason>)` |
+| Stopped by the agent while no job ran | `cancelled` | `cancelled (agent)` |
+
+So a cancelled end names who ended it. A stop with `tasks/cancel` or `hyalos stop` while the job runs interrupts the monitor and ends the job `failed run.interrupted`, which reads `completed`, `ended failed (run.interrupted)`. `list_tasks` is unchanged: it lists a waiting task as `open` with no jobs, and a task the agent stopped while it waited as `completed`, though `job_status` reads it `cancelled (agent)`. `list_approvals` has no entry for a waiting task, which has no hold.
+
+The task's files are in `runs/` beside a fix-issue run's: `task-<id>.json` (the start), `task-<id>.os/` (what was fetched, removed when the task ends), `task-<id>.authorisation` (the identifier, not a secret), `task-<id>.refused` (the reason a run was refused before its job) and `task-<id>.busy`. A waiting task's runner holds `task-<id>.lock`, so `hyalos log compact` and `hyalos log prune` refuse until the task ends.
+
+Driving these tools from an Archon workflow is in [archon.md](archon.md).
 
 ## Conformance
 

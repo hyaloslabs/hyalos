@@ -1,0 +1,95 @@
+# Slice 6 — The operations pages and the Archon proof on bot1
+
+| | |
+|---|---|
+| **Status** | blocked |
+| **Issue** | #631 |
+| **PR** | none (no PR is opened) |
+| **Executor model** | Claude Opus 5.5 (`claude-opus-5-5`) |
+| **Date** | 2026-12-20 |
+
+## Blocked on
+
+**Stop condition:** "Stop if bot1 lacks Archon or `~/projects/archon-spike` (A1), `/dev/kvm` (A2), a built install with `hyalos-task-start`, or a notary with a fresh canary (design.md §7 R11). The developer prepares bot1 before this slice; the executor does not set it up."
+
+I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
+
+| Needed | On bot1 |
+|---|---|
+| Archon (A1) | present, `~/.local/bin/archon`, CLI v0.18.0 |
+| `~/projects/archon-spike` (A1) | present, with `.archon/workflows/hyalos-fix-issue.yaml` and `.archon/mcp/hyalos.json` |
+| `/dev/kvm` (A2) | present, `crw-rw----+ root kvm` |
+| `hyalos` with Slices 3 to 5 | **no**: `~/.local/bin/hyalos` is `0.1.10`, built before `start_os_task` (#642 merged at `42abe49`) |
+| `<install>/hyalos-task-start` | **no**: `/home/chad/.local/lib/hyalos-os` holds `attest`, `hyalos-effect-discord`, `hyalos-effect-github`, `hyalos-kernel`, `hyalos-source-osv`, `hyalos-verify` and `task-kernel`, all from 2026-12-06 |
+| The task setup file | **no**: `~/.config/hyalos/hyalos-os/tasks` does not exist |
+| A notary with a fresh canary | **no** notary process was running |
+
+**For the developer**, before the proof:
+1. Build `hyalos` from `main` at or after `42abe49`, and the hyalOS install as `docs/operations/hyalos-tasks.md` step 1 says (it now includes `hyalos-task-start`).
+2. Write `<config>/hyalos-os/tasks/advisories` (`docs/operations/hyalos-tasks.md`, *The task setup file*).
+3. Start the notary with a canary pass from the last 24 hours.
+4. Approve a policy that permits `run_program` if the one in force does not (step 6).
+
+Then the proof's steps (plan, Slice 6, end-to-end run) are yours, in your own terminal on bot1: issue the credential, export it, launch both workflows, sign, authorise, verify, revoke. Paste the outputs here, and I read them from here.
+
+## Preflight
+
+On `main` at `42abe49`, with Slices 1 to 5 merged. `docs/operations/hyalos-tasks.md:9` (the rule), `:165-220` (step 7) and `:212` (the statement this slice replaces) match `context.md`. No difference touches this slice's Contracts.
+
+## What is done
+
+The pages and the example are written:
+- `docs/operations/hyalos-tasks.md` covers the task setup file, the agent's path, compaction and reboot while a task waits, `--again`, the replaced `:212` statement, and the two new reason codes.
+- `docs/operations/mcp.md` covers both tools and both commands, the §2.2 statuses, who ended a cancelled task, and `list_tasks`.
+- `docs/operations/archon.md` is new.
+- The example is `.archon/workflows/hyalos-os-task.yaml`, `.archon/workflows/hyalos-os-pass.yaml`, `.archon/scripts/hyalos-wait.sh` and `.archon/mcp/hyalos.json`.
+
+The plan's Verify greps on the pages, the workflows and the config give the expected answers, with the deviation below for the `jq` line. `cargo xtask docs` is CI's.
+
+The wait-script check (6.6), run against the stub `hyalos`:
+
+```
+exit 0 calls 1     (completed)
+exit 3 calls 1     (cancelled, WAIT_POLLS=2 WAIT_INTERVAL=0)
+exit 5 calls 2     (working,   WAIT_POLLS=2 WAIT_INTERVAL=0)
+exit 4 calls 1     (not json,  WAIT_POLLS=2 WAIT_INTERVAL=0)
+```
+
+The `wait` node's block in `.archon/workflows/hyalos-os-task.yaml` only assigns the substituted task id and runs `bash .archon/scripts/hyalos-wait.sh "$task"`.
+
+MCP config top-level key: hyalos
+Workflow input mechanism: `archon workflow run <name> --input <name>=<value>`, one per input, from Archon's CLI help (`archon workflow run --help` on bot1: "--input <name>=<value> Supply a declared workflow input"). A workflow declares its inputs under a top-level `inputs:` map of `<name>: { description: … }`, and a node reads one as `$INPUTS.<name>`. That form is from the workflows bundled in bot1's Archon binary (`archon-build`, `archon-deliver` and others), read with `grep -a`. The spike's file shows only the message argument, `$ARGUMENTS`.
+Workflow input keys: `task` and `authorisation`, declared by `.archon/workflows/hyalos-os-pass.yaml` itself in the form above. Archon's own validator says to assign a substitution unquoted, then quote the variable. The pass node does that, which also holds if `$INPUTS` is not shell-quoted, since a task id and an identifier hold no space or shell character.
+
+The `wait` and `pass` bash nodes rely on these variables from the developer's shell: `PATH` (to find `hyalos`), and `HYALOS_DATA_DIR`, `HYALOS_CONFIG_DIR`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` when set. Neither uses `HYALOS_AGENT_CREDENTIAL`.
+
+## Acceptance
+
+Not yet shown: the end-to-end rows (S-05.1, S-05.2, S-05.5, S-07.1 to S-07.6, 6.4) wait for the proof on bot1.
+
+| ID | How it is shown |
+|---|---|
+| 6.1 | `docs/operations/hyalos-tasks.md`, *Tasks the agent starts* and step 7.5 |
+| 6.2 | `docs/operations/mcp.md`, *hyalOS tasks the agent starts* |
+| 6.3 | `docs/operations/archon.md` |
+| 6.5 | The reason-code table of `docs/operations/hyalos-tasks.md` |
+| 6.6 | The stub check above |
+| S-06.4.e1 | `grep -n "do not show a hyalOS task" docs/operations/hyalos-tasks.md` prints nothing |
+| S-07.2.e1 | The two credential greps on `.archon/` print nothing |
+| S-07.3.e1 (static) | The four quoting greps print nothing |
+
+## Deviations
+
+| Plan said | Reality | Why | Contract affected |
+|---|---|---|---|
+| The MCP config's top-level key is expected to be `mcpServers`, and the `jq` line reads `.mcpServers \| keys` | The spike's file has no wrapper. Its top-level key is the server's name, `hyalos`, so the `jq` line is `jq -r 'keys \| join(",")'`, which prints `hyalos` | Copied from bot1's `~/projects/archon-spike/.archon/mcp/hyalos.json`, as the Contracts require | n |
+| Inputs read from the spike's file and Archon's CLI help | The `inputs:` declaration and the `$INPUTS.<name>` substitution are from the workflows bundled in bot1's Archon binary. The `--input` flag is from the CLI help. | The help shows how to supply an input, not how a workflow declares one. The bundled workflows show it without guessing. | n |
+| The spike's config runs `/home/chad/.local/bin/hyalos` with `mcp --base main` | The committed config runs `hyalos` from `PATH` with `mcp` | A committed file names no user's home. `--base` matters only to `start_job`. | n |
+
+## Decisions
+
+- The wait script parses the status with `python3`, as the spike's node did, since `jq` is not known to be on bot1.
+
+## Discoveries
+
+None yet.

@@ -10,7 +10,7 @@ Three kinds of step. Do each in your own terminal. Never give the driving agent 
 
 | Who | Steps |
 | --- | --- |
-| **The operator, decisions** (each asks for your passphrase and is signed by `operator.key`) | `hyalos policy approve` of a policy that permits `run_program`; `hyalos os sign <program>`; `hyalos cancel <task>` for a held run |
+| **The operator, decisions** (each asks for your passphrase and is signed by `operator.key`) | `hyalos policy approve` of a policy that permits `run_program`; `hyalos os sign <program>`; `hyalos cancel <task>` for a held run or a waiting agent-started task |
 | **The operator, setup and runs** (no decision) | building the install, `hyalos log backup`, writing `settings`, moving the `hyalos-spike` files, `hyalos os ledger init` and `public`, `hyalos os fetch`, `hyalos os run`, `hyalos os show` |
 | **The customer** | keeping a fresh canary pass on their notary, running the notary, `notary authorize` of the task `hyalos os fetch` printed, and verifying the record with their own `hyalos-verify` ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)) |
 
@@ -209,7 +209,7 @@ Each command below is run in your terminal from the repository root. **Decision*
    hyalos tasks
    ```
 
-   `os show` prints the task's status, each job's outcome and reason with `descriptor_held`, and the link: the task identity, the program, the record's SHA-256 and the link's outcome. The hash equals `sha256sum`'s. It never opens the record. `hyalos status` and `hyalos result` do not show a hyalOS task.
+   `os show` prints the task's status, each job's outcome and reason with `descriptor_held`, and the link: the task identity, the program, the record's SHA-256 and the link's outcome. The hash equals `sha256sum`'s. It never opens the record. `hyalos status` and `hyalos result` show an agent-started task (see [Tasks the agent starts](#tasks-the-agent-starts)), and `os show` stays the operator's command for any hyalOS task.
 
 6. **Customer.** The customer verifies the record with their own `hyalos-verify`, never one you hand them ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)). The record and its links are `<data>/hyalos-os/runs/<job id>/record` (with `record.salt` and `record.attest/` beside it) and `<config>/hyalos-ledger/ledger`:
 
@@ -218,6 +218,39 @@ Each command below is run in your terminal from the repository root. **Decision*
    ```
 
    `env -i` keeps every `HYALOS_TRUST_*` variable out. The verifier never needs the engine's `events.db`.
+
+## Tasks the agent starts
+
+The driving agent can start a task you set up, by name, instead of you running step 7 by hand ([ADR-0156](../adr/0156-an-agent-starts-a-hyalos-task-that-waits.md), [ADR-0158](../adr/0158-the-agent-hands-a-waiting-task-the-customers-authorisation.md), [ADR-0160](../adr/0160-the-agent-started-task-runs-once-signed-and-authorised.md)). Its tools and commands are in [mcp.md](mcp.md#hyalos-tasks-the-agent-starts). Steps 1 to 6 are the same, and so is the rule above: the agent never signs, cancels or authorises.
+
+### The task setup file
+
+For each task the agent may start, write `<config>/hyalos-os/tasks/<name>`. `<name>` is 1 to 32 characters of `a` to `z`, `0` to `9` and `-`. The file holds exactly one `guest <absolute path>` line, then one or more `file <absolute path>` lines, the whole files the connector embeds, in order. Every line ends in a newline, and no path holds `..`. It is not signed: what it names is checked when the program is signed and when the run is admitted. For the advisory-triage task:
+
+```
+mkdir -p -m 700 <config>/hyalos-os/tasks
+cd <config>/hyalos-os/tasks
+(umask 077 && printf 'guest %s\nfile %s\nfile %s\nfile %s\n' <repo>/spikes/438/guests/micropython.wasm <repo>/hyalos-os/tasks/advisories/contract <repo>/hyalos-os/tasks/advisories/sdk.py <repo>/hyalos-os/tasks/advisories/script.py > advisories)
+```
+
+The file must be a regular file you own, mode `600` or `400`, of at most 4,096 bytes. The guest and each whole file must be regular files you own, writable by no one else, and not symbolic links. The directory must be yours and writable by no one else. A name with no file is refused `os.task_unknown`, and any other fault `os.task_unusable`, before anything is fetched. No tool lists the names. Tell the agent which names it may start. For this setup, the one task name is `advisories`.
+
+`<install>` must hold `hyalos-task-start` beside `hyalos-source-osv` and `task-kernel` (step 1). The engine starts it to check the setup file and fetch.
+
+### The agent's path
+
+1. The agent starts the task with `start_os_task` or `hyalos start-os <name> <input-line>...`, giving the input lines (for `advisories`, the package lines). Hyalos fetches once and records `task.created`. The task waits, open, with no job. The reply gives the v1 task id, the hyalOS task identity and the program digest. Only one task per identity may wait at a time (`os.task_waiting`).
+2. The agent's user relays the task identity to the customer, who checks it and authorises it at their notary as in step 7.2.
+3. **Decision.** You sign the program the reply named, as in step 7.3.
+4. The agent hands over the customer's identifier with `pass_authorisation` or `hyalos pass-authorisation <task> <identifier>`. The first well-formed identifier kept stands.
+5. Once the program stands and the identifier is kept, the task's runner waits for the ledger, with no limit, and runs one job with no further command. The job has a fixed 30-minute deadline. A program you revoke before the job starts puts the task back to waiting on your signature. One you revoke after the job started ends the job `failed os.program_unsigned`. An agent-started job is never held.
+6. The agent reads the end with `job_status` or `hyalos status <task>`, and the result with `job_result` or `hyalos result <task>`. A succeeded run gives the record's SHA-256 and path, for the customer to verify as in step 7.6. `hyalos os show <task>` shows the task as it shows one you started.
+
+A run refused before its job started, for example inputs changed since the start (`os.inputs_changed`) or a policy that forbids the program, starts no job. The task ends, and the agent reads `ended failed (<reason>)`.
+
+**While a task waits.** Its runner holds `runs/task-<id>.lock`, so `hyalos log compact` and `hyalos log prune` refuse until the task ends: until it runs, the agent stops it, or you cancel it. While its program is still unsigned, you may end it with `hyalos cancel <task>` (a decision). After a reboot, a waiting task resumes on the next `hyalos mcp` start or the next status call that names it. The task waits again from where it was, and nothing is fetched again.
+
+**After the customer's `--again`.** A waiting task keeps the first identifier it was given, and the notary accepts only the newest round, so the run would be refused before any session. Cancel the task, or have the agent stop it, and have the agent start it again.
 
 ## What the notary checks, and what it does not
 
@@ -245,4 +278,7 @@ The job ends with a reason code in the log, never the monitor's text, which goes
 | `os.model_credential_refused` | The model credential is not one `attest` sends: measure it (step 4) |
 | `os.monitor_failed` | Read the monitor's output in your terminal: a notary that refused or could not be reached, a malformed transport key, or a bad bindings place. `NoAuthorisation` means the notary holds no authorisation for this run: a wrong identifier, an older round, or inputs other than the ones the customer authorised (ADR-0152) |
 | `os.deadline`, `run.interrupted` | The deadline passed or you stopped it; every process of the run was stopped |
-| `engine.restarted` | A run whose engine was killed was ended by the next `hyalos os run` |
+| `os.monitor_signalled` | The monitor was stopped by the engine's interrupt or deadline, or by a signal; its record is not linked |
+| `os.record_unreadable` | The monitor wrote a record the engine cannot read, so it is not linked. Read the run directory |
+| `engine.restarted` | A run whose engine was killed was ended by the next `hyalos os run`, or by an agent-started task's runner when it resumed |
+| `os.inputs_changed` | An agent-started task's waiting files no longer give the identity it was started with. The task ended with no job: have the agent start it again |

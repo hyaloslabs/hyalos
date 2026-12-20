@@ -1,0 +1,50 @@
+name: hyalos-os-task
+description: >
+  Starts the hyalOS advisory-triage task through Hyalos's MCP server, waits until it ends, and
+  reports its result. The task waits for the operator's signature and the customer's authorisation,
+  which no node here can give: the agent's user hands the customer's identifier over with the
+  hyalos-os-pass workflow. Nothing here decides. See docs/operations/archon.md.
+  Run with: archon workflow run hyalos-os-task
+provider: claude
+nodes:
+  - id: start
+    mcp: .archon/mcp/hyalos.json
+    allowed_tools: []
+    prompt: |
+      You can use only the Hyalos MCP tools (mcp__hyalos__*). Call mcp__hyalos__start_os_task
+      once, with task "advisories" and inputs set to these four lines, each one string, exactly as
+      written here and in this order:
+      npm lodash 4.17.20
+      npm minimist 1.2.5
+      PyPI jinja2 2.11.2
+      crates.io time 0.1.43
+      Do not call any other tool. Reply with the task id Hyalos answered, and repeat the hyalOS
+      task identity and the program it named, for the agent's user to relay and the operator to
+      sign.
+    output_format:
+      type: object
+      properties:
+        task: { type: string }
+        hyalos_task: { type: string }
+        program: { type: string }
+      required: [task, hyalos_task, program]
+
+  - id: wait
+    depends_on: [start]
+    # Above the script's 120 polls of 30 seconds, so the script's limit is what ends the wait.
+    timeout: 3900000
+    bash: |
+      # Archon shell-quotes a substituted value, so it is assigned unquoted.
+      task=$start.output.task
+      bash .archon/scripts/hyalos-wait.sh "$task"
+
+  - id: report
+    depends_on: [wait]
+    mcp: .archon/mcp/hyalos.json
+    allowed_tools: []
+    prompt: |
+      Hyalos task $start.output.task reached the status: $wait.output.
+      Call mcp__hyalos__job_result for that task, once, and no other tool. Report in a few lines
+      the outcome and the reason code, and, only when the outcome is succeeded, the hyalOS task
+      identity, the program, the record's SHA-256 and the record's path. Say that the run
+      succeeded only if job_result's outcome is succeeded. Quote no secrets; Hyalos returns none.
