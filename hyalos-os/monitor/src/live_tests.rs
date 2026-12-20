@@ -878,14 +878,12 @@ fn record_s_02_3_e2_a_missing_guest_file_prints_no_identity() {
 /// A tool that answers every call with one refusal word, as `ask` does. Like `ask` it reads the
 /// question first: one that left before the monitor wrote it would break the pipe.
 fn tool_saying(rig: &Rig, word: &str) -> Attest {
-    use std::os::unix::fs::PermissionsExt;
     let tool = rig.dir.join("says-one-word");
-    fs::write(
+    crate::bindings_tests::write_program(
         &tool,
-        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '{word}'\nexit 1\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '{word}'\nexit 1\n").as_bytes(),
+        0o700,
+    );
     Attest {
         tool: tool.display().to_string(),
         dir: format!("{}.attest", rig.record().display()),
@@ -1688,7 +1686,7 @@ fn connectors_s_03_6_monitor_a_failing_tool_is_started_once() {
 fn connectors_7_1_monitor_the_tool_has_no_core_file_and_a_failed_step_starts_nothing() {
     let bound = Bound::new("7-1");
     let (outcome, _, _) = github_run(&bound, RECEIPT, b"body");
-    assert!(outcome.is_ok());
+    assert_eq!(outcome.err(), None, "the first run");
     assert_eq!(bound.read_seen("core"), "0\n");
     // A descriptor this process holds open across `exec`, as a careless library might: the tool
     // must not have it. Its target is compared, since the tool's shell may reuse the number.
@@ -1708,7 +1706,7 @@ fn connectors_7_1_monitor_the_tool_has_no_core_file_and_a_failed_step_starts_not
     let tool = bound.prepare("[0]").unwrap();
     let (outcome, _, _) = effect_run(&bound, "[0]", 0, b"body", tool);
     drop(copy);
-    assert!(outcome.is_ok());
+    assert_eq!(outcome.err(), None, "the run with a leaked descriptor");
     assert!(!bound.read_seen("held").contains("leaked-file"));
     assert!(bound.read_seen("three").contains("github.token"));
     bound.github_tool(RECEIPT);
@@ -3462,7 +3460,7 @@ fn handed_ask(bound: &Bound) -> Reason {
         env = seen("ask-env"),
         args = seen("ask-args"),
     );
-    write_mode(&tool, script.as_bytes(), 0o700);
+    crate::bindings_tests::write_program(&tool, script.as_bytes(), 0o700);
     let model = bound.dir.join("model.key");
     write_mode(&model, MODEL_SECRET.as_bytes(), 0o600);
     let transport = bound.dir.join("transport.key");

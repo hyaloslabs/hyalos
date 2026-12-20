@@ -1,14 +1,16 @@
 //! Slice 7 of `docs/plans/hyalos-kernel-connectors`: the operator's bindings file and the bindings
 //! preflight, `bindings::prepare` (design §2.2, §2.3, §2.16 A4 to A6, A16). Each test works in a
-//! temporary home and tool directory of its own, and none starts a program, reads a real home or
-//! reaches a network.
+//! temporary home and tool directory of its own, and none starts a program (but the shell that
+//! writes a stand-in tool, [`write_program`]), reads a real home or reaches a network.
 
 use crate::bindings::{self, EffectTool, destination, effective_uid, parse};
 use hyalos_audit::Contract;
 use std::{
     env, fs,
+    io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 /// A made-up token. No test sends it anywhere.
@@ -31,6 +33,23 @@ pub(crate) fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
     let _ = fs::remove_file(path);
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Writes a program a test will start to `path`, mode `mode`. A shell of its own writes it, so no
+/// descriptor that wrote it is ever open in this process: a child another test forks at that
+/// moment cannot inherit one and still hold the file open for writing when the monitor starts it,
+/// which would refuse the start as busy (`ETXTBSY`, #615).
+pub(crate) fn write_program(path: &Path, bytes: &[u8], mode: u32) {
+    let _ = fs::remove_file(path);
+    let mut shell = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod \"$2\" \"$1\"", "sh"])
+        .arg(path)
+        .arg(format!("{mode:o}"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(shell.wait().unwrap().success(), "{}", path.display());
 }
 
 /// An operator's world of its own: a home holding the bindings directory, a directory for the
@@ -111,7 +130,7 @@ impl Bound {
     /// A stand-in tool of `name` in the tool directory: a shell script with this body, mode `0755`.
     pub(crate) fn tool(&self, name: &str, body: &str) {
         let script = format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n");
-        write_mode(&self.tools().join(name), script.as_bytes(), 0o755);
+        write_program(&self.tools().join(name), script.as_bytes(), 0o755);
     }
 
     /// Kind `0`'s stand-in. It notes each start, its arguments, its environment, its descriptor 3's
