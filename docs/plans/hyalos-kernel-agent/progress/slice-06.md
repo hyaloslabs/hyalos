@@ -34,7 +34,15 @@ I checked bot1 read-only over `ssh hivrr-bot` on 2026-12-20:
 
 **Canary:** the developer replaced the model credential on 2026-12-20, after `canary check` had got 401 on its control. `canary check` then passed ("the provider refused the forged body", exit 0), and `canary status` reads `fresh`. The notary was restarted under `setsid` after it was found to have exited with the ssh session that started it.
 
-**Waiting on:** the developer's proof run (issue the credential, the two workflows, sign, authorise). bot1 is ready for it.
+**First proof run, 2026-12-20: blocked on a code change.**
+- The developer issued the credential and launched `hyalos-os-task`. `start` returned task `165`, hyalOS task `78d440b0…267e` and program `b0fd2d81…42141`.
+- The program was already signed from 2026-12-06 (`os.already_signed`), and the customer authorised a new round with `--again`. The identifier went in through `hyalos-os-pass`, launched from a second checkout: "Task 165 keeps the customer's authorisation."
+- Job 166 ran: 17 answers were notarised. The customer's `hyalos-verify` passes the record (exit 0, `audit passed`, "all 17 answers were attested", "attempt 1 of at most 1 under this authorisation, 2 authorised earlier").
+- But the job ended `failed`, `os.monitor_failed`, and `report` said so.
+- `runs/task-165.log` holds the cause: `panicked at …/std/src/io/stdio.rs: failed printing to stdout: Broken pipe (os error 32)`.
+- Why: `hyalos run --mcp-start` writes `task <id>` to its stdout, the MCP server's pipe, and then runs the job in the same process with that stdout. The monitor inherits it (`os_launch::live` sets only stdin), and after the record is committed it prints `committed: …` with `println!` (`hyalos-os/monitor/src/main.rs:939`). By then the `start` node's `hyalos mcp` has exited, so the pipe is closed, the print panics, and the monitor exits 101.
+- Slice 5's tests did not catch it: their stub monitor prints nothing, and the server stays up while they run.
+- Stop condition: "Stop if the proof needs a code change."
 
 ## Preflight
 
