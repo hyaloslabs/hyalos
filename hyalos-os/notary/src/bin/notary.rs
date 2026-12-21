@@ -1078,8 +1078,10 @@ fn signing_key(path: &Path, may_make: bool) -> Result<([u8; 32], String)> {
 }
 
 /// The customer's action when a supervised start finds the enrolment incomplete. A new key would
-/// not be the one the operator and the records pin, so the notary never makes one itself.
-const RESTORE: &str = "Restore the directory from your backup, or enrol a new notary in a new directory in the foreground, without --existing, and give the operator its new keys";
+/// not be the one the operator and the records pin, so the notary never makes one itself. Only a
+/// backup newer than the last session is safe: the run sequences count what was spent, so an older
+/// copy hands back spent attempts and numbers already used.
+const RESTORE: &str = "Restore the whole directory from a backup taken with the notary stopped after its last session; an older backup hands back spent attempts and reuses run numbers. Without one, enrol a new notary in a new directory in the foreground, without --existing, and give the operator its new keys";
 
 /// The refusal of a supervised start that finds a file of the enrolment missing.
 fn missing(what: &str, file: &str) -> String {
@@ -1319,14 +1321,26 @@ fn report(mut args: impl Iterator<Item = String>) -> Result<()> {
 async fn run() -> Result<()> {
     let start = arguments()?;
     // Before the directory, its locks or any file is made, so a refusal leaves it as it was.
+    // Under `--existing` the directory is never made: one removed since the check is a refusal.
     if start.existing {
         existing_state(&start.dir)?;
+    } else {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&start.dir)
+            .context("cannot use the notary's directory")?;
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&start.dir)
-        .context("cannot use the notary's directory")?;
+    // Under `--existing` both keys are read first, so a key it cannot use refuses the start before
+    // a lock is made or the sequences are touched, even a version 1 file that would be rewritten.
+    let existing_keys = if start.existing {
+        let signing_pair = signing_key(&start.dir.join("signing.key"), false)?;
+        let der = link::read_private(&start.dir.join("transport.key"), 4096)?
+            .with_context(|| missing("the transport key", "transport.key"))?;
+        Some((signing_pair, Identity::from_der(der)?))
+    } else {
+        None
+    };
     // Two notaries on one directory would each hand out the same numbers. Held until exit.
     let lock = fs::OpenOptions::new()
         .write(true)
@@ -1355,13 +1369,12 @@ async fn run() -> Result<()> {
         !start.existing,
     )?;
     drop(authorising);
-    let (key, signing_public) = signing_key(&signing, !start.existing)?;
-    let transport = if start.existing {
-        let der = link::read_private(&start.dir.join("transport.key"), 4096)?
-            .with_context(|| missing("the transport key", "transport.key"))?;
-        Identity::from_der(der)?
-    } else {
-        Identity::make_or_load(&start.dir.join("transport.key"))?
+    let ((key, signing_public), transport) = match existing_keys {
+        Some(keys) => keys,
+        None => (
+            signing_key(&signing, true)?,
+            Identity::make_or_load(&start.dir.join("transport.key"))?,
+        ),
     };
     let mut roots = RootCertStore::mozilla();
     for file in &start.roots {

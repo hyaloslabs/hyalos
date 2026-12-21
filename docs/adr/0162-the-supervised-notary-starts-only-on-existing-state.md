@@ -33,11 +33,13 @@ a unit condition that a supervisor or an edit can drop.
 - **What it requires.** Before it makes the directory, takes its locks or opens any file, it checks
   that the directory exists and that `signing.key`, `transport.key` and `sequences` are each
   there as a regular file. When one is missing, it exits nonzero, saying which file is missing and
-  what the customer can do: restore the directory from their backup, or enrol a new notary in a new
-  directory in the foreground and give the operator its new keys. It writes nothing.
-- **The loaders refuse too.** With `--existing`, the signing key reader and the transport key
-  reader make no key, and the run sequences loader makes no file. So a file removed between the
-  check and the load is still not made again.
+  what the customer can do: restore the whole directory from a backup taken with the notary stopped
+  after its last session, or enrol a new notary in a new directory in the foreground and give the
+  operator its new keys. It writes nothing.
+- **The loaders refuse too.** With `--existing`, the directory is never made, both keys are read
+  before a lock is taken or the run sequences are opened, the key readers make no key, and the run
+  sequences loader makes no file. So a file removed between the check and the load is still not
+  made again, and a key it cannot use refuses the start before anything is written.
 - **Everything else is unchanged.** A file that is present is checked as before: a key that others
   can read, a link, a sequences file this program would not have written. A version 1 sequences
   file is still rewritten as version 2 at start. The record, the link between the operator and the
@@ -59,7 +61,10 @@ a unit condition that a supervisor or an edit can drop.
   it in a private directory and records the public keys it prints before enabling the units.
 - A start with `--existing` cannot repair a lost directory. That is deliberate: the run sequences
   hold what has been spent, and making them again would hand back spent tickets. Recovery from a
-  lost or damaged directory is the customer's, from their own backup.
+  lost or damaged directory is the customer's, from their own backup, and only a backup taken with
+  the notary stopped after its last session is safe. An older one hands back spent attempts and
+  reuses run numbers, which no start can detect, so the refusal and the guide say so, and the
+  guide has the customer back up again after each authorisation and each batch of runs.
 - This guards against state lost by accident across a clean restart. It does not protect the state
   from someone who can write the customer's directory: the notary is the customer's own program
   (ADR-0153), and its directory is theirs to keep.

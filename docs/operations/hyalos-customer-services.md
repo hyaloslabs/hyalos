@@ -21,6 +21,17 @@ issue budget.
   authorisations, the canary state and the session lines.
 - Your provider credential in a file outside that directory, owned by the account with mode `0600`,
   for example `/etc/hyalos-canary/credential`. Only `canary check` reads it.
+
+Make the account and both directories once:
+
+```bash
+sudo useradd --system --home-dir /var/lib/hyalos-notary --shell /usr/sbin/nologin hyalos-customer
+sudo install -d -o hyalos-customer -g hyalos-customer -m 0700 /var/lib/hyalos-notary
+sudo install -d -o hyalos-customer -g hyalos-customer -m 0700 /etc/hyalos-canary
+```
+
+Then put your credential in `/etc/hyalos-canary/credential` yourself, owned by `hyalos-customer`
+with mode `0600`.
 - The operator's transport public key, the hex `attest link-key` printed for them, and the address
   the notary will listen on (`<host>:<port>`), which the operator puts in `notary_address`.
 
@@ -41,6 +52,12 @@ with. Then stop it with Ctrl-C.
 
 Back up the directory, privately, before you go on. It is the only copy of your keys and of what
 has been spent. The units cannot rebuild it, and neither can the operator.
+
+A backup is safe to restore only while it is newer than the notary's last session. The run
+sequences count what each authorisation has spent, so an older copy hands back attempts already
+spent and reuses run numbers. Take a new backup with the notary stopped
+(`sudo systemctl stop hyalos-notary.service` once it is supervised) after each authorisation and
+after each batch of runs, and keep only the newest.
 
 ## 2. Check the canary by hand
 
@@ -128,7 +145,12 @@ These are never in a unit. Run them yourself, as the service account, while the 
 refused: --existing: the transport key (transport.key) is missing from the notary's directory, so nothing was started or written. ...
 ```
 
-Restore the directory from your backup, then:
+If the whole directory is missing, systemd cannot set up the service's file access and the notary
+never runs: the status shows `226/NAMESPACE` instead of this line. Either way the service stops
+after five tries and makes nothing.
+
+Restore the whole directory from a backup taken with the notary stopped after its last session,
+then:
 
 ```bash
 sudo systemctl reset-failed hyalos-notary.service
@@ -136,8 +158,10 @@ sudo systemctl start hyalos-notary.service
 ```
 
 Never start the notary without `--existing` on that directory to get it running: that start makes a
-new key, which the operator's pins and your records do not name. If the backup is lost, enrol a new
-notary in a new directory (step 1) and give the operator its new keys.
+new key, which the operator's pins and your records do not name. Never restore an older backup
+either: it hands back spent attempts. If you have no backup newer than the last session, enrol a
+new notary in a new directory (step 1), give the operator its new keys, and tell them the old
+notary's attempts may have been spent.
 
 ## Replacing the units or the programs, and going back
 

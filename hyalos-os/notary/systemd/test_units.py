@@ -149,10 +149,21 @@ def test_rendered_units():
         numbers = [value or "" for value in (burst, interval, pause)]
         check(all(value.isdigit() for value in numbers), "the start limit is not in seconds")
         if all(value.isdigit() for value in numbers):
+            # A burst or an interval of 0 turns systemd's start limit off.
+            check(
+                int(numbers[0]) >= 1 and int(numbers[1]) >= 1,
+                "the notary's start limit is turned off",
+            )
             check(
                 int(numbers[0]) * int(numbers[2]) < int(numbers[1]),
                 "the notary's restarts never reach the start limit",
             )
+        for section, settings in notary.items():
+            for key, _ in settings:
+                check(
+                    not key.startswith("StartLimit") or section == "Unit",
+                    f"the notary sets {key} in [{section}], which overrides [Unit]",
+                )
         check(
             values(notary, "Install", "WantedBy") == ["multi-user.target"],
             "the notary is not started at boot",

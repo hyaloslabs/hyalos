@@ -1483,8 +1483,12 @@ fn existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_not
             said.contains(&format!("{what} ({file}) is missing")),
             "{said}"
         );
+        // Only a backup newer than the last session is safe: an older one hands back spent
+        // attempts (the review of #660).
         assert!(
-            said.contains("Restore the directory from your backup"),
+            said.contains(
+                "Restore the whole directory from a backup taken with the notary stopped after its last session; an older backup hands back spent attempts and reuses run numbers"
+            ),
             "{said}"
         );
         assert_eq!(
@@ -1619,4 +1623,49 @@ fn existing_s_04_2_e2_a_supervised_notary_without_its_canary_state_refuses_until
     );
     write_canary(&rig.notary.dir, "passed", unix_now());
     assert_eq!(said(&rig.ask("one.presentation", INTENT, 0))["sequence"], 0);
+}
+
+/// ADR-0162: under `--existing` both keys are read before anything else is opened. A key it cannot
+/// use refuses the start before a lock is made and before a version 1 run sequences file, which a
+/// start rewrites as version 2, is touched (the review of #660).
+#[test]
+fn existing_an_unusable_key_refuses_before_a_lock_or_the_sequences_are_touched() {
+    let scratch = Scratch::new("existing-unusable");
+    let operator = fake_operator_public(&scratch.0);
+    let root = scratch.0.join("no-root.der");
+    std::fs::write(&root, b"").unwrap();
+    let enrolled = scratch.0.join("notary");
+    drop(try_notary(&enrolled, &operator, &root).expect("the enrolment did not start"));
+    let spoilt: [(&str, fn(&Path), &str); 2] = [
+        (
+            "open",
+            |dir| {
+                let key = dir.join("signing.key");
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            },
+            "access is too open",
+        ),
+        (
+            "garbled",
+            |dir| std::fs::write(dir.join("transport.key"), b"not a key").unwrap(),
+            "cannot use a transport key",
+        ),
+    ];
+    for (label, spoil, refusal) in spoilt {
+        let copy = scratch.0.join(label);
+        copy_dir(&enrolled, &copy);
+        for lock in ["lock", "authorisations.lock"] {
+            let _ = std::fs::remove_file(copy.join(lock));
+        }
+        std::fs::write(copy.join("sequences"), "hyalos.sequences/1\nend 0\n").unwrap();
+        spoil(&copy);
+        let before = snapshot(&copy);
+        let said = existing_refusal(&copy, &operator);
+        assert!(said.contains(refusal), "{label}: {said}");
+        assert_eq!(
+            snapshot(&copy),
+            before,
+            "{label}: the refused start changed the copy"
+        );
+    }
 }
