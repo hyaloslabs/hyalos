@@ -12,7 +12,7 @@ Three kinds of step. Do each in your own terminal. Never give the driving agent 
 | --- | --- |
 | **The operator, decisions** (each asks for your passphrase and is signed by `operator.key`) | `hyalos policy approve` of a policy that permits `run_program`; `hyalos os sign <program>`; `hyalos cancel <task>` for a held run or a waiting agent-started task |
 | **The operator, setup and runs** (no decision) | building the install, `hyalos log backup`, writing `settings`, moving the `hyalos-spike` files, `hyalos os ledger init` and `public`, `hyalos os fetch`, `hyalos os run`, `hyalos os show` |
-| **The customer** | keeping a fresh canary pass on their notary, running the notary, `notary authorize` of the task `hyalos os fetch` printed, and verifying the record with their own `hyalos-verify` ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)) |
+| **The customer** | keeping a fresh canary pass on their notary, running the notary (on Linux, under systemd: [hyalos-customer-services.md](hyalos-customer-services.md)), `notary authorize` of the task `hyalos os fetch` printed, and verifying the record with their own `hyalos-verify` ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)) |
 
 When no outside customer is available, the operator may run the notary and authorise as the customer. The record then shows the mechanism, not independence, and its evidence must say so.
 

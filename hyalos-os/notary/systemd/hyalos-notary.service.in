@@ -1,0 +1,37 @@
+# The customer's notary under systemd (ADR-0162, docs/operations/hyalos-customer-services.md).
+# render.py fills every placeholder and refuses a relative path; edit the template, not a rendered copy.
+#
+# It runs `notary --existing`: the start reopens the signing key, the transport key and the run
+# sequences the customer's one foreground enrolment made, and refuses, writing nothing, when one is
+# missing. So a restart can only reopen the same state. After five refused starts in ten minutes
+# systemd stops trying, and the customer decides what to restore. It never authorises, resets the
+# canary or issues budget: those stay the customer's commands, run by hand.
+[Unit]
+Description=hyalOS notary (the customer's)
+Documentation=https://github.com/hyaloslabs/hyalos/blob/main/docs/operations/hyalos-customer-services.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=@USER@
+Group=@GROUP@
+ExecStart=@NOTARY@ --existing --listen @LISTEN@ --dir @DIR@ --operator-transport-public @OPERATOR_TRANSPORT_PUBLIC@
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@DIR@
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

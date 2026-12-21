@@ -7,7 +7,12 @@
 //! task the customer authorised (ADR-0152).
 //!
 //! `notary --listen <address> --dir <directory> --operator-transport-public <hex>
-//!  [--approved-server <name>] [--root <DER file>]... [--stop-on-stdin-close]`
+//!  [--approved-server <name>] [--root <DER file>]... [--stop-on-stdin-close] [--existing]`
+//!
+//! A start without `--existing` is the customer's one enrolment, in the foreground: it makes the
+//! signing key, the transport key and the run sequences where they are absent. A start with
+//! `--existing`, as the supervised service runs it, makes none of them: when one is missing it exits
+//! nonzero, naming the customer's action, before it writes anything (ADR-0162).
 //!
 //! `notary report --dir <directory> [--wall <file>] [--real-wall <file>]` reads what a serving
 //! notary recorded and measures nothing itself. Each wall-time file holds one call's seconds per
@@ -173,12 +178,15 @@ impl Sequences {
     /// Anything in the file this program would not have written is a refusal to start. So is a
     /// missing file once a signing key exists: starting empty would reuse every run's numbers.
     /// A version 1 file is rewritten as version 2 here, before anything is served.
-    fn load(path: PathBuf, key_exists: bool) -> Result<Self> {
+    /// `may_make` is false under `--existing`, which never makes a missing file (ADR-0162).
+    fn load(path: PathBuf, key_exists: bool, may_make: bool) -> Result<Self> {
         let unreadable = "the run sequences cannot be read";
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !key_exists => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !key_exists && may_make =>
+            {
                 ensure!(authorisation_names(&dir)?.is_empty(), "{unreadable}");
                 let fresh = Self {
                     path,
@@ -1046,12 +1054,14 @@ impl Notary {
     }
 }
 
-/// The notary's signing key: made once, readable by its owner only.
-fn signing_key(path: &Path) -> Result<([u8; 32], String)> {
+/// The notary's signing key: made once, readable by its owner only. `may_make` is false under
+/// `--existing`, which never makes one (ADR-0162).
+fn signing_key(path: &Path, may_make: bool) -> Result<([u8; 32], String)> {
     let key: [u8; 32] = match link::read_private(path, 32)? {
         Some(bytes) => bytes
             .try_into()
             .map_err(|_| anyhow!("cannot use the signing key file"))?,
+        None if !may_make => bail!("{}", missing("the signing key", "signing.key")),
         None => {
             let mut key = [0u8; 32];
             fs::File::open("/dev/urandom")
@@ -1067,6 +1077,43 @@ fn signing_key(path: &Path) -> Result<([u8; 32], String)> {
     Ok((key, public))
 }
 
+/// The customer's action when a supervised start finds the enrolment incomplete. A new key would
+/// not be the one the operator and the records pin, so the notary never makes one itself.
+const RESTORE: &str = "Restore the directory from your backup, or enrol a new notary in a new directory in the foreground, without --existing, and give the operator its new keys";
+
+/// The refusal of a supervised start that finds a file of the enrolment missing.
+fn missing(what: &str, file: &str) -> String {
+    format!(
+        "--existing: {what} ({file}) is missing from the notary's directory, so nothing was started or written. {RESTORE}"
+    )
+}
+
+/// What `--existing` requires before anything is made or opened: the directory, and the three
+/// files of the enrolment as regular files. The loaders refuse to make them too, so a file removed
+/// after this check is still not made again.
+fn existing_state(dir: &Path) -> Result<()> {
+    ensure!(
+        fs::metadata(dir).is_ok_and(|found| found.is_dir()),
+        "--existing: the notary's directory is missing, so nothing was started or written. {RESTORE}"
+    );
+    for (what, file) in [
+        ("the signing key", "signing.key"),
+        ("the transport key", "transport.key"),
+        ("the run sequences file", "sequences"),
+    ] {
+        match fs::symlink_metadata(dir.join(file)) {
+            Ok(found) if found.file_type().is_file() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                bail!("{}", missing(what, file))
+            }
+            _ => bail!(
+                "--existing: {what} ({file}) is not a regular file, so nothing was started or written. {RESTORE}"
+            ),
+        }
+    }
+    Ok(())
+}
+
 struct Start {
     listen: String,
     dir: PathBuf,
@@ -1074,12 +1121,13 @@ struct Start {
     approved: String,
     roots: Vec<PathBuf>,
     stop_on_stdin_close: bool,
+    existing: bool,
 }
 
 fn arguments() -> Result<Start> {
-    let usage = "usage: notary --listen <address> --dir <directory> --operator-transport-public <hex> [--approved-server <name>] [--root <DER file>]... [--stop-on-stdin-close]";
-    let (mut listen, mut dir, mut operator, mut approved, mut roots, mut stop) =
-        (None, None, None, None, Vec::new(), false);
+    let usage = "usage: notary --listen <address> --dir <directory> --operator-transport-public <hex> [--approved-server <name>] [--root <DER file>]... [--stop-on-stdin-close] [--existing]";
+    let (mut listen, mut dir, mut operator, mut approved, mut roots, mut stop, mut existing) =
+        (None, None, None, None, Vec::new(), false, false);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -1089,6 +1137,7 @@ fn arguments() -> Result<Start> {
             "--approved-server" => approved = Some(args.next().context(usage)?),
             "--root" => roots.push(PathBuf::from(args.next().context(usage)?)),
             "--stop-on-stdin-close" => stop = true,
+            "--existing" => existing = true,
             _ => bail!("{usage}"),
         }
     }
@@ -1099,6 +1148,7 @@ fn arguments() -> Result<Start> {
         approved: approved.unwrap_or_else(|| SERVER.to_string()),
         roots,
         stop_on_stdin_close: stop,
+        existing,
     })
 }
 
@@ -1268,6 +1318,10 @@ fn report(mut args: impl Iterator<Item = String>) -> Result<()> {
 
 async fn run() -> Result<()> {
     let start = arguments()?;
+    // Before the directory, its locks or any file is made, so a refusal leaves it as it was.
+    if start.existing {
+        existing_state(&start.dir)?;
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1298,10 +1352,17 @@ async fn run() -> Result<()> {
     let sequences = Sequences::load(
         start.dir.join("sequences"),
         signing.symlink_metadata().is_ok(),
+        !start.existing,
     )?;
     drop(authorising);
-    let (key, signing_public) = signing_key(&signing)?;
-    let transport = Identity::make_or_load(&start.dir.join("transport.key"))?;
+    let (key, signing_public) = signing_key(&signing, !start.existing)?;
+    let transport = if start.existing {
+        let der = link::read_private(&start.dir.join("transport.key"), 4096)?
+            .with_context(|| missing("the transport key", "transport.key"))?;
+        Identity::from_der(der)?
+    } else {
+        Identity::make_or_load(&start.dir.join("transport.key"))?
+    };
     let mut roots = RootCertStore::mozilla();
     for file in &start.roots {
         roots.roots.push(CertificateDer(

@@ -2,6 +2,23 @@
 
 The changes a customer running a notary must act on, newest first.
 
+## Unreleased: a supervised notary starts only on existing state (ADR-0162)
+
+`notary` takes a new option, `--existing`. With it, a start makes no signing key, no transport key
+and no run sequences file: when one is missing it exits nonzero, naming the file and what to do,
+and writes nothing. A start without it is unchanged, and so are the release string, the link and
+the record, so the operator's tools are unaffected.
+
+`hyalos-os/notary/systemd/` holds systemd units that run `notary --existing` and restart it on
+failure, and a timer that runs `canary check` every 12 hours
+([hyalos-customer-services.md](../docs/operations/hyalos-customer-services.md)).
+
+What to do:
+
+1. Nothing, if you start the notary by hand. Keep starting it as before.
+2. To supervise it on Linux, enrol once in the foreground as before, then follow the guide. Never
+   enable the units on a directory that has not been enrolled: they will refuse to start, by design.
+
 ## Unreleased: the notary and the canary build from their own crate (ADR-0153)
 
 The `notary` and `canary` programs moved out of the `attest` crate into a crate of their own,

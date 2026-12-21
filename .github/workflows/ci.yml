@@ -138,6 +138,12 @@ jobs:
         run: |
           python3 -I hyalos-os/generate/generate.py --check hyalos-os/tasks/count/contract hyalos-os/tasks/count/sdk.py
           python3 -I hyalos-os/tasks/count/test_count.py
+      # The customer's notary and canary units as render.py renders them: absolute paths, the
+      # notary's `--existing` start, a restart limit, the 12-hour check, and never an authorisation
+      # or a reset (Slice 4 of docs/plans/hyalos-preview, ADR-0162). Python and systemd-analyze
+      # only; it starts no service.
+      - name: The customer's notary and canary units
+        run: python3 -I hyalos-os/notary/systemd/test_units.py
       - name: Security pages cite code that exists (#333)
         run: cargo xtask docs
 
