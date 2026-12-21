@@ -1342,7 +1342,9 @@ type Entry = (String, u32, std::time::SystemTime, Option<Vec<u8>>);
 /// The action a refusal names for a missing key, and for missing run sequences.
 const KEY_ACTION: &str =
     "Put back that one file from any backup of this directory and leave every other file as it is";
-const SEQUENCES_ACTION: &str = "Put it back only from a backup taken with the notary stopped after its last session, the time on the last line of sessions.log; an older one hands back spent attempts and reuses run numbers";
+const SEQUENCES_ACTION: &str = "Put it back only from a backup taken with the notary stopped, if the notary has not been started since; any other copy may hand back spent attempts and reuse run numbers";
+/// The way out a refusal names when no safe copy is at hand.
+const NEW_NOTARY: &str = "enrol a new notary in a new directory in the foreground, without --existing, give the operator its new keys, and tell them the old notary's attempts may have been spent";
 
 /// Every entry under `dir` with its mode, its time and, for a file, its bytes, so a refused start
 /// can be shown to have made, removed or rewritten nothing. A directory's time changes when an
@@ -1503,6 +1505,7 @@ fn existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_not
             KEY_ACTION
         };
         assert!(!said.contains(other), "{file}: {said}");
+        assert!(said.contains(NEW_NOTARY), "{file}: {said}");
         assert_eq!(
             snapshot(&copy),
             before,
@@ -1522,8 +1525,12 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
     assert!(said.contains("the notary's directory is missing"), "{said}");
     assert!(
         said.contains(
-            "restore the whole directory only from a backup taken with the notary stopped after its last session"
+            "restore the whole directory only from a backup taken with the notary stopped, if the notary has not been started since"
         ),
+        "{said}"
+    );
+    assert!(
+        said.contains("then run canary reset and a passing canary check before the notary starts"),
         "{said}"
     );
     assert!(!never.exists(), "it made the directory");
@@ -1558,12 +1565,13 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
     assert_eq!(snapshot(&linked), before, "it wrote beside a linked key");
 
     // A file the service's account cannot look at is a matter of owner and mode, never a restore.
-    // Root reads through the mode, so the case is left out there.
+    // A directory of mode 0600 can be listed but nothing in it looked at. Root looks through the
+    // mode, so there the case is left out, and says so.
     let shut = scratch.0.join("shut");
     copy_dir(&enrolled, &shut);
     let before = snapshot(&shut);
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
-    if std::fs::read_dir(&shut).is_err() {
+    if std::fs::symlink_metadata(shut.join("signing.key")).is_err() {
         let said = existing_refusal(&shut, &operator);
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
@@ -1579,6 +1587,7 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
         );
     } else {
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("existing: the cannot-be-read case is left out: this test runs as root");
     }
 }
 

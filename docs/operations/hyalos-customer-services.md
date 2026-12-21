@@ -55,13 +55,13 @@ with. Then stop it with Ctrl-C.
 Back up the directory, privately, before you go on. It is the only copy of your keys and of what
 has been spent. The units cannot rebuild it, and neither can the operator.
 
-The two keys never change after enrolment, so any backup holds them. Everything else does change,
-and the run sequences count what each authorisation has spent: a copy of them, or of the whole
-directory, is safe to restore only while it is newer than the notary's last session, which is the
-time on the last line of `sessions.log`. An older copy hands back attempts already spent and reuses
-run numbers. Take a new backup with the notary stopped (`sudo systemctl stop hyalos-notary.service`
-once it is supervised) after each authorisation and after each batch of runs, and keep only the
-newest.
+The two keys never change after enrolment, so any backup holds them, and a lost key can always come
+back from it. The run sequences are different: they count what each authorisation has spent, and a
+session spends before it writes its line in `sessions.log`, so no file dates the last spend. A copy
+of the run sequences, or of the whole directory, is safe to restore only if it was taken with the
+notary stopped and the notary has not been started since. Any other copy may hand back attempts
+already spent and reuse run numbers. In practice, once the notary has served, a lost run sequences
+file means a new enrolment.
 
 ## 2. Check the canary by hand
 
@@ -160,8 +160,8 @@ What to put back depends on what the line names, and only that:
 | The line names | Put back |
 |---|---|
 | `signing.key` or `transport.key` | That one file, from any backup of this directory. Leave every other file as it is: the keys never change, and the live run sequences are newer than any backup |
-| `sequences`, or the directory | The file, or the whole directory, only from a backup taken with the notary stopped after its last session |
-| A file that `cannot be read` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
+| `sequences`, or the directory | The file, or the whole directory, only from a backup taken with the notary stopped, if the notary has not been started since. After a whole directory, also run `canary reset` and a passing `canary check` before you start the service: the restored canary state can be a pass from before a latch |
+| `--existing: … cannot be read` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
 
 Then:
 
@@ -171,10 +171,10 @@ sudo systemctl start hyalos-notary.service
 ```
 
 Never start the notary without `--existing` on that directory to get it running: that start makes a
-new key, which the operator's pins and your records do not name. Never restore older run
-sequences, alone or in a whole directory: they hand back spent attempts. If you need them and have
-no backup newer than the last session, enrol a new notary in a new directory (step 1), give the
-operator its new keys, and tell them the old notary's attempts may have been spent.
+new key, which the operator's pins and your records do not name. Never restore run sequences from
+a copy taken before the notary last started, alone or in a whole directory: they may hand back spent
+attempts. Without a safe copy, enrol a new notary in a new directory (step 1), give the operator its
+new keys, and tell them the old notary's attempts may have been spent.
 
 ## Replacing the units or the programs, and going back
 

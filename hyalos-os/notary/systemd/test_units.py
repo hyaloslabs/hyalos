@@ -46,6 +46,20 @@ SANDBOX = [
     "ProtectKernelTunables", "ProtectKernelModules", "ProtectControlGroups", "RestrictSUIDSGID",
     "LockPersonality",
 ]
+# The sandbox's values, the same in both services (the review of #660 found `ProtectSystem=false`
+# passing). ReadWritePaths is checked against the notary's directory below.
+SANDBOX_VALUES = {
+    "UMask": "0077",
+    "NoNewPrivileges": "yes",
+    "PrivateTmp": "yes",
+    "ProtectSystem": "strict",
+    "ProtectHome": "read-only",
+    "ProtectKernelTunables": "yes",
+    "ProtectKernelModules": "yes",
+    "ProtectControlGroups": "yes",
+    "RestrictSUIDSGID": "yes",
+    "LockPersonality": "yes",
+}
 SETTINGS = {
     "hyalos-notary.service": {
         "Unit": ["Description", "Documentation", "Wants", "After", "StartLimitIntervalSec",
@@ -160,8 +174,8 @@ def test_rendered_units():
                 )
             check(one(unit, "Service", "User", name) == GOOD["user"], f"{name}: User")
             check(one(unit, "Service", "Group", name) == GOOD["user"], f"{name}: Group")
-            check(one(unit, "Service", "UMask", name) == "0077", f"{name}: UMask")
-            check(one(unit, "Service", "NoNewPrivileges", name) == "yes", f"{name}: privileges")
+            for key, value in SANDBOX_VALUES.items():
+                check(one(unit, "Service", key, name) == value, f"{name}: {key} is not {value}")
             check(
                 one(unit, "Service", "ReadWritePaths", name) == GOOD["dir"],
                 f"{name} may write somewhere other than the notary's directory",

@@ -116,6 +116,8 @@ def write(out, rendered):
             descriptor = os.open(
                 os.path.join(staging, unit), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644
             )
+            # The mode is set, not left to the umask: systemd units are 0644.
+            os.fchmod(descriptor, 0o644)
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
                 file.write(text)
         os.rename(staging, out)

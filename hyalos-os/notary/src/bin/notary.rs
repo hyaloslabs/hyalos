@@ -1081,19 +1081,21 @@ fn signing_key(path: &Path, may_make: bool) -> Result<([u8; 32], String)> {
 /// operator and the records pin, so the notary never makes one itself.
 const NEW_NOTARY: &str = "Without such a backup, enrol a new notary in a new directory in the foreground, without --existing, give the operator its new keys, and tell them the old notary's attempts may have been spent";
 
+/// What makes a copy of the run sequences safe. They count what each authorisation spent, and a
+/// session spends before it writes its line, so no file in the directory dates the last spend: only
+/// a copy taken while the notary was stopped, with no start since, holds every spend. An older one
+/// hands back spent attempts and reuses run numbers (the reviews of #660).
+const SAFE_COPY: &str = "only from a backup taken with the notary stopped, if the notary has not been started since; any other copy may hand back spent attempts and reuse run numbers";
+
 /// The customer's action for a missing or unusable file of the enrolment. The keys never change
-/// after enrolment, so that one file from any backup is safe, and nothing else is touched. The run
-/// sequences count what each authorisation spent, so only a copy newer than the last session is
-/// safe: an older one hands back spent attempts and reuses run numbers (the review of #660).
+/// after enrolment, so that one file from any backup is safe, and nothing else is touched.
 fn action(file: &str) -> String {
     if file.ends_with(".key") {
         format!(
             "Put back that one file from any backup of this directory and leave every other file as it is: the keys never change after enrolment. {NEW_NOTARY}"
         )
     } else {
-        format!(
-            "Put it back only from a backup taken with the notary stopped after its last session, the time on the last line of sessions.log; an older one hands back spent attempts and reuses run numbers. {NEW_NOTARY}"
-        )
+        format!("Put it back {SAFE_COPY}. {NEW_NOTARY}")
     }
 }
 
@@ -1112,7 +1114,7 @@ fn missing(what: &str, file: &str) -> String {
 fn existing_state(dir: &Path) -> Result<()> {
     ensure!(
         fs::metadata(dir).is_ok_and(|found| found.is_dir()),
-        "--existing: the notary's directory is missing or cannot be read, so nothing was started or written. If it is gone, restore the whole directory only from a backup taken with the notary stopped after its last session; an older one hands back spent attempts and reuses run numbers. {NEW_NOTARY}"
+        "--existing: the notary's directory is missing or cannot be read, so nothing was started or written. If it is gone, restore the whole directory {SAFE_COPY}, then run canary reset and a passing canary check before the notary starts, since a restored pass can predate a latch. {NEW_NOTARY}"
     );
     for (what, file) in [
         ("the signing key", "signing.key"),
