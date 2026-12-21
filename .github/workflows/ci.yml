@@ -131,6 +131,13 @@ jobs:
       # run in the hyalos-os job.
       - name: The preview's build and check
         run: python3 -I preview/test_build.py
+      # The second bounded task, tested offline: its SDK is the one its contract generates, and the
+      # harness, which takes every limit from the generator's parse, runs its fixtures (Slice 6 of
+      # docs/plans/hyalos-preview). Python only, no network.
+      - name: The record counter's SDK and local harness
+        run: |
+          python3 -I hyalos-os/generate/generate.py --check hyalos-os/tasks/count/contract hyalos-os/tasks/count/sdk.py
+          python3 -I hyalos-os/tasks/count/test_count.py
       - name: Security pages cite code that exists (#333)
         run: cargo xtask docs
 
