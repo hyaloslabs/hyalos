@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -38,10 +39,10 @@ POLICY = ('// mine\npermit (principal, action == Action::"run_program", resource
 SECRET = "SECRET-NEVER-PRINTED"
 
 # Every stub program: it logs how it was started, then answers as `answers/<program> <words>` says:
-# an exit code on the first line, and what to print after it. The engine's log is a file holding its
-# head, so a backup is a copy of it.
+# an exit code on the first line, and what to print after it. The engine's log has the real one's
+# `events` and `anchors` columns the gate reads, and a table of the stub's own holding its head.
 STUB = r'''#!{python}
-import json, os, sys, time
+import json, os, shutil, sqlite3, sys, time
 from pathlib import Path
 home, name, args = Path({home!r}), {name!r}, sys.argv[1:]
 fed = sys.stdin.read()
@@ -59,14 +60,36 @@ if answer.exists():
 if name.startswith("hyalos") and args[:1] == ["log"]:
     opt = dict(zip(args, args[1:]))
     db = Path(opt.get("--db", os.environ["HYALOS_DATA_DIR"] + "/events.db"))
+    def head(path):
+        return sqlite3.connect(f"file:{{path}}?mode=ro", uri=True).execute(
+            "SELECT head FROM stub").fetchone()[0]
     if args[1] == "restore":
-        if db.exists() or Path(args[2]).read_text() != opt["--expect-head"]:
+        if db.exists() or head(args[2]) != opt["--expect-head"]:
             sys.exit(1)
-        db.write_text(opt["--expect-head"])
+        shutil.copyfile(args[2], db)
         sys.exit(0)
-    sys.exit(0 if db.read_text() == opt["--expect-head"] else 1)
+    sys.exit(0 if head(db) == opt["--expect-head"] else 1)
 sys.exit(9)
 '''
+
+# readiness.py with files that look like another account's, which a test cannot make without root, or
+# with a shorter limit for a program that hangs.
+ALTERED = r"""
+import importlib.util, json, os, pathlib, sys
+sys.dont_write_bytecode = True
+path, foreign, limit = sys.argv[1], json.loads(sys.argv[2]), float(sys.argv[3])
+owner = int(sys.argv[4])
+spec = importlib.util.spec_from_file_location("readiness", path)
+readiness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(readiness)
+real = pathlib.Path.lstat
+def lstat(self):
+    info = real(self)
+    return os.stat_result([*info[:4], owner, *info[5:10]]) if str(self) in foreign else info
+pathlib.Path.lstat = lstat
+readiness.LIMIT = limit
+sys.exit(readiness.main(sys.argv[5:]))
+"""
 
 failures = 0
 cases = 0
@@ -87,6 +110,20 @@ def write(path, text, mode=0o600):
     path.chmod(mode)
 
 
+def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=()):
+    path.unlink(missing_ok=True)
+    log = sqlite3.connect(path)
+    log.executescript("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT);"
+                      "CREATE TABLE anchors (seq INTEGER PRIMARY KEY, state BLOB);"
+                      "CREATE TABLE stub (head TEXT)")
+    log.executemany("INSERT INTO events (kind) VALUES (?)", [(k,) for k in kinds])
+    log.executemany("INSERT INTO anchors (state) VALUES (?)", [(a.encode(),) for a in anchors])
+    log.execute("INSERT INTO stub VALUES (?)", (head,))
+    log.commit()
+    log.close()
+    path.chmod(0o600)
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -97,6 +134,7 @@ class World:
 
     def __init__(self, base, links=3):
         self.base = Path(base)
+        self.foreign, self.owner, self.limit = [], 12345, None
         self.config, self.data = self.base / "config", self.base / "data"
         self.set, self.kept = self.base / "set", self.base / "kept"
         self.store, self.ledger = self.config / "hyalos-os", self.config / "hyalos-ledger"
@@ -136,8 +174,8 @@ class World:
         write(self.ledger / "ledger-key.pem", SECRET)
         write(self.config / "engine.pub", "public")
         write(self.config / "engine.key", SECRET)
-        write(self.data / "events.db", HEAD)
-        write(self.kept / "backup.db", HEAD)
+        event_log(self.data / "events.db")
+        event_log(self.kept / "backup.db")
         self.links(links)
 
         self.answer("task-kernel machine-runner --check", 0)
@@ -198,7 +236,11 @@ class World:
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.base),
                "HYALOS_CONFIG_DIR": str(self.config), "HYALOS_DATA_DIR": str(self.data),
                "HYALOS_TRUST_ROOT": "inherited", "TMPDIR": str(self.base), **env}
-        done = subprocess.run([sys.executable, "-I", str(HERE / "readiness.py"), *args],
+        script = [str(HERE / "readiness.py")]
+        if self.foreign or self.limit:
+            script = ["-c", ALTERED, script[0], json.dumps([str(p) for p in self.foreign]),
+                      str(self.limit or 120), str(self.owner)]
+        done = subprocess.run([sys.executable, "-I", *script, *args],
                               env=env, capture_output=True, text=True)
         expect(args[0], SECRET not in done.stdout + done.stderr, "it printed a secret")
         expect(args[0], "Traceback" not in done.stderr, done.stderr)
@@ -217,8 +259,9 @@ class World:
             args += ["--confirmed", name]
         return self.run(*args, *more, **env)
 
-    def upgrade(self, *more, confirm=("keys-backup", "prior-verification"), coding=False,
-                head=HEAD):
+    def upgrade(self, *more, confirm=("coding", "keys-backup", "prior-verification"),
+                coding=False,
+                head=HEAD, **env):
         args = ["upgrade", *self.set_args(), "--prior", str(self.old),
                 "--prior-sha256", self.old_sha, "--backup", str(self.kept / "backup.db"),
                 "--head", head]
@@ -229,7 +272,7 @@ class World:
                      "--links", str(self.kept / "links.json"), "--links-sha256", self.links_sha]
         for name in confirm:
             args += ["--confirmed", name]
-        return self.run(*args, *more)
+        return self.run(*args, *more, **env)
 
     def started(self):
         log = self.home / "started"
@@ -313,6 +356,8 @@ def s_03_1_e2_an_unsafe_host_or_credential_is_named_and_nothing_runs(case):
 
         for spoil, what in ((lambda p: p.chmod(0o640), "open to group or others"),
                             (lambda p: p.chmod(0o604), "open to group or others"),
+                            (lambda p: p.chmod(0o000), "does not have mode 600 or 400"),
+                            (lambda p: p.chmod(0o700), "does not have mode 600 or 400"),
                             (lambda p: write(p, ""), "empty or over"),
                             (lambda p: write(p, "x" * 4097), "empty or over"),
                             (link, "not a regular file"),
@@ -327,6 +372,19 @@ def s_03_1_e2_an_unsafe_host_or_credential_is_named_and_nothing_runs(case):
             verbs = [a[0] for _, a, _, _ in w.started()]
             verb = {"model.key": "pinned", "transport.key": "link-key"}.get(name)
             expect(case, verb not in verbs, f"{verb} was started on an unsafe {name}")
+        w = current = world()
+        w.foreign = [w.store / name]
+        refused(case, w.check(), check, "is not owned by you")
+        w = current = world()
+        (w.store / name).chmod(0o400)
+        expect(case, w.check().returncode == 0, f"{name} with mode 400 was refused")
+    # A program that never ends is not an answer.
+    w = current = world()
+    w.answer("task-kernel machine-runner --check", "hang")
+    w.limit = 8
+    done = w.check()
+    refused(case, done, "host", "failed its check")
+    alone(case, done)
 
 
 def s_03_1_each_part_of_the_setup_is_checked(case):
@@ -356,6 +414,9 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(lambda w: w.settings(token=SECRET), "settings", "line 5 is not one", only=False)
     trial(lambda w: w.settings(notary_address="h:0"), "settings", "line 2 is not one", only=False)
     trial(lambda w: w.settings(notary_address="h:65536"), "settings", "line 2 is not", only=False)
+    trial(lambda w: write(w.store / "settings", (w.store / "settings").read_text()
+                          + f"install = {w.set}/install\n"), "settings", "line 5 is not", only=False)
+    trial(lambda w: w.foreign.append(w.store / "settings"), "settings", "changed by others", only=False)
     trial(lambda w: (w.store / "settings").chmod(0o666), "settings", "changed by others", only=False)
     trial(lambda w: (w.store / "settings").unlink(), "settings", "is missing", only=False)
     trial(lambda w: w.store.chmod(0o750), "directories", "hyalos-os is not yours alone")
@@ -368,6 +429,11 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
           "notary_transport_public is not", "customer")
     trial(lambda w: write(w.kept / "pins", f"signing {SIGNING}\n"), "customer pins",
           "not one signing and one transport", "customer")
+
+    trial(lambda w: write(w.kept / "pins", "x" * 65537), "customer pins", "is over 65536 bytes",
+          "customer")
+    trial(lambda w: ((w.kept / "pins").unlink(), (w.kept / "pins").mkdir()), "customer pins",
+          "is not a regular file", "customer")
 
     def inside(name):
         def move(w):
@@ -384,13 +450,25 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(nothing, "webhook destination", "pass --confirmed webhook", confirm=("canary",))
     # What the set's own programs say.
     trial(lambda w: w.answer("attest pinned", 1), "model credential", "does not send")
+    trial(lambda w: w.answer(f"attest link-key {w.store}/transport.key", 1, ENROLLED + "\n"),
+          "transport enrolment", "cannot use transport.key")
     trial(lambda w: write(w.kept / "enrolled", "32" * 60), "transport enrolment",
           "not the key the customer enrolled")
     trial(lambda w: w.answer("hyalos os ledger", 1), "ledger key", "cannot be printed")
     trial(lambda w: w.answer("hyalos os ledger", 0, PEM.replace("MFk", "MFl")), "ledger key",
           "not the pinned one")
     trial(lambda w: (w.ledger / "ledger-key.pem").chmod(0o640), "ledger key", "mode 600")
+    trial(lambda w: w.foreign.append(w.ledger / "ledger-key.pem"), "ledger key", "mode 600")
     trial(lambda w: write(w.ledger / "notes", "x"), "ledger key", "does not hold exactly")
+    trial(lambda w: (w.ledger.rename(w.base / "moved"), w.ledger.symlink_to(w.base / "moved")),
+          "ledger key", "hyalos-ledger is not a directory")
+    trial(lambda w: w.ledger.chmod(0o750), "ledger key", "hyalos-ledger is not yours alone")
+
+    def links_file(w):
+        shutil.rmtree(w.ledger / "ledger")
+        write(w.ledger / "ledger", "x")
+
+    trial(links_file, "ledger key", "the links directory is not a directory")
     trial(nothing, "log head", "does not verify", head="8:" + "ab" * 32, only=False)
     trial(nothing, "log head", "--head is not", head="7", only=False)
     # Bindings.
@@ -398,6 +476,10 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
         trial(lambda w: write(w.store / "bindings", line + "\n"), "bindings", "a bindings line is not")
     trial(lambda w: write(w.store / "bindings", f"1 discord {w.store}/discord.webhook"),
           "bindings", "a bindings line is not")
+    trial(lambda w: write(w.store / "bindings", f"1 discord {w.store}/discord.webhook\n" * 2),
+          "bindings", "a bindings line is not")
+    trial(lambda w: (w.store / "bindings").write_bytes(
+        f"1 discord {w.store}/discord.webhook\r\n".encode()), "bindings", "a bindings line is not")
     trial(lambda w: write(w.store / "bindings", f"1 slack {w.store}/discord.webhook\n"),
           "bindings", "place is not discord")
     trial(lambda w: write(w.store / "bindings", "0 o/r#1 /x\n"), "bindings", "no line for kind 1")
@@ -411,16 +493,60 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(lambda w: w.answer("hyalos policy show", 1), "policy", "cannot be read")
     trial(lambda w: write(w.kept / "policy.cedar", POLICY + "// changed\n"), "policy",
           "is not your policy file")
-    for less in (POLICY.replace(' || resource.name == "effect.1"', ""),
-                 POLICY.replace("permit", "// permit").replace("when", "// when")):
-        def shorter(w):
-            write(w.kept / "policy.cedar", less)
-            w.answer("hyalos policy show", 0, f"# approved at event 5\n{less}")
-        trial(shorter, "policy", "names no run_program permit")
+    # Only a permit this can read, that no forbid takes back, is one.
+    action = 'permit (principal, action {}, resource);\n'.format
+    program, post = 'resource.name == "program"', 'resource.name == "effect.1"'
+    none, taken = "has no run_program permit", "has a forbid that covers run_program"
+    starter = (HERE.parent / "core/hyalos/policies/starter.cedar").read_text()
+    for text, what in (
+            (starter, none),
+            (starter + POLICY, None),
+            (POLICY.replace(f" || {post}", ""), none),
+            (POLICY.replace(f" || {post}", "") + POLICY.replace(f"{program} || ", ""), None),
+            (POLICY.replace("permit", "// permit").replace("when", "// when"), none),
+            (POLICY.replace("||", "&&"), none),
+            (POLICY.replace("principal,", "principal is Job,"), none),
+            (POLICY.replace("when {", "unless {"), none),
+            (POLICY.replace("permit", "forbid"), taken),
+            (POLICY + "forbid (principal, action, resource);\n", taken),
+            (POLICY + 'forbid (principal, action in Action::"routine", resource);\n', taken),
+            (POLICY + f"forbid (principal, action, resource) when {{ {post} }};\n", taken),
+            (POLICY + "forbid (principal, action, resource) unless { context.approved };\n", taken),
+            (POLICY + 'forbid (principal is Job, action == Action::"run_program", resource);\n', taken),
+            (POLICY + 'forbid (principal is Job, action == Action::"push", resource);\n', None),
+            (POLICY + 'forbid (principal, action == Action::"push", resource)\n'
+                      'when { resource.name == "; permit (" };\n', None),
+            (action('in Action::"routine"'), None),
+            (action('== Action::"routine"'), none),
+            (action('in [Action::"read", Action::"run_program"]'), None),
+            (action('in [Action::"read"]'), none),
+            (POLICY + "wat", taken)):
+        w = current = world()
+        write(w.kept / "policy.cedar", text)
+        w.answer("hyalos policy show", 0, f"# approved at event 5\n{text.rstrip()}\n")
+        done = w.check()
+        if what:
+            refused(case, done, "policy", what)
+            alone(case, done)
+        else:
+            expect(case, done.returncode == 0, f"refused a policy that permits: {text}{done.stderr}")
     # The task's ordered files are the checked set's.
     trial(lambda w: (w.store / "tasks/advisories").unlink(), "task files", "is missing")
     trial(lambda w: (w.store / "tasks/advisories").chmod(0o644), "task files", "open to group")
+    for mode in (0o500, 0o700):
+        trial(lambda w: (w.store / "tasks/advisories").chmod(mode), "task files", "mode 600 or 400")
+    trial(lambda w: (w.store / "tasks/advisories").write_bytes(
+        (w.store / "tasks/advisories").read_bytes().replace(b"\n", b"\r\n")), "task files",
+          "does not name the checked set's")
     trial(lambda w: (w.store / "tasks").chmod(0o770), "task files", "others can change it")
+    trial(lambda w: w.foreign.append(w.store / "tasks/advisories"), "task files", "not owned by you")
+
+    def of_root(w):  # which the set's own check and the engine take, and the start helper does not
+        w.foreign, w.owner = [w.set / "tasks/advisories/sdk.py"], 0
+
+    trial(of_root, "task files", "a task file is not owned by you")
+    w = current = world()
+    refused(case, w.check("--task", "../settings"), "task files", "--task is not a task name")
     s = lambda w: f"{w.set}/tasks/advisories"
     trial(lambda w: w.task(f"guest {w.set}/guest/micropython.wasm", f"file {s(w)}/sdk.py",
                            f"file {s(w)}/contract", f"file {s(w)}/script.py"),
@@ -462,14 +588,14 @@ def s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back(case):
     # A ledger made and never used has an empty inventory, kept from its making.
     w = current = world(links=0)
     w.switch(w.old)
-    done = w.upgrade(confirm=("keys-backup",))
+    done = w.upgrade(confirm=("coding", "keys-backup"))
     expect(case, done.returncode == 0 and "at 0 links" in done.stdout, done.stderr)
 
     # Coding only: the log and the coding path alone, and no ledger is asked for or made.
     w = current = world()
     w.switch(w.old)
     shutil.rmtree(w.ledger)
-    done = w.upgrade(coding=True, confirm=("keys-backup",))
+    done = w.upgrade(coding=True, confirm=("coding", "keys-backup"))
     expect(case, done.returncode == 0 and "coding only" in done.stdout, done.stderr)
     expect(case, not w.ledger.exists(), "it made a ledger")
 
@@ -496,6 +622,9 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     trial(lambda w: write(w.kept / "backup.db", "truncated"), "backup", "does not restore")
     trial(lambda w: (w.kept / "backup.db").unlink(), "backup", "is missing")
 
+    trial(lambda w: ((w.kept / "backup.db").unlink(), (w.kept / "backup.db").mkdir()), "backup",
+          "the backup is not a regular file")
+
     def in_data(w):
         shutil.move(w.kept / "backup.db", w.data / "backup.db")
         (w.kept / "backup.db").symlink_to(w.data / "backup.db")
@@ -503,11 +632,25 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     trial(in_data, "backup", "inside the install")
     trial(lambda w: w.answer("hyalos-old log verify", 1), "log head", "does not verify", only=False)
     trial(lambda w: w.answer("hyalos log verify", 1), "backup", "the new engine does not verify")
-    trial(lambda w: write(w.data / "events.db", "8:" + "ab" * 32), "log head", "does not verify")
-    trial(nothing, "keys backup", "pass --confirmed keys-backup", confirm=("prior-verification",))
+    trial(lambda w: event_log(w.data / "events.db", "8:" + "ab" * 32), "log head", "does not verify")
+    trial(nothing, "keys backup", "pass --confirmed keys-backup",
+          confirm=("coding", "prior-verification"))
+    trial(nothing, "coding", "pass --confirmed coding", confirm=("keys-backup", "prior-verification"))
+    trial(lambda w: shutil.rmtree(w.ledger), "coding", "pass --confirmed coding", coding=True,
+          confirm=("keys-backup",))
     # The prior install.
     trial(lambda w: w.old.write_text("#!/bin/sh\n"), "prior install", "not the file recorded",
           only=False)
+    trial(lambda w: setattr(w, "old_sha", w.old_sha.upper()), "prior install",
+          "--prior-sha256 is not 64", only=False)
+    trial(lambda w: w.old.chmod(0o775), "prior install", "only you or root can change", only=False)
+    trial(lambda w: w.foreign.append(w.old), "prior install", "only you or root can change", only=False)
+
+    def in_set(w):
+        w.old, w.old_sha = w.set / "engine/hyalos", sha((w.set / "engine/hyalos").read_bytes())
+        w.switch(w.old)
+
+    trial(in_set, "prior install", "inside the new set", only=False)
     # The pinned key: another ledger key, or a pin that is not one.
     w = trial(lambda w: write(w.kept / "ledger.pub", PEM.replace("MFk", "MFl")), "ledger key",
               "is not the pinned one")
@@ -563,14 +706,53 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         trial(spoil, "links", what)
     trial(lambda w: write(w.kept / "links.json", "{}"), "link inventory", "SHA-256 given",
           only=False)
+
+    def kept_links(change):
+        def spoil(w):
+            kept = json.loads((w.kept / "links.json").read_text())
+            change(kept)
+            write(w.kept / "links.json", json.dumps(kept))
+            w.links_sha = sha((w.kept / "links.json").read_bytes())
+        return spoil
+
+    trial(kept_links(lambda k: k.update(links=2)), "links", "disagrees with itself")
+    trial(kept_links(lambda k: k.update(schema="other")), "link inventory", "is not a hyalos",
+          only=False)
+
+    trial(lambda w: setattr(w, "links_sha", w.links_sha.upper()), "link inventory",
+          "--links-sha256 is not 64", only=False)
+
+    def not_json(w):
+        write(w.kept / "links.json", "not json")
+        w.links_sha = sha(b"not json")
+
+    trial(not_json, "link inventory", "it cannot be read", only=False)
+
+    def in_config(w):
+        shutil.move(w.kept / "links.json", w.config / "links.json")
+        (w.kept / "links.json").symlink_to(w.config / "links.json")
+
+    trial(in_config, "link inventory", "inside the install", only=False)
     trial(nothing, "prior verification", "pass --confirmed prior-verification", "customer",
-          confirm=("keys-backup",))
-    # A used ledger is never taken for an unused one, nor for none.
-    trial(lambda w: (w.data / "hyalos-os/runs/4").mkdir(parents=True), "unused ledger",
-          "holds hyalOS runs", links=0)
-    trial(nothing, "no ledger", "has used hyalOS", coding=True)
-    trial(lambda w: (shutil.rmtree(w.ledger), (w.data / "hyalos-os/runs/4").mkdir(parents=True)),
-          "no ledger", "has used hyalOS", coding=True)
+          confirm=("coding", "keys-backup"))
+    # A used ledger is never taken for an unused one, nor for none: the event log is asked, since
+    # files can be removed.
+    used = "shows a hyalOS program was decided or run"
+    signs = ((lambda w: (w.data / "hyalos-os/runs/4").mkdir(parents=True), used),
+             (lambda w: event_log(w.data / "events.db", kinds=("program.decided",)), used),
+             (lambda w: event_log(w.data / "events.db", kinds=("record.linked",)), used),
+             (lambda w: event_log(w.data / "events.db", anchors=('{"programs": [{}]}',)), used))
+    for sign, what in signs:
+        trial(sign, "unused ledger", what, links=0)
+        trial(lambda w: (shutil.rmtree(w.ledger), sign(w)), "no ledger", what, coding=True)
+    trial(nothing, "no ledger", "has a hyalOS ledger", coding=True)
+    trial(lambda w: (shutil.rmtree(w.ledger),
+                     write(w.base / ".config/hyalos-spike/ledger-key.pem", SECRET)),
+          "no ledger", "made by hand", coding=True)
+    w = current = world(links=0)
+    w.switch(w.old)
+    event_log(w.data / "events.db", anchors=('{"programs": []}', "{}"))
+    expect(case, w.upgrade().returncode == 0, "a compacted log with no program was refused")
     # Already switched: the gate comes too late to give a way back.
     w = current = world()
     done = w.upgrade()
@@ -586,8 +768,16 @@ def s_03_2_links_are_recorded_only_as_found(case):
     expect(case, done.stdout == "", "it printed an inventory it refused")
     refused(case, w.run("chain", "record", links, "--unused"), "links", "needs --data")
     (w.data / "hyalos-os/runs/4").mkdir(parents=True)
-    refused(case, w.run("chain", "record", links, "--unused", "--data", str(w.data)), "links",
-            "this ledger was used")
+    unused = lambda: w.run("chain", "record", links, "--unused", "--data", str(w.data))
+    refused(case, unused(), "links", "was decided or run")
+    # A used ledger whose links and runs were removed: the log still says so.
+    shutil.rmtree(w.data / "hyalos-os")
+    event_log(w.data / "events.db", kinds=("program.decided",))
+    refused(case, unused(), "links", "was decided or run")
+    (w.data / "events.db").write_text("not a log")
+    refused(case, unused(), "links", "the event log cannot be read")
+    (w.data / "events.db").unlink()
+    refused(case, unused(), "links", "the event log is missing")
     w = current = world()
     done = w.run("chain", "record", str(w.ledger / "ledger"), "--unused", "--data", str(w.data))
     refused(case, done, "links", "so it was used")
@@ -595,6 +785,26 @@ def s_03_2_links_are_recorded_only_as_found(case):
     done = w.run("chain", "compare", str(w.base / "linked"), "--links", str(w.kept / "links.json"),
                  "--links-sha256", w.links_sha)
     refused(case, done, "links", "is not a directory")
+    # A later inventory is recorded only over an unchanged start of the chain.
+    w = current = world()
+    links = w.ledger / "ledger"
+    after = lambda: w.run("chain", "record", str(links), "--after", str(w.kept / "links.json"),
+                          "--after-sha256", w.links_sha)
+    body = {"seq": 3, "prev": sha((links / "00002.json").read_bytes())}
+    write(links / "00003.json", json.dumps(body))
+    write(links / "00003.rekor.json", "{}")
+    done = after()
+    expect(case, done.returncode == 0 and json.loads(done.stdout)["links"] == 4, done.stderr)
+    write(links / "00001.rekor.json", "{}")
+    done = after()
+    refused(case, done, "links", "substituted: '00001.rekor.json'")
+    expect(case, done.stdout == "", "it printed an inventory it refused")
+    w = current = world()
+    links = w.ledger / "ledger"
+    for name in ("00002.json", "00002.rekor.json"):
+        (links / name).unlink()
+    refused(case, after(), "links", "truncated: 2 links")
+    expect(case, not (HERE / "__pycache__").exists(), "a run left bytecode in preview/")
     # The committed evidence's chain, which the monitor wrote.
     real = str(HERE.parent / "hyalos-os/evidence/ledger")
     done = w.run("chain", "record", real)
@@ -603,7 +813,9 @@ def s_03_2_links_are_recorded_only_as_found(case):
 
 def s_03_command_line_is_closed(case):
     w = world()
-    for args in (["check"], ["upgrade", *w.set_args(), "--head", HEAD], ["run"], []):
+    for args in (["check"], ["upgrade", *w.set_args(), "--head", HEAD], ["run"], [],
+                 ["chain", "record", "/x", "--after", "/y"],
+                 ["chain", "record", "/x", "--after", "/y", "--after-sha256", "0", "--unused"]):
         done = subprocess.run([sys.executable, "-I", str(HERE / "readiness.py"), *args],
                               capture_output=True, text=True)
         expect(case, done.returncode == 2, f"{args}: exit {done.returncode}")

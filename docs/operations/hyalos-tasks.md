@@ -11,7 +11,7 @@ Three kinds of step. Do each in your own terminal. Never give the driving agent 
 | Who | Steps |
 | --- | --- |
 | **The operator, decisions** (each asks for your passphrase and is signed by `operator.key`) | `hyalos policy approve` of a policy that permits `run_program`; `hyalos os sign <program>`; `hyalos cancel <task>` for a held run or a waiting agent-started task |
-| **The operator, setup and runs** (no decision) | building the install, `hyalos log backup`, writing `settings`, moving the `hyalos-spike` files, `hyalos os ledger init` and `public`, `hyalos os fetch`, `hyalos os run`, `hyalos os show` |
+| **The operator, setup and runs** (no decision) | building the install, `hyalos log backup`, writing `settings`, putting the credentials in place, `hyalos os ledger init` and `public`, `hyalos os fetch`, `hyalos os run`, `hyalos os show` |
 | **The customer** | keeping a fresh canary pass on their notary, running the notary (on Linux, under systemd: [hyalos-customer-services.md](hyalos-customer-services.md)), `notary authorize` of the task `hyalos os fetch` printed, and verifying the record with their own `hyalos-verify` ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)) |
 
 When no outside customer is available, the operator may run the notary and authorise as the customer. The record then shows the mechanism, not independence, and its evidence must say so.
@@ -20,13 +20,22 @@ When no outside customer is available, the operator may run the notary and autho
 
 | You have | Do |
 | --- | --- |
-| A host with no Hyalos | Set up the engine first ([getting-started.md](getting-started.md)), with `<set>/engine/hyalos` of step 1 as the `hyalos` on your `PATH`. Then steps 1 to 6, skipping step 4's moves, then [Check that it is ready](#check-that-it-is-ready) |
-| Hyalos for coding, and no hyalOS | [Upgrade an existing install](#upgrade-an-existing-install) with `--coding-only`, then steps 3 to 6 and [Check that it is ready](#check-that-it-is-ready) |
-| Hyalos with a hyalOS ledger, or hyalOS runs you made by hand from a checkout | [Upgrade an existing install](#upgrade-an-existing-install), with step 4 for the hand-run files, then [Check that it is ready](#check-that-it-is-ready) |
+| A host with no Hyalos | Set up the engine first ([getting-started.md](getting-started.md)), with `<set>/engine/hyalos` of step 1 as the `hyalos` on your `PATH`. Then steps 1 to 6, with [a new host's files](#a-new-host) in step 4, then [Check that it is ready](#check-that-it-is-ready) |
+| Hyalos for coding, and no hyalOS | [Upgrade an existing install](#upgrade-an-existing-install) with `--coding-only`, then steps 3 to 6 with [a new host's files](#a-new-host), and [Check that it is ready](#check-that-it-is-ready) |
+| Hyalos with a hyalOS ledger in `<config>/hyalos-ledger` | [Upgrade an existing install](#upgrade-an-existing-install), without step 4, then [Check that it is ready](#check-that-it-is-ready) |
+| Hyalos, no `<config>/hyalos-ledger`, and hyalOS runs you made by hand from a checkout | [Upgrade an existing install](#upgrade-an-existing-install), with [the hand run's files](#files-from-a-hand-run) of step 4, then steps 3 and 6 and [Check that it is ready](#check-that-it-is-ready) |
+| Both a `<config>/hyalos-ledger` and a hand run's ledger | The engine's ledger is the one that continues: take the row for it. Never copy a hand run's files over it, and never join two chains. Leave the hand run's where they are, for whoever verifies those old records |
 
 The host needs x86-64 Linux 5.13 or later with Landlock, `/dev/kvm` open to your account, `openssl` in `/usr/bin` or `/bin`, Python 3, and what the engine itself needs. Nothing here uses a script that is not in this repository. If a step seems to need one, stop.
 
-Run `umask 077` first in every shell you use for these steps, and make `<kept>` with `mkdir -p -m 700 <kept>`. Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change.
+Run this first in every shell you use for these steps, and make `<kept>` with `mkdir -p -m 700 <kept>`:
+
+```
+umask 077
+set -o noclobber
+```
+
+Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept.
 
 ## 1. Build the install
 
@@ -71,11 +80,11 @@ hyalos log verify
 hyalos log backup <new-file> --expect-head <seq:hash>
 ```
 
-The first prints `ok: <n> events, head <seq:hash>`. Keep the head and the backup where the engine host cannot write, as [keys-and-recovery.md](keys-and-recovery.md) says. The backup holds no key: back up `engine.key`, `operator.key` and, if you have one, `<config>/hyalos-ledger/ledger-key.pem` yourself, apart from it.
+The first prints `ok: <n> events, head <seq:hash>`. Keep the head and the backup where the engine host cannot write, as [keys-and-recovery.md](keys-and-recovery.md) says. The backup holds no key: back up `engine.key`, `operator.key` and the ledger's key yourself, apart from it. That key is `<config>/hyalos-ledger/ledger-key.pem` or, after hand runs, `~/.config/hyalos-spike/ledger-key.pem`.
 
 ## 3. Write the settings file
 
-`<config>/hyalos-os/settings` holds exactly four `key = value` lines and no secret:
+Make the directory with `mkdir -p -m 700 <config>/hyalos-os`. `<config>/hyalos-os/settings` holds exactly four `key = value` lines and no secret:
 
 ```
 install = <install>
@@ -93,73 +102,95 @@ Keep the two lines the customer gives you as `<kept>/pins`, exactly as their not
 
 No run step reads either key back from the notary. Any other line, a key given twice or a value outside its form is refused `os.settings_invalid`, naming the key or the line's number and never its value. A missing notary key is `os.notary_unset`. Check the file with `hyalos os ledger public` (step 5), which loads it first.
 
-## 4. Move the `hyalos-spike` files
+## 4. Put the credentials in place
+
+The engine reads its hyalOS credentials from `<config>/hyalos-os/` alone. Put each there yourself. No agent reads, prints or moves a credential. `provider.keys` is not touched: it stays the broker's.
+
+| File in `<config>/hyalos-os/` | What it holds | The command that checks it |
+| --- | --- | --- |
+| `model.key` | The provider credential the program's questions are sent with | `<install>/attest pinned < <config>/hyalos-os/model.key; echo $?` prints `0`, and the length check below prints 106 or 108 |
+| `transport.key` | Your half of the link to the customer's notary | `<install>/attest link-key <config>/hyalos-os/transport.key` prints its public half. Where there is no key it makes one |
+| `discord.webhook` | One line, the test channel's webhook URL | `hyalos os run`, which refuses `os.effect_credential_missing` or `os.effect_credential_unusable` |
+| `bindings` | One line, `1 discord <config>/hyalos-os/discord.webhook`, with the absolute path. `1` is the Discord effect, and its place is always the word `discord` | `hyalos os run`, which refuses `os.bindings_unusable` |
+
+### A new host
+
+`cat` reads the secret from your terminal, so it is in no command line or shell history. Paste it, press Enter, then Ctrl-D:
+
+```
+cat > <config>/hyalos-os/model.key
+cat > <config>/hyalos-os/discord.webhook
+printf '1 discord %s\n' <config>/hyalos-os/discord.webhook > <config>/hyalos-os/bindings
+<install>/attest link-key <config>/hyalos-os/transport.key
+```
+
+The last makes `transport.key` and prints its public half. Give that to the customer for their notary's `--operator-transport-public`, then ask them to send back the hex their notary now runs with, and keep it as `<kept>/enrolled`. Go on with [the model credential's length](#the-model-credentials-length).
+
+### Files from a hand run
 
 If you ran hyalOS by hand, your credentials and ledger key are in `~/.config/hyalos-spike/`. The links are not: a hand run wrote them to `ledger/` in the directory it was started from, usually `hyalos-os/` in your checkout. Call that directory `<launch>`. If you started runs from more than one, each has a `ledger/`, all signed by the one key; stop, since the engine can continue only one chain and an auditor refuses the others' entries.
 
-The engine never reads either place, and a bindings line that names a file there is refused. Move each file yourself. No agent reads, prints or moves a credential.
+**First, the evidence.** You need three things from before today:
 
-```
-mkdir -p -m 700 <config>/hyalos-os <config>/hyalos-ledger
-```
-
-| From `~/.config/hyalos-spike/`, but for the links | Goes to | The command that checks it |
-| --- | --- | --- |
-| `anthropic.key` | `<config>/hyalos-os/model.key` | `<install>/attest pinned < <config>/hyalos-os/model.key; echo $?` prints `0`, and the length check below prints 106 or 108 |
-| `operator-transport.key` | `<config>/hyalos-os/transport.key` | `stat -c '%U %a %s' <config>/hyalos-os/transport.key` shows you, `600` and at most 4,096 bytes; `attest` reads the key during `hyalos os run` |
-| `bindings` | `<config>/hyalos-os/bindings`, with only its third field rewritten (below) | `hyalos os run`, which refuses `os.bindings_unusable` |
-| each credential file `bindings` names, such as `discord.webhook` | `<config>/hyalos-os/<the same file name>` | `hyalos os run`, which refuses `os.effect_credential_missing` or `os.effect_credential_unusable` |
-| `ledger-key.pem` | `<config>/hyalos-ledger/ledger-key.pem`, together with the links | `hyalos os ledger public` prints its public half (step 5) |
-| `<launch>/ledger/` | `<config>/hyalos-ledger/ledger/` | `readiness.py chain compare` (below); `hyalos-verify` takes this directory as the record's links |
-| `notary.pub` | Nowhere in `<config>`: it is the customer's, the notary's signing key from their own record, given to `hyalos-verify --notary-public` | none on the engine's side |
-
-`provider.keys` is not touched: it stays the broker's. Leave the customer's own notary files where the customer keeps them.
-
-```
-mv ~/.config/hyalos-spike/anthropic.key <config>/hyalos-os/model.key
-mv ~/.config/hyalos-spike/operator-transport.key <config>/hyalos-os/transport.key
-mv ~/.config/hyalos-spike/bindings <config>/hyalos-os/bindings
-mv ~/.config/hyalos-spike/discord.webhook <config>/hyalos-os/discord.webhook
-mv ~/.config/hyalos-spike/ledger-key.pem <config>/hyalos-ledger/ledger-key.pem
-chmod 600 <config>/hyalos-os/* <config>/hyalos-ledger/ledger-key.pem
-```
-
-**The links.** Copy them, and prove the copy is the whole chain before you retire the original. You need three things from before today:
-
-- An inventory of the whole chain, made with `readiness.py chain record <launch>/ledger` when your last hand run ended, and kept with its SHA-256 away from this host.
+- An inventory of the whole chain, `<kept>/links.json`, made with `readiness.py chain record <launch>/ledger` when your last hand run ended, and kept with its SHA-256 away from this host.
 - The ledger's public key from your own record, `<kept>/operator.pub`.
 - The customer's verification of your latest record against these links (step 7.6), with exit 0.
 
-If one is missing, stop: leave the ledger where it is and do not use it from the engine. An inventory made now would only list what is left. With all three:
+If one is missing, stop here, before you copy anything: the ledger stays where it is, and the engine does not use it. An inventory made now would only list what is left. Make no more hand runs from here on.
+
+**Then copy.** Nothing is moved: the originals stay in use until [the upgrade's gate](#upgrade-an-existing-install) passes. Check that no file is in the way, and that the key is backed up (step 2):
 
 ```
-cp -a <launch>/ledger <config>/hyalos-ledger/ledger
+ls -d <config>/hyalos-ledger <config>/hyalos-os/{model.key,transport.key,bindings,discord.webhook}
+```
+
+Every line must say `No such file or directory`. If one of them is there, stop: this host has hyalOS files the engine uses. Otherwise:
+
+```
+mkdir -p -m 700 <config>/hyalos-os && mkdir -m 700 <config>/hyalos-ledger &&
+cp -pi ~/.config/hyalos-spike/anthropic.key <config>/hyalos-os/model.key &&
+cp -pi ~/.config/hyalos-spike/operator-transport.key <config>/hyalos-os/transport.key &&
+cp -pi ~/.config/hyalos-spike/bindings <config>/hyalos-os/bindings &&
+cp -pi ~/.config/hyalos-spike/discord.webhook <config>/hyalos-os/discord.webhook &&
+cp -pi ~/.config/hyalos-spike/ledger-key.pem <config>/hyalos-ledger/ledger-key.pem &&
+cp -a <launch>/ledger <config>/hyalos-ledger/ledger &&
+chmod 600 <config>/hyalos-os/{model.key,transport.key,bindings,discord.webhook} <config>/hyalos-ledger/ledger-key.pem
+```
+
+Copy any other credential file `bindings` names the same way. `notary.pub` goes nowhere in `<config>`: it is the customer's, the notary's signing key from their own record, given to `hyalos-verify --notary-public`. Leave the customer's own notary files where the customer keeps them.
+
+**Prove the copy is the whole chain:**
+
+```
 python3 -I preview/readiness.py chain compare <launch>/ledger --links <kept>/links.json --links-sha256 <digest>
 python3 -I preview/readiness.py chain compare <config>/hyalos-ledger/ledger --links <kept>/links.json --links-sha256 <digest>
-mv <launch>/ledger <launch>/ledger.retired
 ```
 
-Both must print `the same <n> links`. `chain` refuses a directory where a link is missing, changed, out of the chain or beside a file that is not a link's, such as a `pending.json` a run left behind. Do not repair one: leave the original where it is and stop. Never start a run by hand again: with the key gone from `~/.config/hyalos-spike/`, a hand run makes a new key and a second chain.
+Both must print `the same <n> links`. `chain` refuses a directory where a link is missing, changed, out of the chain or beside a file that is not a link's, such as a `pending.json` a run left behind. Do not repair one. On a refusal, here or at the gate, set the copy aside with `mv <config>/hyalos-ledger <config>/hyalos-ledger.refused` and stop: the originals are as they were.
 
-Moving `transport.key` keeps the key, so a notary that already enrolled it (`--operator-transport-public`) still knows you. On a new host, run `<install>/attest link-key <config>/hyalos-os/transport.key`, which makes the key, and give its output to the customer for their notary's `--operator-transport-public`. Either way, ask the customer to send back the hex their notary now runs with, and keep it as `<kept>/enrolled`.
+**Rewrite the bindings.** Each line is `<kind> <place> <credential path>`. Rewrite only the third field of each line to `<config>/hyalos-os/<the same file name>`, and leave the kind and the place as they are:
 
-**The model credential must be 106 or 108 bytes.** `attest` sends only the bearer credential at a length it is pinned to ([ADR-0141](../adr/0141-the-provider-credential-has-two-pinned-lengths.md)). Measure the value `attest` reads, the first non-blank line after any `=`, with quotes and spaces trimmed, by a command that prints only its length:
+```
+cd <config>/hyalos-os
+awk -v store="$PWD" '{ n = split($3, part, "/"); print $1, $2, store "/" part[n] }' bindings > bindings.new && mv bindings.new bindings
+awk '{ print $3 }' bindings | xargs stat -c '%n %U %a %s'
+```
+
+The last line prints each credential's path, owner, mode and size, never its contents. A path outside `<config>/hyalos-os/`, or with a `..`, is refused `os.bindings_unusable`, so a file left in `~/.config/hyalos-spike/` is never used.
+
+The copied `transport.key` is the same key, so a notary that already enrolled it (`--operator-transport-public`) still knows you. Ask the customer to send you the hex their notary runs with, and keep it as `<kept>/enrolled`.
+
+You retire the originals at the upgrade's switch, once the gate has passed.
+
+### The model credential's length
+
+The model credential must be 106 or 108 bytes: `attest` sends only the bearer credential at a length it is pinned to ([ADR-0141](../adr/0141-the-provider-credential-has-two-pinned-lengths.md)). Measure the value `attest` reads, the first non-blank line after any `=`, with quotes and spaces trimmed, by a command that prints only its length:
 
 ```
 awk 'NF { sub(/^[^=]*=/, ""); gsub(/^[ \t"\047]+|[ \t"\047]+$/, ""); print length($0); exit }' <config>/hyalos-os/model.key
 ```
 
 If it prints anything but 106 or 108, stop: the pinned lengths would need a new ADR. `attest pinned` refuses such a key, and `hyalos os run` ends the job `failed os.model_credential_refused` before the monitor starts.
-
-**Rewrite the bindings.** Each line is `<kind> <place> <credential path>`. After the move, rewrite only the third field of each line to `<config>/hyalos-os/<the same file name>`, and leave the kind and the place as they are:
-
-```
-cd <config>/hyalos-os
-(umask 077 && awk -v store="$PWD" '{ n = split($3, part, "/"); print $1, $2, store "/" part[n] }' bindings > bindings.new) && mv bindings.new bindings
-awk '{ print $3 }' bindings | xargs stat -c '%n %U %a %s'
-```
-
-The last line prints each credential's path, owner, mode and size, never its contents. A path outside `<config>/hyalos-os/`, or with a `..`, is refused `os.bindings_unusable`, so a file left in `~/.config/hyalos-spike/` is never used.
 
 ### The rules for the files
 
@@ -177,22 +208,29 @@ The engine hands the monitor only what the contract needs: with an effect kind, 
 
 ## 5. The ledger
 
-If you moved `ledger-key.pem` and the links in step 4, or the engine already has a ledger, skip `init`: your chain continues, and the key the customer already pinned stays the same. Never run it to replace a ledger you lost. On a host that never had one:
+If you copied a hand run's ledger in step 4, or the engine already has one, skip this step's `init`: your chain continues, and the key the customer already pinned stays the same. Check it with `hyalos os ledger public | cmp - <kept>/operator.pub`, which prints nothing. A difference means it is another key; never write over `<kept>/operator.pub`. Never run `init` to replace a ledger you lost. On a host that never had one:
 
 ```
 hyalos os ledger init
 ```
 
-It makes the key once, and refuses `os.ledger_exists` if `<config>/hyalos-ledger` is not empty. Then print the public half for the customer's `hyalos-verify --operator-public`, before any run it will verify, and record that the new ledger has no links:
+It makes the key once, and refuses `os.ledger_exists` if `<config>/hyalos-ledger` is not empty. Then, before any run, print the public half for the customer's `hyalos-verify --operator-public`, and record that the new ledger has no links:
 
 ```
 hyalos os ledger public > <kept>/operator.pub
 python3 -I preview/readiness.py chain record <config>/hyalos-ledger/ledger --unused --data <data> > <kept>/links.json
 ```
 
-Record the inventory again, without `--unused`, after your runs, once the customer has verified the latest record. Keep it and its SHA-256 off this host: the next upgrade needs them, and a ledger with no such record cannot be shown to be whole.
+`--unused` also asks the engine's log, and refuses if a hyalOS program was ever signed or run here: a ledger that was used is not empty, whatever its directory shows. Give `operator.pub` to the customer through a channel of their choosing, never inside a record's folder.
 
-Give it to the customer through a channel of their choosing, never inside a record's folder. If you moved a ledger, do not overwrite `<kept>/operator.pub`: compare with it (`hyalos os ledger public | cmp - <kept>/operator.pub`). A difference means the wrong key was moved.
+**After your runs,** once the customer has verified the latest record, record the longer chain. `--after` refuses unless the inventory you kept is its unchanged start:
+
+```
+python3 -I preview/readiness.py chain record <config>/hyalos-ledger/ledger --after <kept>/links.json --after-sha256 <digest> > <kept>/links.new.json &&
+mv <kept>/links.new.json <kept>/links.json
+```
+
+If it refuses, `links.json` is as it was: stop, and delete only `links.new.json`. Keep the inventory and its SHA-256, which `chain record` prints, off this host. The next upgrade needs them, and a used ledger with no such record cannot be shown to be whole.
 
 ## 6. Permit `run_program` in your policy
 
@@ -209,7 +247,7 @@ That permits the advisory-triage program, which posts through effect kind 1 (Dis
 hyalos policy approve <policy file>
 ```
 
-Keep the file you approved as `<kept>/policy.cedar`.
+Keep the file you approved as `<kept>/policy.cedar`. No command asks Cedar without a job, so the readiness check reads the file's text. It takes a permit with the scope `(principal, action, resource)`, whose action is `run_program`, a list that names it, or `in Action::"routine"`, and whose condition is none or `resource.name == "..."` joined by `||`, as above. It refuses a `forbid` that covers `run_program`, and any it cannot read. A policy that says the same another way is refused: write it this way.
 
 ## Check that it is ready
 
@@ -234,7 +272,7 @@ It prints `ok: <check>` for each check, then `ready at <commit>: task advisories
 | `model credential`, `transport enrolment` | Each file's owner, mode and size, `attest pinned`, and `attest link-key` against `<kept>/enrolled` | Step 4 |
 | `bindings`, `webhook destination` | The kind 1 line and its credential file's owner, mode and size | Step 4 |
 | `ledger key` | `<config>/hyalos-ledger` holds the key and links only, and the key is `<kept>/operator.pub`'s | Step 5 |
-| `log head`, `policy` | The log ends at the head you recorded, and the approved policy is your file, with the `run_program` permit | Steps 2 and 6 |
+| `log head`, `policy` | The log ends at the head you recorded, and the approved policy is your file, with a `run_program` permit in the form step 6 gives and no `forbid` over it | Steps 2 and 6 |
 | `task files` | `<config>/hyalos-os/tasks/advisories` names the set's own guest, `contract`, `sdk.py` and `script.py`, in order | [The task setup file](#the-task-setup-file) |
 
 Then check by hand that your shell finds the same engine and ledger:
@@ -312,27 +350,28 @@ The install you have stays where it is, and stays in use, until every check here
 2. **Keep the engine you have.** Copy it to a directory of its own and make the `hyalos` on your `PATH` a link to the copy, so that switching, either way, is one link:
 
    ```
-   mkdir -p ~/hyalos-prior && cp -p "$(readlink -f "$(command -v hyalos)")" ~/hyalos-prior/hyalos
-   ln -sfn ~/hyalos-prior/hyalos ~/.local/bin/hyalos
+   now="$(readlink -f "$(command -v hyalos)")"
+   mkdir -m 700 ~/hyalos-prior && cp -p "$now" ~/hyalos-prior/hyalos && cmp "$now" ~/hyalos-prior/hyalos &&
+   chmod 755 ~/hyalos-prior/hyalos && ~/hyalos-prior/hyalos log verify && ln -sfn ~/hyalos-prior/hyalos ~/.local/bin/hyalos
    sha256sum ~/hyalos-prior/hyalos
    cp -p <config>/hyalos-os/settings ~/hyalos-prior/settings
    ```
 
-   Replace `~/.local/bin/hyalos` with the path `command -v hyalos` prints. Skip the last line if you have no settings file. Keep any directory `install =` names now, too. Write the digest down in `<kept>`.
+   The link changes only once the copy is whole and has verified the log. Replace `~/.local/bin/hyalos` with the path `command -v hyalos` prints. If `~/hyalos-prior` is there from an earlier upgrade, use another name. Skip the last line if you have no settings file. Keep any directory `install =` names now, too. Write the digest down in `<kept>`.
 3. **Record the head and take a backup** with the engine you have, as in step 2, and back up the keys apart from it.
 4. **Build and check the new set** (step 1). Do not link its engine yet.
-5. **Hand-run files only:** move them as step 4 says.
+5. **Hand-run files only:** check the evidence and copy them, as [step 4](#files-from-a-hand-run) says. The originals stay where they are.
 6. **Pass the gate.** It checks the set, that the engine you kept is the file you recorded and still the one on `PATH`, that the log ends at your recorded head, and that the backup, restored into a private temporary directory, verifies there with both engines. Then it compares the ledger's key with `<kept>/operator.pub` and its links with `<kept>/links.json`, file by file:
 
    ```
    python3 -I preview/readiness.py upgrade --set <set> --inventory <kept inventory> --sha256 <digest> --commit <commit> \
-     --prior ~/hyalos-prior/hyalos --prior-sha256 <digest of step 2> --backup <backup> --head <seq:hash> --confirmed keys-backup \
+     --prior ~/hyalos-prior/hyalos --prior-sha256 <digest of step 2> --backup <backup> --head <seq:hash> --confirmed coding --confirmed keys-backup \
      --ledger-public <kept>/operator.pub --links <kept>/links.json --links-sha256 <digest> --confirmed prior-verification
    ```
 
-   With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger or a hyalOS run after all. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
+   With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
 
-   It prints `the switch may go ahead: ...` and exits 0. On `refused:`, **do not switch.** Nothing has changed, and the install you have still works. A used ledger with no inventory kept from its last run cannot pass: keep it where it is, with the install that made it. A ledger that does not match its record stays as it is: never repair its links, and never run `hyalos os ledger init` over it. Rehearse on copies while you find out why.
+   It prints `the switch may go ahead: ...` and exits 0. On `refused:`, **do not switch.** The gate changed nothing, the engine you kept is still the one on `PATH`, and a hand run's originals are where they were. A used ledger with no inventory kept from its last run cannot pass: keep it where it is, with the install that made it. A ledger that does not match its record stays as it is: never repair its links, and never run `hyalos os ledger init` over it. Rehearse on copies while you find out why.
 7. **Switch.** Point the link at the new engine and, if you have a settings file, set `install = <set>/install` in it:
 
    ```
@@ -341,10 +380,16 @@ The install you have stays where it is, and stays in use, until every check here
    hyalos log verify --expect-head <seq:hash>
    ```
 
-   Check the head before anything adds an event.
+   Check the head before anything adds an event. If you copied a hand run's files, retire the originals now, so that nothing can add to them:
+
+   ```
+   mv ~/.config/hyalos-spike ~/.config/hyalos-spike.retired && mv <launch>/ledger <launch>/ledger.retired
+   ```
+
+   Never start a run by hand again: with its key gone, a hand run makes a new key and a second chain. Then write the settings file (step 3) if you have none.
 8. **Try the coding path again** on the same kind of test issue, and compare the outcome with step 1's. Then run `hyalos log verify` and record the new head. A first hyalOS setup continues with steps 3 to 6.
 
-**Going back.** Before any hyalOS run with the new engine, point the link at `~/hyalos-prior/hyalos`, put `~/hyalos-prior/settings` back, and check that `hyalos log verify` passes. If the older engine refuses the log, keep the new one: do not restore the backup over a log that has gone on, which would drop what happened since. The ledger always stays as it is now, never as an older copy.
+**Going back.** Before any hyalOS run with the new engine, give a retired hand run's files their old names back, point the link at `~/hyalos-prior/hyalos`, put `~/hyalos-prior/settings` back, and check that `hyalos log verify` passes. If the older engine refuses the log, keep the new one: do not restore the backup over a log that has gone on, which would drop what happened since. After a hyalOS run, the ledger always stays as it is now, never as an older copy.
 
 ## Tasks the agent starts
 

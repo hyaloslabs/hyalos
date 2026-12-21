@@ -5,10 +5,11 @@
         --ledger-public <file> --policy <file> --head <seq:hash> [--task advisories]
         --confirmed webhook --confirmed canary
     python3 -I preview/readiness.py upgrade SET --prior <hyalos> --prior-sha256 <hex>
-        --backup <file> --head <seq:hash> --confirmed keys-backup
+        --backup <file> --head <seq:hash> --confirmed coding --confirmed keys-backup
         (--coding-only | --ledger-public <file> --links <file> --links-sha256 <hex>
          [--confirmed prior-verification])
-    python3 -I preview/readiness.py chain record <links> [--unused --data <dir>]
+    python3 -I preview/readiness.py chain record <links>
+        [--unused --data <dir> | --after <file> --after-sha256 <hex>]
     python3 -I preview/readiness.py chain compare <links> --links <file> --links-sha256 <hex>
 
     SET is --set <dir> --inventory <file> --sha256 <hex> --commit <commit>, as build.py check takes.
@@ -17,14 +18,17 @@ Slice 3 of docs/plans/hyalos-preview (S-03.1, S-03.2); the guide is
 docs/operations/hyalos-tasks.md. The operator runs it in their own terminal.
 
 It decides nothing and changes nothing: it approves no policy, makes no key, moves no file,
-switches no install and starts no run. A credential is looked at by its metadata only; the one
-program that reads one is the set's own `attest`, which prints a public key or nothing. No program
-of the set starts until the set matches its retained inventory. `upgrade` restores the backup only
-into a private temporary directory, which it removes.
+switches no install and starts no run. This script looks at a credential by its metadata only and
+never reads one. The programs it starts read their own, as they do when the operator types the same
+commands: `attest` the model credential and the transport key, `hyalos policy show` the engine's
+key, and `hyalos os ledger public` and `task-kernel ledger-public` the ledger's, to print its public
+half. No program of the set starts until the set matches its retained inventory. `upgrade` restores
+the backup only into a private temporary directory, which it removes.
 
 Each check that fails prints `refused: <check>: <what> (owner: <who>)`, never a value a file
 holds, and the exit is 1. What only a person can know (where the webhook posts, that the canary is
-fresh, that the keys are backed up) is refused until they say so with --confirmed.
+fresh, that a coding job ran, that the keys are backed up) is refused until they say so with
+--confirmed.
 """
 
 import argparse
@@ -37,6 +41,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -155,6 +160,8 @@ def private_file(path, what, limit=4096):
         raise Refused(f"{what} is not owned by you")
     if info.st_mode & 0o077:
         raise Refused(f"{what} is open to group or others")
+    if stat.S_IMODE(info.st_mode) not in (0o600, 0o400):
+        raise Refused(f"{what} does not have mode 600 or 400")
     if not 1 <= info.st_size <= limit:
         raise Refused(f"{what} is empty or over {limit} bytes")
 
@@ -168,7 +175,8 @@ def private_dir(path, what):
 
 
 def public_text(path, what, limit=65536):
-    """A file that holds no secret: read whole, if it is a regular file others cannot change."""
+    """A file that holds no secret: read whole, if it is a regular file others cannot change. Its
+    bytes are taken as they are, since the engine's own readers do not forgive a carriage return."""
     info = look(path, what)
     if not stat.S_ISREG(info.st_mode):
         raise Refused(f"{what} is not a regular file")
@@ -177,7 +185,7 @@ def public_text(path, what, limit=65536):
     if info.st_size > limit:
         raise Refused(f"{what} is over {limit} bytes")
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise Refused(f"{what} cannot be read") from None
 
@@ -251,7 +259,7 @@ def settings(store, install):
         "notary_signer_public": lambda v: bool(hexes.match(v)) and len(v) == 66,
     }
     values = {}
-    for number, line in enumerate(public_text(store / "settings", "settings").splitlines(), 1):
+    for number, line in enumerate(public_text(store / "settings", "settings").split("\n"), 1):
         if not line.strip():
             continue
         key, _, value = (part.strip() for part in line.partition("="))
@@ -312,11 +320,11 @@ def bindings(store):
     """The bindings file names paths, not secrets; what it names is looked at, never read."""
     private_file(store / "bindings", "bindings")
     try:
-        text = (store / "bindings").read_text(encoding="utf-8")
+        text = (store / "bindings").read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         raise Refused("bindings is not text") from None
     bad = Refused("a bindings line is not <kind> <place> <credential path>, each kind once")
-    if not text.endswith("\n"):
+    if not text.endswith("\n") or "\r" in text:
         raise bad
     seen = {}
     for line in text[:-1].split("\n"):
@@ -370,6 +378,72 @@ def log_head(engine, head, config, data):
         raise Refused("the log does not verify against the recorded head")
 
 
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|\s+|\w+|::|==|!=|<=|>=|\|\||&&|.', re.DOTALL)
+ACTION = r'Action :: "(\w+)"'
+NAMED = r'resource \. name == "([^"]*)"'
+
+
+def statements(text):
+    """A Cedar policy's statements, each as (effect, scope, conditions) with one space between
+    tokens and no comment. Only the shape is read: `hyalos policy approve` already checked it."""
+    parts = [[]]
+    for token in TOKEN.findall(text):
+        if token == ";":
+            parts.append([])
+        elif not token.isspace() and not token.startswith("//"):
+            parts[-1].append(token)
+    for statement in map(" ".join, parts):
+        found = re.match(r"(?:@ \w+ (?:\( \S.*? \) )?)*(permit|forbid) \( ([^()]*) \) ?(.*)\Z",
+                         statement)
+        if found:
+            yield found.groups()
+        elif statement:
+            yield "unread", "", ""
+
+
+def covers(scope, conditions):
+    """What a statement says of `run_program`: the target names it covers for every job, None for
+    none, or "unread" when it is not in a form this reads."""
+    found = re.match(r"principal , action(?: (==|in) (.+?))? , resource\Z", scope)
+    if not found:
+        # Another principal or resource. It still says nothing of run_program if its action does not.
+        found = re.search(r", action (==|in) (.+?) , resource", scope)
+        plain = False
+    else:
+        plain = True
+    if found and found[1]:
+        names = re.findall(ACTION, found[2])
+        if re.sub(ACTION, "", found[2]).strip("[], ") or not names:
+            return "unread"
+        reach = {"run_program"} if found[1] == "==" else {"run_program", "routine"}
+        if not reach & set(names):
+            return None
+    if not plain:
+        return "unread"
+    if not conditions:
+        return {"program", "effect.1"}
+    when = re.match(rf"when {{ ({NAMED}(?: \|\| {NAMED})*) }}\Z", conditions)
+    if when:
+        return set(re.findall(NAMED, when[1]))
+    return "unread"
+
+
+def permits(text):
+    """Whether the policy lets the advisories program run and post, as far as its text shows. No
+    command asks Cedar without a job, so a form this cannot read is refused, never taken as a yes."""
+    allowed = set()
+    for effect, scope, conditions in statements(text):
+        names = covers(scope, conditions) if effect != "unread" else "unread"
+        if effect == "permit":
+            allowed |= names if isinstance(names, set) else set()
+        elif names == "unread" or names and names & {"program", "effect.1"}:
+            raise Refused("the approved policy has a forbid that covers run_program, or that this "
+                          "cannot read")
+    if not {"program", "effect.1"} <= allowed:
+        raise Refused("the approved policy has no run_program permit for program and effect.1 in "
+                      "a form the guide gives")
+
+
 def policy(engine, path, config, data):
     kept = public_text(path, "your policy file").rstrip()
     code, out = call([engine, "policy", "show"], config, data)
@@ -380,9 +454,7 @@ def policy(engine, path, config, data):
         raise Refused("no policy is approved")
     if approved.rstrip() != kept:
         raise Refused("the approved policy is not your policy file")
-    text = re.sub(r"//[^\n]*", "", kept)
-    if not all(name in text for name in ('Action::"run_program"', '"program"', '"effect.1"')):
-        raise Refused("the approved policy names no run_program permit for program and effect.1")
+    permits(kept)
 
 
 def task_files(store, name, out):
@@ -481,12 +553,31 @@ def scan(links):
             "files": [{"name": name, "sha256": digest(links / name)} for name in names]}
 
 
-def runs_made(data):
-    """Whether the engine's data directory shows a run, whatever the links directory holds."""
+def refuse_used(data):
+    """Refuses if this install ever used hyalOS, whatever the links directory holds. Absent files
+    prove nothing, so the event log is asked: no program runs without the operator's decision on it
+    (ADR-0149), and a decision stays in the log, or in the state its compaction keeps. The log is
+    read in a private copy, so the live one is not touched."""
+    used = Refused("the engine's log or data directory shows a hyalOS program was decided or run")
     try:
-        return bool(os.listdir(data / "hyalos-os/runs"))
+        if os.listdir(data / "hyalos-os/runs"):
+            raise used
     except FileNotFoundError:
-        return False
+        pass
+    look(data / "events.db", "the event log")
+    with tempfile.TemporaryDirectory(prefix="hyalos-readiness-") as private:
+        for name in ("events.db", "events.db-wal"):
+            if (data / name).exists():
+                shutil.copyfile(data / name, Path(private) / name)
+        try:
+            with contextlib.closing(sqlite3.connect(Path(private) / "events.db")) as log:
+                found = log.execute("SELECT count(*) FROM events WHERE kind IN "
+                                    "('program.decided', 'record.linked')").fetchone()[0]
+                kept = [json.loads(state) for (state,) in log.execute("SELECT state FROM anchors")]
+        except sqlite3.Error:
+            raise Refused("the event log cannot be read") from None
+    if found or any(state.get("programs") for state in kept):
+        raise used
 
 
 def read_links_inventory(path, sha256):
@@ -524,15 +615,26 @@ def same_links(links, kept):
     return kept["links"]
 
 
+def grown(have, kept):
+    """An earlier inventory is the start of the chain found now: nothing it listed has changed."""
+    now = {f["name"]: f["sha256"] for f in have["files"]}
+    if have["links"] < kept["links"]:
+        raise Refused(f"truncated: {have['links']} links, and the inventory has {kept['links']}")
+    for file in kept["files"]:
+        if now.get(file["name"]) != file["sha256"]:
+            raise Refused(f"substituted: {ascii(file['name'])} is not the earlier inventory's")
+
+
 def record(args):
     found = scan(args.dir)
+    if args.after:
+        grown(found, read_links_inventory(args.after, args.after_sha256))
     if args.unused:
         if args.data is None:
             raise Refused("--unused needs --data, the engine's data directory")
         if found["links"]:
             raise Refused("this ledger has links, so it was used")
-        if runs_made(args.data):
-            raise Refused("the data directory holds hyalOS runs, so this ledger was used")
+        refuse_used(args.data)
     elif not found["links"]:
         raise Refused("there are no links here; only a ledger just made and never used is "
                       "recorded empty, with --unused")
@@ -597,6 +699,8 @@ def upgrade(args):
     run("log head", OPERATOR, lambda: log_head(old, args.head, config, data), ["prior install"])
     run("backup", OPERATOR, lambda: backup(args, old, new, config, data),
         ["set", "prior install"])
+    run("coding", OPERATOR, lambda: confirmed(
+        args, "coding", "you have not said a coding job ran with the install you have"))
     run("keys backup", OPERATOR, lambda: confirmed(
         args, "keys-backup", "you have not said the keys are backed up apart from the log"))
     if args.coding_only:
@@ -610,7 +714,7 @@ def upgrade(args):
         read_links_inventory(args.links, args.links_sha256))[1])
     count = run("links", OPERATOR, lambda: same_links(ledger / "ledger", kept), ["link inventory"])
     if count == 0:
-        run("unused ledger", OPERATOR, lambda: unused(data))
+        run("unused ledger", OPERATOR, lambda: refuse_used(data))
     elif count:
         run("prior verification", CUSTOMER, lambda: confirmed(
             args, "prior-verification",
@@ -619,13 +723,12 @@ def upgrade(args):
 
 
 def no_ledger(ledger, data):
-    if os.path.lexists(ledger) or runs_made(data):
-        raise Refused("this install has used hyalOS: check its ledger, not --coding-only")
-
-
-def unused(data):
-    if runs_made(data):
-        raise Refused("the data directory holds hyalOS runs, but the inventory has no links")
+    if os.path.lexists(ledger):
+        raise Refused("this install has a hyalOS ledger: check it, not --coding-only")
+    if os.path.lexists(Path(os.environ.get("HOME", "/")) / ".config/hyalos-spike/ledger-key.pem"):
+        raise Refused("hyalOS runs made by hand left a ledger key under ~/.config/hyalos-spike: "
+                      "step 4 of the guide comes first")
+    refuse_used(data)
 
 
 # --- the command line -----------------------------------------------------------------------------
@@ -647,7 +750,7 @@ def parser():
         ready.add_argument(option, required=True, type=Path)
     ready.add_argument("--task", default="advisories")
 
-    switch = command("upgrade", ["keys-backup", "prior-verification"])
+    switch = command("upgrade", ["coding", "keys-backup", "prior-verification"])
     switch.add_argument("--prior", required=True)
     switch.add_argument("--prior-sha256", required=True)
     switch.add_argument("--backup", required=True, type=Path)
@@ -662,6 +765,8 @@ def parser():
     make.add_argument("dir", type=Path)
     make.add_argument("--unused", action="store_true")
     make.add_argument("--data", type=Path)
+    make.add_argument("--after", type=Path)
+    make.add_argument("--after-sha256")
     compare = verbs.add_parser("compare", allow_abbrev=False)
     compare.add_argument("dir", type=Path)
     compare.add_argument("--links", required=True, type=Path)
@@ -679,6 +784,9 @@ def main(argv):
         if args.coding_only and any(ledger) or not args.coding_only and not all(ledger):
             top.error("upgrade takes --coding-only, or --ledger-public, --links and --links-sha256")
         return upgrade(args)
+    if args.verb == "record" and (bool(args.after) != bool(args.after_sha256)
+                                  or args.after and args.unused):
+        top.error("chain record takes --unused, or --after with --after-sha256")
     try:
         if args.verb == "record":
             record(args)
