@@ -32,23 +32,21 @@ The host needs x86-64 Linux 5.13 or later with Landlock, `/dev/kvm` open to your
 Run this first in every shell you use for these steps, and make `<kept>` with `mkdir -p -m 700 <kept>`:
 
 ```
-umask 077
+umask 022
 set -o noclobber
 ```
 
-Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept. The clone in step 1 is the one exception to the `umask`.
+Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. A stricter value for the whole shell stops coding jobs: the sandbox image, a microVM's disk and a job's skills are made from files with these modes, and the job runs as another account. So only the commands that write a credential use `umask 077`, as shown. The other files are private by their directory. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept.
 
 ## 1. Build the install
 
 No hyalOS program has a release: `release.yml` publishes the engine's binary and its sandbox image, and `release-verifier.yml` the verifier ([ADR-0111](../adr/0111-a-tag-requires-its-evidence-and-a-human-pushes-it.md), [ADR-0131](../adr/0131-a-verifier-release-is-confirmed-two-ways.md)). So you build the set yourself, from one commit, with `preview/build.py`. It needs a clean clone of this repository at the commit you mean to run, the toolchain `rust-toolchain.toml` pins, and the kernel image's target (`rustup target add x86_64-unknown-none`), on x86-64 Linux:
 
 ```
-(umask 022 && git clone https://github.com/hyaloslabs/hyalos <clone> && git -C <clone> checkout --detach <commit>)
+git clone https://github.com/hyaloslabs/hyalos <clone> && git -C <clone> checkout --detach <commit>
 cd <clone>
 python3 -I preview/build.py stage <work>
 ```
-
-The clone needs `umask 022` because the sandbox image takes its files' modes from it, and a job's account must be able to read them.
 
 `<work>` is a new directory outside the clone. Before it builds anything, `stage` refuses a clone with any change or untracked file, another toolchain, an inherited variable that changes a build (`RUSTFLAGS`, `RUSTC_WRAPPER`, any `CARGO_` setting but `CARGO_HOME`, a C compiler's flags) and any Cargo configuration but the two this repository commits. Then it builds the engine, the hyalOS programs and the kernel image with `--release --locked` and no `--features`, each into a fresh target directory under `<work>`, and checks that the verifier names the commit. It writes:
 
@@ -80,7 +78,7 @@ docker run --rm --network none --user 65534:65534 hyalos-sandbox:<commit> sh -c 
   'cat /etc/gitconfig /etc/hyalos/codex/config.toml /etc/claude-code/managed-settings.json > /dev/null && git config --system -l > /dev/null && echo readable'
 ```
 
-It must print `readable`. If it says `Permission denied`, the clone was made with another `umask`: every job's git would fail, and `hyalos doctor` does not see it. Run `chmod -R go+rX images/sandbox` in the clone and build again. An engine built from source runs jobs in `hyalos-sandbox:latest`. On a host with no Hyalos, name it that now: `docker tag hyalos-sandbox:<commit> hyalos-sandbox:latest`. On a host that has one, the upgrade does it at the switch.
+It must print `readable`. If it says `Permission denied`, the clone was made with a stricter `umask`: every job's git would fail, and `hyalos doctor` does not see it. Run `chmod -R go+rX images/sandbox` in the clone and build again. An engine built from source runs jobs in `hyalos-sandbox:latest`. On a host with no Hyalos, name it that now: `docker tag hyalos-sandbox:<commit> hyalos-sandbox:latest`. On a host that has one, the upgrade does it at the switch.
 
 ### What the engine starts
 
@@ -96,7 +94,7 @@ This engine writes every event at version 27, whatever the event is, and a `hyal
 
 ```
 hyalos log verify
-hyalos log backup <new-file> --expect-head <seq:hash>
+(umask 077 && hyalos log backup <new-file> --expect-head <seq:hash>)
 ```
 
 The first prints `ok: <n> events, head <seq:hash>`. Keep the head and the backup where the engine host cannot write, as [keys-and-recovery.md](keys-and-recovery.md) says. The backup holds no key: back up `engine.key`, `operator.key` and the ledger's key yourself, apart from it. That key is `<config>/hyalos-ledger/ledger-key.pem` or, after hand runs, `~/.config/hyalos-spike/ledger-key.pem`.
@@ -146,10 +144,12 @@ The engine reads its hyalOS credentials from `<config>/hyalos-os/` alone. Put ea
 `cat` reads the secret from your terminal, so it is in no command line or shell history. Paste it, press Enter, then Ctrl-D:
 
 ```
-cat > <config>/hyalos-os/model.key
-cat > <config>/hyalos-os/discord.webhook
-printf '1 discord %s\n' <config>/hyalos-os/discord.webhook > <config>/hyalos-os/bindings
+(umask 077 && cat > <config>/hyalos-os/model.key)
+(umask 077 && cat > <config>/hyalos-os/discord.webhook)
+(umask 077 && printf '1 discord %s\n' <config>/hyalos-os/discord.webhook > <config>/hyalos-os/bindings)
 ```
+
+Run them one at a time, and paste only while `cat` waits. If the line says `cannot overwrite existing file`, nothing waits: your shell would take a pasted secret as a command and keep it in its history. To replace a credential, delete the old file first.
 
 `transport.key` is there from step 3. Go on with [the model credential's length](#the-model-credentials-length).
 
@@ -202,7 +202,7 @@ mkdir -m 700 <config>/hyalos-refused && mv <config>/hyalos-ledger <config>/hyalo
 **Rewrite the bindings.** Each line is `<kind> <place> <credential path>`. Rewrite only the third field of each line to `<config>/hyalos-os/<the same file name>`, and leave the kind and the place as they are:
 
 ```
-(cd <config>/hyalos-os &&
+(umask 077 && cd <config>/hyalos-os &&
 awk -v store="$PWD" '{ n = split($3, part, "/"); print $1, $2, store "/" part[n] }' bindings > bindings.new && mv bindings.new bindings &&
 awk '{ print $3 }' bindings | xargs stat -c '%n %U %a %s')
 ```
