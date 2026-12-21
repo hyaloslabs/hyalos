@@ -31,20 +31,20 @@ Checked at `34b495f`.
 
 | ID | Shown by |
 |---|---|
-| S-03.1 | In part. The guide's steps 1 to 6 and "Check that it is ready"; `s_03_1_each_part_of_the_setup_is_checked`, where each fault in the setup is refused by its own check, naming its owner. On bot1, 13 of the 16 checks passed on a setup made with the guide's commands and fixture credentials. **Not shown:** the policy approval, the webhook's destination and the canary, which are the owners' |
-| S-03.1.e1 | `s_03_1_e1_a_finished_setup_is_ready`, with stubs: all 16 checks, nothing changed, and only read-only commands started. **Not shown** on a host its owners set up |
+| S-03.1 | In part. The guide's steps 1 to 6 and "Check that it is ready"; `s_03_1_each_part_of_the_setup_is_checked`, where each fault in the setup is refused by its own check, naming its owner. On bot1, 13 of the 17 checks passed on a setup made with the guide's commands and fixture credentials. **Not shown:** the policy approval, the webhook's destination, the canary and which engine each client starts, which are the owners' |
+| S-03.1.e1 | `s_03_1_e1_a_finished_setup_is_ready`, with stubs: all 17 checks, nothing changed, and only read-only commands started. **Not shown** on a host its owners set up |
 | S-03.1.e2 | `s_03_1_e2_an_unsafe_host_or_credential_is_named_and_nothing_runs`. On bot1 with the real programs: in a container without `/dev/kvm`, `refused: host: /dev/kvm is missing or cannot be opened`; with `model.key` at 0644, `refused: model credential: model.key is open to group or others`. Neither prints a value or starts a run |
 | S-03.2 | In part. `readiness.py upgrade` and the guide's "Upgrade an existing install"; the rows below. On bot1 a hand run's files, fixtures, were copied by the guide's commands and passed the gate, with the originals unchanged. **Not shown:** an older engine refusing the log after a switch, which was read in the code; v1 coding on a disposable issue before and after a switch (a paid job), and a real spike ledger's move |
 | S-03.2.e1 | `s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back`. On bot1, the events of its v1 log from before the first hyalOS decision (119 events), put in a fixture log of their own, were backed up, restored and verified at the recorded head by the installed engine and the new one. The gate passed coding-only and with an unused ledger; after the switch, `log verify --expect-head` passed and `os ledger public` equalled the pin. With the committed evidence's 12-link chain as a used ledger, only the customer's word was missing. The `--confirmed` flags given there were for fixtures. **Not shown:** "coding works", above |
 | S-03.2.e2 | `s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch`: each refusal leaves every file and the engine on `PATH` as they were. On bot1, separately: a truncated backup, a wrong head, a wrong pin, and links truncated, ambiguous, missing and substituted were each refused, and the prior install's files were byte for byte the same after the backup and head refusals. A copy of its whole log (184 events), which holds hyalOS decisions, was refused as coding-only and as unused, with no ledger or run directory there to show it. The events from before version 27 (118, the last of version 24) were refused as leaving no way back, until `--confirmed one-way` |
 
-**Verify.** `python3 -I preview/test_readiness.py`: every case passed (436 runs). The three `cargo test -p hyalos` suites run in CI, since no cargo test runs on the development machine: CI_COUNTS
+**Verify.** `python3 -I preview/test_readiness.py`: every case passed (457 runs). The three `cargo test -p hyalos` suites run in CI, since no cargo test runs on the development machine. On `1749e2d` (run 50843570856, `HYALOS_REQUIRE_GIT` set, as in every run of that job) `run_job` passed 16, `log_backup` 4 and `os_setup` 11, none failed or ignored; later commits change no Rust.
 
-**Mutation check.** 122 changes to `readiness.py`, each one refusal removed or one rule weakened, all fail the test, and the unchanged script passes in the same harness. An earlier version of this file claimed 87 of 87. That was void: the harness's copies failed whatever the change, and there was no control to show it. The first sound run left 9 changes uncaught and a later one, over new rules, 2. All 11 now have cases.
+**Mutation check.** 130 changes to `readiness.py`, each one refusal removed or one rule weakened, all fail the test, and the unchanged script passes in the same harness. An earlier version of this file claimed 87 of 87. That was void: the harness's copies failed whatever the change, and there was no control to show it. The first sound run left 9 changes uncaught and later ones, over new rules, 2. All now have cases.
 
 **Timing.** On bot1, 4 seconds from the copied set to the readiness report, scripted. That is not the cold setup time M1 needs: the owners' steps are not in it.
 
-**Skips.** None in `test_readiness.py`. Not run: a real `hyalos policy show` with an approved policy, since the fixture had no engine key and none was made with a decision.
+**Skips.** None in `test_readiness.py`. Not run on bot1: `upgrade`'s look at the engine's locks and `check`'s question about clients, added after the last rehearsal and shown only with stubs. Not run anywhere: a real `hyalos policy show` with an approved policy, since the fixture had no engine key and none was made with a decision.
 
 ## Deviations
 
@@ -52,12 +52,13 @@ Checked at `34b495f`.
 |---|---|---|---|
 | Verify runs the `cargo test` command | CI runs it | Project rule: no local cargo | n |
 | Time empty-host setup through readiness | Only the scripted part was timed | The rest is the owners' steps | n |
+| Move the spike's credentials and its ledger key | They are copied, and the originals renamed at the switch, then deleted once a record on the migrated ledger is verified | A move before the gate leaves no prior state if the gate refuses (S-03.2.e2) | n: the engine still uses one key and one chain |
 | Rehearse the spike's migration | The committed evidence chain stood in for a used ledger; no spike file was looked at | Moving spike secrets is the operator's | n |
 
 ## Decisions
 
 - `readiness.py` decides and changes nothing. It has three commands: `check` before a first task, `upgrade` before a switch, and `chain`, which records and compares the ledger's links. The switch itself is one symbolic link the operator changes.
-- What no program can see is refused until its owner says so with `--confirmed`: the webhook's destination, the canary, a coding job on the prior install, the keys' backup, and the customer's verification of the latest record.
+- What no program can see is refused until its owner says so with `--confirmed`: the webhook's destination, the canary, which engine each client starts, a coding job on the prior install, the keys' backup, and the customer's verification of the latest record.
 - Credentials are looked at by metadata only. The set's own `attest pinned` and `attest link-key` read the two keys, as the guide already had the operator do. `link-key` makes a missing key, so it starts only once the file is there and safe.
 - Nothing in the set starts until the set matches its inventory. The event log is asked whether hyalOS was ever used, in a private copy, since absent files prove nothing: no program runs without the operator's decision, which the log or its compacted state keeps. Programs start with only `PATH`, `HOME` and the two Hyalos directories in their environment, and their output is never printed.
 - The link inventory lists every file in order with its SHA-256, and `chain` also checks each link's number and the hash it names. An empty one is recorded only with `--unused`, and is refused if the engine ever decided or ran a program. A longer one is recorded with `--after`, only over an unchanged start.
@@ -71,6 +72,8 @@ Checked at `34b495f`.
 
 - The set must be owned by the operator, not root, for a task the agent starts: `hyalos-task-start` refuses a guest or task file of another account, though `build.py check` and the engine accept root.
 - Many systems' default umask, 002, makes group-writable files, which the checks refuse. The guide starts with `umask 077`.
+- `hyalos setup agent` registers the engine by its resolved file, not by the link on `PATH`, so a Claude Code registration does not follow a switch between sets. The guide has the operator look, and `check` asks. Slice 5's client setup needs this.
+- An empty engine ledger beside a hand run's key has no path: nothing on the host shows it was never used. The guide's table says so, and the gate refuses it.
 - `hyalos log verify` decodes only decisions, so it passes on a log its engine cannot open. Only a command that opens the engine, such as `policy show`, tells whether an older one still can. v0.1.10 is the first release that reads version 27. Slice 7's rollback rehearsal needs this.
 - An engine built from source runs jobs in `hyalos-sandbox:latest`, a release in the image it names by digest, so an upgrade from a release needs the image built first. The guide says so.
 - bot1's v1 install has hyalOS decisions in its log. The first rehearsal passed a copy of it as coding-only, because the gate then looked only for files; the review's finding led to the log check that refuses it.

@@ -3,7 +3,7 @@
 
     python3 -I preview/readiness.py check SET --pins <file> --enrolled <file>
         --ledger-public <file> --policy <file> --head <seq:hash> [--task advisories]
-        --confirmed webhook --confirmed canary
+        --confirmed webhook --confirmed canary --confirmed clients
     python3 -I preview/readiness.py upgrade SET --prior <hyalos> --prior-sha256 <hex>
         --backup <file> --head <seq:hash> --confirmed coding --confirmed keys-backup
         [--confirmed one-way]
@@ -28,12 +28,13 @@ the backup only into a private temporary directory, which it removes.
 
 Each check that fails prints `refused: <check>: <what> (owner: <who>)`, never a value a file
 holds, and the exit is 1. What only a person can know (where the webhook posts, that the canary is
-fresh, that a coding job ran, that the keys are backed up) is refused until they say so with
+fresh, which engine each client starts, that a coding job ran, that the keys are backed up) is refused until they say so with
 --confirmed.
 """
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -497,6 +498,8 @@ def check(args):
     run = report.run
     run("set", OPERATOR, lambda: check_set(args))
     run("PATH", OPERATOR, lambda: on_path(engine))
+    run("clients", OPERATOR, lambda: confirmed(
+        args, "clients", "you have not said every MCP client starts the set's engine"))
     run("host", OPERATOR, lambda: host(install, config, data), ["set"])
     run("directories", OPERATOR, lambda: (private_dir(config, "the config directory"),
                                           private_dir(store, "hyalos-os")))
@@ -582,8 +585,8 @@ def refuse_used(data):
     home = Path(os.environ.get("HOME", "/")) / ".config"
     for name in ("hyalos-spike", "hyalos-spike.retired"):
         if os.path.lexists(home / name / "ledger-key.pem"):
-            raise Refused(f"hyalOS runs made by hand left a ledger key in ~/.config/{name}: "
-                          "step 4 of the guide comes first")
+            raise Refused(f"hyalOS runs made by hand left a ledger key in ~/.config/{name}, so "
+                          "nothing shows that this host has no used ledger: see the guide's table")
     used = Refused("the engine's log or data directory shows a hyalOS program was decided or run")
     try:
         if os.listdir(data / "hyalos-os/runs"):
@@ -713,6 +716,7 @@ def upgrade(args):
     run = report.run
     run("set", OPERATOR, lambda: check_set(args))
     old = run("prior install", OPERATOR, lambda: prior(args, out))
+    run("no run in progress", OPERATOR, lambda: quiet(config, data))
     run("log head", OPERATOR, lambda: log_head(old, args.head, config, data), ["prior install"])
     run("backup", OPERATOR, lambda: backup(args, old, new, config, data),
         ["set", "prior install"])
@@ -740,11 +744,37 @@ def upgrade(args):
     return report.end(f"the switch may go ahead: the ledger continues at {count} links")
 
 
+def quiet(config, data):
+    """No run is in progress or waiting, by the locks the engine's runners hold for as long as they
+    live (core/hyalos/src/runs.rs, and the ledger directory's own in run_cmd/os.rs). Each is tried
+    shared and let go at once, so nothing is changed. A lock that cannot be tried counts as held."""
+    try:
+        locks = [data / "runs" / n for n in sorted(os.listdir(data / "runs")) if n.endswith(".lock")]
+    except FileNotFoundError:
+        locks = []
+    if os.path.lexists(config / "hyalos-ledger"):
+        locks.append(config / "hyalos-ledger")
+    for path in locks:
+        try:
+            held = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("a run is in progress or waiting: let it end, or cancel it, first") from None
+        finally:
+            os.close(held)
+
+
 def way_back(args, data):
     """An engine opens a log only if it can read every event in it, and `log verify` does not show
     that: it decodes decisions alone. So the prior engine must write the version the new one does,
     seen in the last event, which the coding job just run with it wrote."""
     (last,) = ask_log(data, "SELECT schema_version FROM events ORDER BY seq DESC LIMIT 1")
+    if last and last[0][0] > EVENTS:
+        raise Refused(f"the log's last event is newer than version {EVENTS}, so the new engine "
+                      "cannot open the log")
     if not last or last[0][0] < EVENTS:
         confirmed(args, "one-way", f"the log's last event is older than version {EVENTS}, so after "
                   "the new engine's first event the prior one cannot open the log. Upgrade to the "
@@ -771,7 +801,7 @@ def parser():
         sub.add_argument("--confirmed", action="append", default=[], choices=confirmations)
         return sub
 
-    ready = command("check", ["webhook", "canary"])
+    ready = command("check", ["webhook", "canary", "clients"])
     for option in ("--pins", "--enrolled", "--ledger-public", "--policy"):
         ready.add_argument(option, required=True, type=Path)
     ready.add_argument("--task", default="advisories")

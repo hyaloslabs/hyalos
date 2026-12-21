@@ -11,6 +11,8 @@ and CI's `os_setup`, `log_backup` and `release_switches` tests hold their exits.
 loopback, no credential, no decision. Exits 0 only if every assertion holds.
 """
 
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -108,6 +110,17 @@ def write(path, text, mode=0o600):
         path.chmod(0o600)
     path.write_text(text)
     path.chmod(mode)
+
+
+class Held:
+    """A lock held as a runner holds it: exclusive, for as long as the file is open."""
+
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDONLY)
+        fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def close(self):
+        os.close(self.fd)
 
 
 def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=(), version=27):
@@ -252,7 +265,8 @@ class World:
         return ["--set", str(self.set), "--inventory", str(self.kept / "inventory.json"),
                 "--sha256", self.inventory_sha, "--commit", COMMIT]
 
-    def check(self, *more, confirm=("webhook", "canary"), head=HEAD, **env):
+    def check(self, *more, confirm=("webhook", "canary", "clients"), head=HEAD,
+              **env):
         args = ["check", *self.set_args(), "--pins", str(self.kept / "pins"),
                 "--enrolled", str(self.kept / "enrolled"),
                 "--ledger-public", str(self.kept / "ledger.pub"),
@@ -327,7 +341,7 @@ def s_03_1_e1_a_finished_setup_is_ready(case):
     done = w.check()
     expect(case, done.returncode == 0, done.stderr)
     expect(case, done.stdout.splitlines()[-1] == f"ready at {COMMIT}: task advisories", done.stdout)
-    for name in ("set", "PATH", "host", "directories", "settings", "customer pins",
+    for name in ("set", "PATH", "clients", "host", "directories", "settings", "customer pins",
                  "notary listener", "canary", "model credential", "transport enrolment", "bindings",
                  "webhook destination", "ledger key", "log head", "policy", "task files"):
         expect(case, f"ok: {name}" in done.stdout.splitlines(), f"{name} was not checked")
@@ -448,8 +462,9 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(inside("enrolled"), "transport enrolment", "inside the install")
     trial(lambda w: w.server.close(), "notary listener", "nothing answers", "customer")
     # What only a person knows.
-    trial(nothing, "canary", "pass --confirmed canary", "customer", confirm=("webhook",))
-    trial(nothing, "webhook destination", "pass --confirmed webhook", confirm=("canary",))
+    trial(nothing, "canary", "pass --confirmed canary", "customer", confirm=("webhook", "clients"))
+    trial(nothing, "webhook destination", "pass --confirmed webhook", confirm=("canary", "clients"))
+    trial(nothing, "clients", "pass --confirmed clients", confirm=("webhook", "canary"))
     # What the set's own programs say.
     trial(lambda w: w.answer("attest pinned", 1), "model credential", "does not send")
     trial(lambda w: w.answer(f"attest link-key {w.store}/transport.key", 1, ENROLLED + "\n"),
@@ -640,6 +655,12 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         (w.kept / "backup.db").symlink_to(w.data / "backup.db")
 
     trial(in_data, "backup", "inside the install")
+
+    def in_config(w):
+        shutil.move(w.kept / "backup.db", w.config / "backup.db")
+        (w.kept / "backup.db").symlink_to(w.config / "backup.db")
+
+    trial(in_config, "backup", "inside the install")
     trial(lambda w: w.answer("hyalos-old log verify", 1), "log head", "does not verify", only=False)
     trial(lambda w: w.answer("hyalos log verify", 1), "backup", "the new engine does not verify")
     trial(lambda w: event_log(w.data / "events.db", "8:" + "ab" * 32), "log head", "does not verify")
@@ -760,6 +781,26 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         trial(sign, "unused ledger", what, links=0)
         trial(lambda w: (shutil.rmtree(w.ledger), sign(w)), "no ledger", what, coding=True)
     trial(nothing, "no ledger", "has a hyalOS ledger", coding=True)
+    # An unused ledger beside a hand run's key: nothing shows it is the only one.
+    trial(lambda w: write(w.base / ".config/hyalos-spike/ledger-key.pem", PLANTED), "unused ledger",
+          "see the guide's table", links=0)
+    # A run in progress or waiting holds a lock, and its runner is the prior engine. One that ended
+    # left the file, unlocked.
+    for name in ("data/runs/task-4.lock", "data/runs/start-0a.lock", "config/hyalos-ledger"):
+        w = current = world()
+        w.switch(w.old)
+        if name.startswith("data"):
+            write(w.base / name, "")
+        with contextlib.closing(Held(w.base / name)):
+            done = w.upgrade()
+        refused(case, done, "no run in progress", "a run is in progress or waiting")
+        alone(case, done)
+        done = w.upgrade()
+        expect(case, done.returncode == 0, f"{name}: refused with no run: {done.stderr}")
+    trial(lambda w: write(w.data / "runs/task-4.lock", "", 0o000), "no run in progress",
+          "cannot be read")
+    trial(lambda w: (w.data / "runs").mkdir(mode=0o000), "no run in progress", "cannot be read")
+    trial(lambda w: event_log(w.data / "events.db", version=28), "way back", "newer than version 27")
     # Whether the prior engine could open the log once the new one has written to it.
     old = lambda w: event_log(w.data / "events.db", version=26)
     trial(old, "way back", "older than version 27")
