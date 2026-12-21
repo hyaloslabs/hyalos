@@ -6,6 +6,7 @@
         --confirmed webhook --confirmed canary
     python3 -I preview/readiness.py upgrade SET --prior <hyalos> --prior-sha256 <hex>
         --backup <file> --head <seq:hash> --confirmed coding --confirmed keys-backup
+        [--confirmed one-way]
         (--coding-only | --ledger-public <file> --links <file> --links-sha256 <hex>
          [--confirmed prior-verification])
     python3 -I preview/readiness.py chain record <links>
@@ -50,6 +51,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+EVENTS = 27  # the event version this commit's engine writes (core/types/src/event.rs)
 LINKS_SCHEMA = "hyalos.preview-links/1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEAD = re.compile(r"[0-9]{1,20}:[0-9a-f]{64}\Z")
@@ -378,27 +380,31 @@ def log_head(engine, head, config, data):
         raise Refused("the log does not verify against the recorded head")
 
 
-TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|\s+|\w+|::|==|!=|<=|>=|\|\||&&|.', re.DOTALL)
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n\r]*|\s+|\w+|::|==|!=|<=|>=|\|\||&&|.', re.DOTALL)
 ACTION = r'Action :: "(\w+)"'
 NAMED = r'resource \. name == "([^"]*)"'
 
 
 def statements(text):
     """A Cedar policy's statements, each as (effect, scope, conditions) with one space between
-    tokens and no comment. Only the shape is read: `hyalos policy approve` already checked it."""
+    tokens and no comment. Only the shape is read: `hyalos policy approve` already checked it. A
+    string is kept only if it is plain: one with an escape could spell any name, so nothing here
+    can read it, and any other is some name that is none of those looked for."""
     parts = [[]]
     for token in TOKEN.findall(text):
         if token == ";":
             parts.append([])
         elif not token.isspace() and not token.startswith("//"):
+            if token.startswith('"') and not re.match(r'"[\w.>/-]*"\Z', token):
+                token = "?" if "\\" in token else '"?"'
             parts[-1].append(token)
-    for statement in map(" ".join, parts):
-        found = re.match(r"(?:@ \w+ (?:\( \S.*? \) )?)*(permit|forbid) \( ([^()]*) \) ?(.*)\Z",
-                         statement)
-        if found:
-            yield found.groups()
-        elif statement:
-            yield "unread", "", ""
+    for tokens in parts:
+        while tokens[:1] == ["@"]:  # an annotation: @name or @name("text")
+            tokens = tokens[5:] if tokens[2:3] == ["("] else tokens[2:]
+        if not tokens:
+            continue
+        found = re.match(r"(permit|forbid) \( ([^()]*) \) ?(.*)\Z", " ".join(tokens))
+        yield found.groups() if found else ("unread", "", "")
 
 
 def covers(scope, conditions):
@@ -553,17 +559,9 @@ def scan(links):
             "files": [{"name": name, "sha256": digest(links / name)} for name in names]}
 
 
-def refuse_used(data):
-    """Refuses if this install ever used hyalOS, whatever the links directory holds. Absent files
-    prove nothing, so the event log is asked: no program runs without the operator's decision on it
-    (ADR-0149), and a decision stays in the log, or in the state its compaction keeps. The log is
-    read in a private copy, so the live one is not touched."""
-    used = Refused("the engine's log or data directory shows a hyalOS program was decided or run")
-    try:
-        if os.listdir(data / "hyalos-os/runs"):
-            raise used
-    except FileNotFoundError:
-        pass
+def ask_log(data, *queries):
+    """What each query finds in the event log, read in a private copy with its write-ahead file, so
+    the live log is not touched."""
     look(data / "events.db", "the event log")
     with tempfile.TemporaryDirectory(prefix="hyalos-readiness-") as private:
         for name in ("events.db", "events.db-wal"):
@@ -571,12 +569,31 @@ def refuse_used(data):
                 shutil.copyfile(data / name, Path(private) / name)
         try:
             with contextlib.closing(sqlite3.connect(Path(private) / "events.db")) as log:
-                found = log.execute("SELECT count(*) FROM events WHERE kind IN "
-                                    "('program.decided', 'record.linked')").fetchone()[0]
-                kept = [json.loads(state) for (state,) in log.execute("SELECT state FROM anchors")]
+                return [log.execute(query).fetchall() for query in queries]
         except sqlite3.Error:
             raise Refused("the event log cannot be read") from None
-    if found or any(state.get("programs") for state in kept):
+
+
+def refuse_used(data):
+    """Refuses if this install ever used hyalOS, whatever the links directory holds. Absent files
+    prove nothing, so the event log is asked: the engine runs no program without the operator's
+    decision on it (ADR-0149), and a decision stays in the log, or in the state its compaction
+    keeps. A hand run wrote no event, but it left its key."""
+    home = Path(os.environ.get("HOME", "/")) / ".config"
+    for name in ("hyalos-spike", "hyalos-spike.retired"):
+        if os.path.lexists(home / name / "ledger-key.pem"):
+            raise Refused(f"hyalOS runs made by hand left a ledger key in ~/.config/{name}: "
+                          "step 4 of the guide comes first")
+    used = Refused("the engine's log or data directory shows a hyalOS program was decided or run")
+    try:
+        if os.listdir(data / "hyalos-os/runs"):
+            raise used
+    except FileNotFoundError:
+        pass
+    events, states = ask_log(
+        data, "SELECT 1 FROM events WHERE kind IN ('program.decided', 'record.linked') LIMIT 1",
+        "SELECT state FROM anchors")
+    if events or any(json.loads(state).get("programs") for (state,) in states):
         raise used
 
 
@@ -699,6 +716,7 @@ def upgrade(args):
     run("log head", OPERATOR, lambda: log_head(old, args.head, config, data), ["prior install"])
     run("backup", OPERATOR, lambda: backup(args, old, new, config, data),
         ["set", "prior install"])
+    run("way back", OPERATOR, lambda: way_back(args, data))
     run("coding", OPERATOR, lambda: confirmed(
         args, "coding", "you have not said a coding job ran with the install you have"))
     run("keys backup", OPERATOR, lambda: confirmed(
@@ -722,12 +740,20 @@ def upgrade(args):
     return report.end(f"the switch may go ahead: the ledger continues at {count} links")
 
 
+def way_back(args, data):
+    """An engine opens a log only if it can read every event in it, and `log verify` does not show
+    that: it decodes decisions alone. So the prior engine must write the version the new one does,
+    seen in the last event, which the coding job just run with it wrote."""
+    (last,) = ask_log(data, "SELECT schema_version FROM events ORDER BY seq DESC LIMIT 1")
+    if not last or last[0][0] < EVENTS:
+        confirmed(args, "one-way", f"the log's last event is older than version {EVENTS}, so after "
+                  "the new engine's first event the prior one cannot open the log. Upgrade to the "
+                  "v0.1.10 release first, or accept that there is no way back")
+
+
 def no_ledger(ledger, data):
     if os.path.lexists(ledger):
         raise Refused("this install has a hyalOS ledger: check it, not --coding-only")
-    if os.path.lexists(Path(os.environ.get("HOME", "/")) / ".config/hyalos-spike/ledger-key.pem"):
-        raise Refused("hyalOS runs made by hand left a ledger key under ~/.config/hyalos-spike: "
-                      "step 4 of the guide comes first")
     refuse_used(data)
 
 
@@ -750,7 +776,7 @@ def parser():
         ready.add_argument(option, required=True, type=Path)
     ready.add_argument("--task", default="advisories")
 
-    switch = command("upgrade", ["coding", "keys-backup", "prior-verification"])
+    switch = command("upgrade", ["coding", "keys-backup", "one-way", "prior-verification"])
     switch.add_argument("--prior", required=True)
     switch.add_argument("--prior-sha256", required=True)
     switch.add_argument("--backup", required=True, type=Path)

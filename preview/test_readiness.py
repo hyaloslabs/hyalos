@@ -35,8 +35,8 @@ SIGNING, TRANSPORT, ENROLLED = "02" + "1f" * 32, "30" * 60, "31" * 60
 PEM = "-----BEGIN PUBLIC KEY-----\nMFkwEwYH\n-----END PUBLIC KEY-----\n"
 POLICY = ('// mine\npermit (principal, action == Action::"run_program", resource)\n'
           'when { resource.name == "program" || resource.name == "effect.1" };\n')
-# In every file that holds a secret. No output may hold it.
-SECRET = "SECRET-NEVER-PRINTED"
+# What the tests plant in every file whose contents must stay unread. No output may hold it.
+PLANTED = "PLANTED-NEVER-PRINTED"
 
 # Every stub program: it logs how it was started, then answers as `answers/<program> <words>` says:
 # an exit code on the first line, and what to print after it. The engine's log has the real one's
@@ -51,11 +51,11 @@ with open(home / "started", "a") as log:
 words = [a for a in args if not a.startswith(("-", "/"))]
 answer = home / "answers" / " ".join([name, *args[:2]]).replace("/", "_")
 if answer.exists():
-    code, _, text = answer.read_text().partition("\n")
+    code, _, text = answer.read_bytes().decode().partition("\n")
     if code == "hang":
         time.sleep(60)
     sys.stdout.write(text)
-    sys.stderr.write("{secret}")
+    sys.stderr.write("{planted}")
     sys.exit(int(code))
 if name.startswith("hyalos") and args[:1] == ["log"]:
     opt = dict(zip(args, args[1:]))
@@ -110,13 +110,15 @@ def write(path, text, mode=0o600):
     path.chmod(mode)
 
 
-def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=()):
+def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=(), version=27):
     path.unlink(missing_ok=True)
     log = sqlite3.connect(path)
-    log.executescript("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT);"
+    log.executescript("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT, "
+                      "schema_version INTEGER);"
                       "CREATE TABLE anchors (seq INTEGER PRIMARY KEY, state BLOB);"
                       "CREATE TABLE stub (head TEXT)")
-    log.executemany("INSERT INTO events (kind) VALUES (?)", [(k,) for k in kinds])
+    log.executemany("INSERT INTO events (kind, schema_version) VALUES (?, ?)",
+                    [(k, version) for k in kinds])
     log.executemany("INSERT INTO anchors (state) VALUES (?)", [(a.encode(),) for a in anchors])
     log.execute("INSERT INTO stub VALUES (?)", (head,))
     log.commit()
@@ -168,12 +170,12 @@ class World:
         write(self.kept / "ledger.pub", PEM)
         write(self.kept / "policy.cedar", POLICY)
         for name in ("model.key", "transport.key", "discord.webhook"):
-            write(self.store / name, SECRET)
+            write(self.store / name, PLANTED)
         write(self.store / "bindings", f"1 discord {self.store}/discord.webhook\n")
         self.task()
-        write(self.ledger / "ledger-key.pem", SECRET)
+        write(self.ledger / "ledger-key.pem", PLANTED)
         write(self.config / "engine.pub", "public")
-        write(self.config / "engine.key", SECRET)
+        write(self.config / "engine.key", PLANTED)
         event_log(self.data / "events.db")
         event_log(self.kept / "backup.db")
         self.links(links)
@@ -186,7 +188,7 @@ class World:
         self.answer(f"task-kernel ledger-public {self.ledger}", 0, PEM)
 
     def stub(self, name):
-        return STUB.format(python=sys.executable, home=str(self.home), name=name, secret=SECRET)
+        return STUB.format(python=sys.executable, home=str(self.home), name=name, planted=PLANTED)
 
     def answer(self, call, code, text=""):
         write(self.home / "answers" / call.replace("/", "_"), f"{code}\n{text}")
@@ -242,7 +244,7 @@ class World:
                       str(self.limit or 120), str(self.owner)]
         done = subprocess.run([sys.executable, "-I", *script, *args],
                               env=env, capture_output=True, text=True)
-        expect(args[0], SECRET not in done.stdout + done.stderr, "it printed a secret")
+        expect(args[0], PLANTED not in done.stdout + done.stderr, "it printed what was planted")
         expect(args[0], "Traceback" not in done.stderr, done.stderr)
         return done
 
@@ -410,8 +412,8 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(lambda w: w.settings(install="/opt/other"), "settings", "install is not the checked", only=False)
     for key in ("install", "notary_address", "notary_transport_public", "notary_signer_public"):
         trial(lambda w: w.settings(**{key: None}), "settings", f"does not set {key}", only=False)
-        trial(lambda w: w.settings(**{key: SECRET}), "settings", "is not one of the four", only=False)
-    trial(lambda w: w.settings(token=SECRET), "settings", "line 5 is not one", only=False)
+        trial(lambda w: w.settings(**{key: PLANTED}), "settings", "is not one of the four", only=False)
+    trial(lambda w: w.settings(token=PLANTED), "settings", "line 5 is not one", only=False)
     trial(lambda w: w.settings(notary_address="h:0"), "settings", "line 2 is not one", only=False)
     trial(lambda w: w.settings(notary_address="h:65536"), "settings", "line 2 is not", only=False)
     trial(lambda w: write(w.store / "settings", (w.store / "settings").read_text()
@@ -520,6 +522,14 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
             (action('== Action::"routine"'), none),
             (action('in [Action::"read", Action::"run_program"]'), None),
             (action('in [Action::"read"]'), none),
+            # What only looks like a comment, an annotation or another name to a careless reader.
+            (POLICY + '// note\rforbid (principal, action == Action::"run_program", resource);\n', taken),
+            (POLICY + '@id("x ) permit ( y ) ") forbid (principal, action, resource);\n', taken),
+            (POLICY + '@id forbid (principal, action, resource);\n', taken),
+            (POLICY + 'forbid (principal, action, resource)\n'
+                      'when { resource.name == "progr\\u{61}m" };\n', taken),
+            ('@id("; forbid (principal, action, resource)")\n' + POLICY, None),
+            ("@id\n" + POLICY, None),
             (POLICY + "wat", taken)):
         w = current = world()
         write(w.kept / "policy.cedar", text)
@@ -655,7 +665,7 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     w = trial(lambda w: write(w.kept / "ledger.pub", PEM.replace("MFk", "MFl")), "ledger key",
               "is not the pinned one")
     expect(case, (w.ledger / "ledger-key.pem").exists(), "the ledger key is gone")
-    trial(lambda w: write(w.kept / "ledger.pub", SECRET), "ledger key", "not one PEM")
+    trial(lambda w: write(w.kept / "ledger.pub", PLANTED), "ledger key", "not one PEM")
     # The right key with links that are missing, ambiguous, truncated or substituted.
     links = lambda w: w.ledger / "ledger"
 
@@ -741,14 +751,37 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     signs = ((lambda w: (w.data / "hyalos-os/runs/4").mkdir(parents=True), used),
              (lambda w: event_log(w.data / "events.db", kinds=("program.decided",)), used),
              (lambda w: event_log(w.data / "events.db", kinds=("record.linked",)), used),
-             (lambda w: event_log(w.data / "events.db", anchors=('{"programs": [{}]}',)), used))
+             (lambda w: event_log(w.data / "events.db", anchors=('{"programs": [{}]}',)), used),
+             # A hand run wrote no event. What it left is its key.
+             (lambda w: write(w.base / ".config/hyalos-spike/ledger-key.pem", PLANTED), "made by hand"),
+             (lambda w: write(w.base / ".config/hyalos-spike.retired/ledger-key.pem", PLANTED),
+              "made by hand"))
     for sign, what in signs:
         trial(sign, "unused ledger", what, links=0)
         trial(lambda w: (shutil.rmtree(w.ledger), sign(w)), "no ledger", what, coding=True)
     trial(nothing, "no ledger", "has a hyalOS ledger", coding=True)
-    trial(lambda w: (shutil.rmtree(w.ledger),
-                     write(w.base / ".config/hyalos-spike/ledger-key.pem", SECRET)),
-          "no ledger", "made by hand", coding=True)
+    # Whether the prior engine could open the log once the new one has written to it.
+    old = lambda w: event_log(w.data / "events.db", version=26)
+    trial(old, "way back", "older than version 27")
+    trial(lambda w: event_log(w.data / "events.db", kinds=()), "way back", "older than version 27")
+    w = current = world()
+    w.switch(w.old)
+    old(w)
+    expect(case, w.upgrade("--confirmed", "one-way").returncode == 0, "one-way was not accepted")
+    # An old log an engine of this version has written to since: the last event tells, not the first.
+    w = current = world()
+    w.switch(w.old)
+    old(w)
+    log = sqlite3.connect(w.data / "events.db")
+    log.execute("INSERT INTO events (kind, schema_version) VALUES ('job.created', 27)")
+    log.commit()
+    log.close()
+    done = w.upgrade()
+    expect(case, done.returncode == 0, done.stderr)
+    source = (HERE.parent / "core/types/src/event.rs").read_text()
+    expect(case, "pub const SCHEMA_VERSION: u32 = 27;" in source,
+           "the engine writes another version: change EVENTS in readiness.py and the guide")
+    expect(case, "\nEVENTS = 27 " in (HERE / "readiness.py").read_text(), "EVENTS is not 27")
     w = current = world(links=0)
     w.switch(w.old)
     event_log(w.data / "events.db", anchors=('{"programs": []}', "{}"))
@@ -774,6 +807,15 @@ def s_03_2_links_are_recorded_only_as_found(case):
     shutil.rmtree(w.data / "hyalos-os")
     event_log(w.data / "events.db", kinds=("program.decided",))
     refused(case, unused(), "links", "was decided or run")
+    # A decision that is still only in the log's write-ahead file.
+    event_log(w.data / "events.db")
+    live = sqlite3.connect(w.data / "events.db")
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("PRAGMA wal_autocheckpoint = 0")
+    live.execute("INSERT INTO events (kind) VALUES ('program.decided')")
+    live.commit()
+    refused(case, unused(), "links", "was decided or run")
+    live.close()
     (w.data / "events.db").write_text("not a log")
     refused(case, unused(), "links", "the event log cannot be read")
     (w.data / "events.db").unlink()
