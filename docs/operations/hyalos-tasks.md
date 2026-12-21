@@ -447,14 +447,14 @@ The install you have stays where it is, and stays in use, until every check here
 
    With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
 
-   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Find them with `hyalos tasks`, and end each with the engine you have:
+   `refused: no run in progress: tasks open in the log` gives the numbers of the tasks that never ended. Do not look at one with `hyalos status`, which resumes a task whose runner stopped. End each with the engine you have:
 
    | The task | How it ends |
    | --- | --- |
    | A run is still working on it | Let it end |
-   | It is held | `hyalos cancel <task>` (a decision) |
-   | A client started it, and nothing runs it: its runner stopped or failed, or its job was held and you approved the hold | `hyalos stop <task>`, then `hyalos run --resume <task>`. Stop comes first, so that the resumed run ends the task and starts no new work |
-   | You started it in a terminal with `hyalos run`, and nothing runs it | It may have no way to end. Once you are sure nothing runs it, pass `--confirmed idle` |
+   | It is held: `hyalos approvals` lists it | `hyalos cancel <task>` (a decision) |
+   | A client started it (there is a `<data>/runs/task-<n>.json`), and nothing runs it: its runner stopped or failed, or its job was held and you approved the hold | `hyalos stop <task>`, then `hyalos run --resume <task>`. Stop comes first, so that the resumed run ends the task and starts no new work |
+   | You started it in a terminal (`hyalos run`, `hyalos merge` or `hyalos os run`, and there is no such file), and nothing runs it | It may have no way to end. Once you are sure nothing runs it, pass `--confirmed idle` |
 
    Ending a task adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
 

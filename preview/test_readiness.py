@@ -884,22 +884,22 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     # A run started in a terminal holds no lock: the log shows its task open.
     task = lambda done, cancelled=None: json.dumps({"tasks": [
         {"id": 3, "completed_at": done, "cancelled": cancelled}], "programs": []})
-    for state, kinds, count in (
-            ((), ("task.created",), 1),
-            ((), ("task.created", "task.created", "task.completed 1"), 1),
-            ((), ("task.created", "task.created"), 2),
-            ((), ("task.created", "task.completed 1", "task.created", "task.cancelled 3"), 0),
-            ((task(None),), ("policy.approved",), 1),
-            ((task(None),), ("task.completed 3",), 0),
-            ((task(9),), ("policy.approved",), 0),
-            ((task(None, {"by": "human"}),), ("policy.approved",), 0),
-            ((task(None), task(9)), ("policy.approved",), 0)):
+    for state, kinds, open_tasks in (
+            ((), ("task.created",), "1"),
+            ((), ("task.created", "task.created", "task.completed 1"), "2"),
+            ((), ("task.created", "task.created"), "1, 2"),
+            ((), ("task.created", "task.completed 1", "task.created", "task.cancelled 3"), ""),
+            ((task(None),), ("policy.approved",), "3"),
+            ((task(None),), ("task.completed 3",), ""),
+            ((task(9),), ("policy.approved",), ""),
+            ((task(None, {"by": "human"}),), ("policy.approved",), ""),
+            ((task(None), task(9)), ("policy.approved",), "")):
         w = current = world()
         w.switch(w.old)
         event_log(w.data / "events.db", kinds=kinds, anchors=state, first=20 if state else 1)
         done = w.upgrade()
-        if count:
-            refused(case, done, "no run in progress", f"tasks open in the log: {count}.")
+        if open_tasks:
+            refused(case, done, "no run in progress", f"tasks open in the log: {open_tasks}.")
             alone(case, done)
             done = w.upgrade("--confirmed", "idle")
         expect(case, done.returncode == 0, f"{kinds}: {done.stderr}")

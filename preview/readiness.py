@@ -780,7 +780,8 @@ def quiet(args, config, data):
                   if t["completed_at"] is None and t["cancelled"] is None}
     tasks -= {json.loads(payload)["task"] for (payload,) in closed}
     if tasks:
-        confirmed(args, "idle", f"tasks open in the log: {len(tasks)}. Let each end, or cancel it. If "
+        numbers = ", ".join(str(int(task)) for task in sorted(tasks))
+        confirmed(args, "idle", f"tasks open in the log: {numbers}. Let each end, or cancel it. If "
                   "one cannot end, be sure that nothing runs it and no client is open")
 
 
