@@ -38,6 +38,32 @@ UNITS = ("hyalos-notary.service", "hyalos-canary.service", "hyalos-canary.timer"
 # Commands and options that are the customer's decisions, or a start that may make keys.
 NEVER = {"reset", "authorize", "tickets", "--again", "--stop-on-stdin-close", "public", "report"}
 
+# Every setting each rendered unit may hold, by section, once each. A new trigger, dependency,
+# failure action or environment is a change to this list, so it is seen in review (the review of
+# #660 found `OnUnitActiveSec=5min`, `OnFailure=` and `StartLimitAction=reboot` passing).
+SANDBOX = [
+    "UMask", "NoNewPrivileges", "PrivateTmp", "ProtectSystem", "ProtectHome", "ReadWritePaths",
+    "ProtectKernelTunables", "ProtectKernelModules", "ProtectControlGroups", "RestrictSUIDSGID",
+    "LockPersonality",
+]
+SETTINGS = {
+    "hyalos-notary.service": {
+        "Unit": ["Description", "Documentation", "Wants", "After", "StartLimitIntervalSec",
+                 "StartLimitBurst"],
+        "Service": ["Type", "User", "Group", "ExecStart", "Restart", "RestartSec", *SANDBOX],
+        "Install": ["WantedBy"],
+    },
+    "hyalos-canary.service": {
+        "Unit": ["Description", "Documentation", "Wants", "After"],
+        "Service": ["Type", "User", "Group", "ExecStart", *SANDBOX],
+    },
+    "hyalos-canary.timer": {
+        "Unit": ["Description", "Documentation"],
+        "Timer": ["OnCalendar", "Persistent", "AccuracySec", "Unit"],
+        "Install": ["WantedBy"],
+    },
+}
+
 failures = []
 
 
@@ -103,6 +129,25 @@ def test_rendered_units():
             check(os.stat(path).st_mode & 0o777 == 0o644, f"{name} is not mode 0644")
             units[name] = parse(path)
         notary, canary, timer = (units[name] for name in UNITS)
+
+        for name, unit in units.items():
+            check(
+                sorted(unit) == sorted(SETTINGS[name]),
+                f"{name} has the sections {sorted(unit)}",
+            )
+            for section, keys in SETTINGS[name].items():
+                found = [key for key, _ in unit.get(section, [])]
+                check(
+                    sorted(found) == sorted(keys),
+                    f"{name} [{section}] holds {sorted(set(found) ^ set(keys))} unexpectedly"
+                    f" or not at all, or a setting twice",
+                )
+        for name in ("hyalos-notary.service", "hyalos-canary.service"):
+            for key in ("Wants", "After"):
+                check(
+                    values(units[name], "Unit", key) == ["network-online.target"],
+                    f"{name}: {key} names another unit",
+                )
 
         for name in ("hyalos-notary.service", "hyalos-canary.service"):
             unit = units[name]

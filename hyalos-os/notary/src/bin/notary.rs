@@ -1077,26 +1077,42 @@ fn signing_key(path: &Path, may_make: bool) -> Result<([u8; 32], String)> {
     Ok((key, public))
 }
 
-/// The customer's action when a supervised start finds the enrolment incomplete. A new key would
-/// not be the one the operator and the records pin, so the notary never makes one itself. Only a
-/// backup newer than the last session is safe: the run sequences count what was spent, so an older
-/// copy hands back spent attempts and numbers already used.
-const RESTORE: &str = "Restore the whole directory from a backup taken with the notary stopped after its last session; an older backup hands back spent attempts and reuses run numbers. Without one, enrol a new notary in a new directory in the foreground, without --existing, and give the operator its new keys";
+/// The customer's way out when nothing can be restored. A new key would not be the one the
+/// operator and the records pin, so the notary never makes one itself.
+const NEW_NOTARY: &str = "Without such a backup, enrol a new notary in a new directory in the foreground, without --existing, give the operator its new keys, and tell them the old notary's attempts may have been spent";
+
+/// The customer's action for a missing or unusable file of the enrolment. The keys never change
+/// after enrolment, so that one file from any backup is safe, and nothing else is touched. The run
+/// sequences count what each authorisation spent, so only a copy newer than the last session is
+/// safe: an older one hands back spent attempts and reuses run numbers (the review of #660).
+fn action(file: &str) -> String {
+    if file.ends_with(".key") {
+        format!(
+            "Put back that one file from any backup of this directory and leave every other file as it is: the keys never change after enrolment. {NEW_NOTARY}"
+        )
+    } else {
+        format!(
+            "Put it back only from a backup taken with the notary stopped after its last session, the time on the last line of sessions.log; an older one hands back spent attempts and reuses run numbers. {NEW_NOTARY}"
+        )
+    }
+}
 
 /// The refusal of a supervised start that finds a file of the enrolment missing.
 fn missing(what: &str, file: &str) -> String {
     format!(
-        "--existing: {what} ({file}) is missing from the notary's directory, so nothing was started or written. {RESTORE}"
+        "--existing: {what} ({file}) is missing from the notary's directory, so nothing was started or written. {}",
+        action(file)
     )
 }
 
 /// What `--existing` requires before anything is made or opened: the directory, and the three
 /// files of the enrolment as regular files. The loaders refuse to make them too, so a file removed
-/// after this check is still not made again.
+/// after this check is still not made again. A file it cannot look at is a matter of owner and
+/// mode, not of a restore.
 fn existing_state(dir: &Path) -> Result<()> {
     ensure!(
         fs::metadata(dir).is_ok_and(|found| found.is_dir()),
-        "--existing: the notary's directory is missing, so nothing was started or written. {RESTORE}"
+        "--existing: the notary's directory is missing or cannot be read, so nothing was started or written. If it is gone, restore the whole directory only from a backup taken with the notary stopped after its last session; an older one hands back spent attempts and reuses run numbers. {NEW_NOTARY}"
     );
     for (what, file) in [
         ("the signing key", "signing.key"),
@@ -1108,8 +1124,12 @@ fn existing_state(dir: &Path) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 bail!("{}", missing(what, file))
             }
-            _ => bail!(
-                "--existing: {what} ({file}) is not a regular file, so nothing was started or written. {RESTORE}"
+            Ok(_) => bail!(
+                "--existing: {what} ({file}) is not a regular file, so nothing was started or written. {}",
+                action(file)
+            ),
+            Err(_) => bail!(
+                "--existing: {what} ({file}) cannot be read, so nothing was started or written. Check that the service's account owns the notary's directory and its files, with no access for others"
             ),
         }
     }

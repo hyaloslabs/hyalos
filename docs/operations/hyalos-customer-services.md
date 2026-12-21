@@ -6,7 +6,9 @@ puts the notary and the canary check under systemd, so they keep running after y
 come back after a reboot, with the same keys and the same authorisations
 ([ADR-0162](../adr/0162-the-supervised-notary-starts-only-on-existing-state.md)).
 
-It covers Linux with systemd only. Every command that holds a key, a credential or a decision is
+It covers Linux with systemd only, and the units are system units: installing them needs root. They
+do not work under `systemctl --user`, which can neither run them as another account nor apply their
+sandbox. Every command that holds a key, a credential or a decision is
 yours, run in your own terminal. The units never authorise a task, never reset the canary and never
 issue budget.
 
@@ -53,11 +55,13 @@ with. Then stop it with Ctrl-C.
 Back up the directory, privately, before you go on. It is the only copy of your keys and of what
 has been spent. The units cannot rebuild it, and neither can the operator.
 
-A backup is safe to restore only while it is newer than the notary's last session. The run
-sequences count what each authorisation has spent, so an older copy hands back attempts already
-spent and reuses run numbers. Take a new backup with the notary stopped
-(`sudo systemctl stop hyalos-notary.service` once it is supervised) after each authorisation and
-after each batch of runs, and keep only the newest.
+The two keys never change after enrolment, so any backup holds them. Everything else does change,
+and the run sequences count what each authorisation has spent: a copy of them, or of the whole
+directory, is safe to restore only while it is newer than the notary's last session, which is the
+time on the last line of `sessions.log`. An older copy hands back attempts already spent and reuses
+run numbers. Take a new backup with the notary stopped (`sudo systemctl stop hyalos-notary.service`
+once it is supervised) after each authorisation and after each batch of runs, and keep only the
+newest.
 
 ## 2. Check the canary by hand
 
@@ -109,11 +113,13 @@ systemctl is-active hyalos-canary.timer            # active
 systemctl show hyalos-canary.timer -p LastTriggerUSec
 systemctl show hyalos-canary.service -p Result -p ExecMainStatus \
   -p ExecMainStartTimestamp -p ExecMainExitTimestamp
-journalctl -u hyalos-notary.service -n 20          # the signing and transport lines
+sudo journalctl -u hyalos-notary.service -n 20     # the signing and transport lines
+sudo -u hyalos-customer /opt/hyalos-notary/notary public --dir /var/lib/hyalos-notary
 sudo -u hyalos-customer /opt/hyalos-notary/canary status --dir /var/lib/hyalos-notary
 ```
 
-Compare the `signing` and `transport` lines in the journal with your record. A running service with
+Compare the `signing` and `transport` lines in the journal, and the key `notary public` prints,
+with your record. A running service with
 other keys is not your notary: stop it.
 
 Read the check and the state separately:
@@ -149,8 +155,15 @@ If the whole directory is missing, systemd cannot set up the service's file acce
 never runs: the status shows `226/NAMESPACE` instead of this line. Either way the service stops
 after five tries and makes nothing.
 
-Restore the whole directory from a backup taken with the notary stopped after its last session,
-then:
+What to put back depends on what the line names, and only that:
+
+| The line names | Put back |
+|---|---|
+| `signing.key` or `transport.key` | That one file, from any backup of this directory. Leave every other file as it is: the keys never change, and the live run sequences are newer than any backup |
+| `sequences`, or the directory | The file, or the whole directory, only from a backup taken with the notary stopped after its last session |
+| A file that `cannot be read` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
+
+Then:
 
 ```bash
 sudo systemctl reset-failed hyalos-notary.service
@@ -158,10 +171,10 @@ sudo systemctl start hyalos-notary.service
 ```
 
 Never start the notary without `--existing` on that directory to get it running: that start makes a
-new key, which the operator's pins and your records do not name. Never restore an older backup
-either: it hands back spent attempts. If you have no backup newer than the last session, enrol a
-new notary in a new directory (step 1), give the operator its new keys, and tell them the old
-notary's attempts may have been spent.
+new key, which the operator's pins and your records do not name. Never restore older run
+sequences, alone or in a whole directory: they hand back spent attempts. If you need them and have
+no backup newer than the last session, enrol a new notary in a new directory (step 1), give the
+operator its new keys, and tell them the old notary's attempts may have been spent.
 
 ## Replacing the units or the programs, and going back
 

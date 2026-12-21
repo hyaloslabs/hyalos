@@ -1339,6 +1339,11 @@ fn capsules_10_7_notary_public_refuses_a_key_too_short() {
 /// A path under a directory, its mode, its time and, for a file, its bytes.
 type Entry = (String, u32, std::time::SystemTime, Option<Vec<u8>>);
 
+/// The action a refusal names for a missing key, and for missing run sequences.
+const KEY_ACTION: &str =
+    "Put back that one file from any backup of this directory and leave every other file as it is";
+const SEQUENCES_ACTION: &str = "Put it back only from a backup taken with the notary stopped after its last session, the time on the last line of sessions.log; an older one hands back spent attempts and reuses run numbers";
+
 /// Every entry under `dir` with its mode, its time and, for a file, its bytes, so a refused start
 /// can be shown to have made, removed or rewritten nothing. A directory's time changes when an
 /// entry is made in it, even one removed again.
@@ -1483,14 +1488,21 @@ fn existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_not
             said.contains(&format!("{what} ({file}) is missing")),
             "{said}"
         );
-        // Only a backup newer than the last session is safe: an older one hands back spent
-        // attempts (the review of #660).
-        assert!(
-            said.contains(
-                "Restore the whole directory from a backup taken with the notary stopped after its last session; an older backup hands back spent attempts and reuses run numbers"
-            ),
-            "{said}"
-        );
+        // A key never changes after enrolment, so that one file from any backup is safe. The run
+        // sequences are safe only from a backup newer than the last session: an older one hands
+        // back spent attempts (the reviews of #660).
+        let action = if file.ends_with(".key") {
+            KEY_ACTION
+        } else {
+            SEQUENCES_ACTION
+        };
+        assert!(said.contains(action), "{file}: {said}");
+        let other = if file.ends_with(".key") {
+            SEQUENCES_ACTION
+        } else {
+            KEY_ACTION
+        };
+        assert!(!said.contains(other), "{file}: {said}");
         assert_eq!(
             snapshot(&copy),
             before,
@@ -1508,6 +1520,12 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
     let never = scratch.0.join("never");
     let said = existing_refusal(&never, &operator);
     assert!(said.contains("the notary's directory is missing"), "{said}");
+    assert!(
+        said.contains(
+            "restore the whole directory only from a backup taken with the notary stopped after its last session"
+        ),
+        "{said}"
+    );
     assert!(!never.exists(), "it made the directory");
 
     let empty = scratch.0.join("empty");
@@ -1536,7 +1554,32 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
         said.contains("the transport key (transport.key) is not a regular file"),
         "{said}"
     );
+    assert!(said.contains(KEY_ACTION), "{said}");
     assert_eq!(snapshot(&linked), before, "it wrote beside a linked key");
+
+    // A file the service's account cannot look at is a matter of owner and mode, never a restore.
+    // Root reads through the mode, so the case is left out there.
+    let shut = scratch.0.join("shut");
+    copy_dir(&enrolled, &shut);
+    let before = snapshot(&shut);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if std::fs::read_dir(&shut).is_err() {
+        let said = existing_refusal(&shut, &operator);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            said.contains("the signing key (signing.key) cannot be read"),
+            "{said}"
+        );
+        assert!(said.contains("owns the notary's directory"), "{said}");
+        assert!(!said.contains("backup"), "{said}");
+        assert_eq!(
+            snapshot(&shut),
+            before,
+            "it wrote into a directory it cannot read"
+        );
+    } else {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 /// S-04.1.e2: an interrupted notary started again by the service, with `--existing`, announces the
