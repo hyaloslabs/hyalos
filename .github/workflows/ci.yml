@@ -119,6 +119,12 @@ jobs:
       # ancestor check needs history, so this job's checkout fetches it.
       - name: hyalOS's review package stands alone and claims no review
         run: cargo xtask review-package
+      # Archon's wait node against a stubbed `hyalos`: who can act while a task waits, and how to
+      # reconnect (Slice 1 of docs/plans/hyalos-preview). Bash and Python only; it builds nothing.
+      - name: Archon's wait script
+        run: |
+          bash -n .archon/scripts/hyalos-wait.sh
+          WAIT_INTERVAL=0 WAIT_POLLS=2 bash .archon/scripts/test-wait.sh
       - name: Security pages cite code that exists (#333)
         run: cargo xtask docs
 

@@ -60,17 +60,49 @@ Any agent credential may pass the identifier for any waiting task, as any may st
 
 ## The wait node
 
-`.archon/scripts/hyalos-wait.sh <task>` reads `.status` of `hyalos status <task> --json` every 30 seconds, for at most 120 polls (60 minutes). `WAIT_INTERVAL` and `WAIT_POLLS` change the two. It ends only on a terminal status, and it reads no result:
+`.archon/scripts/hyalos-wait.sh <task>` reads `hyalos status <task> --json` every 30 seconds, for at most 120 polls (60 minutes), by that task's id only. `WAIT_INTERVAL` and `WAIT_POLLS` change the two. It ends only on a terminal status, it reads no result, and it never starts, stops or cancels anything.
 
-| Exit | When |
-| --- | --- |
-| 0 | `completed`: the task ended. `report` reads how |
-| 3 | `cancelled`: you cancelled it, or the agent stopped it before it ran |
-| 4 | The status could not be read, such as an unknown task |
-| 5 | 120 polls passed without an end |
+### What it shows while the task waits
 
-A poll can miss a short state. A run that starts and ends within one interval is seen only as `completed`, which is all the workflow needs. A failed run reads `completed` too, and `report` says it failed.
+The status stays `working` from the start until the job ends, so the status alone does not say what the task waits for. Each time the status or its message changes, the script writes one line to the node's stderr: the time, the task, the status, and who can act now. The messages are the fixed set of [ADR-0158](../adr/0158-the-agent-hands-a-waiting-task-the-customers-authorisation.md):
 
-Any exit but 0 fails the node, and the workflow does not report success. When the wait gives up at its limit, the Hyalos task keeps waiting: cancel it with `hyalos cancel <task>`, or have the agent stop it with `hyalos stop <task>`. Its node timeout is set above the 60-minute loop, so the loop's limit is what ends it.
+| The task's message | What the wait shows | Who acts |
+| --- | --- | --- |
+| waits for the operator to sign program *P*, and for the customer's authorisation of hyalOS task *I* | both steps | the operator, and the customer with the agent's user |
+| waits for the operator to sign program *P* | `hyalos os sign P` | the operator, in their own terminal |
+| waits for the customer's authorisation of hyalOS task *I* | the customer authorises *I* at their notary, then the agent's user runs `hyalos pass-authorisation <task> <identifier>` | the customer and the agent's user |
+| waits for the hyalOS ledger, then runs | it runs by itself once the ledger is free | nobody |
+| waits on a leftover job | it retries by itself | nobody |
+| running job *N* | the job's id | nobody |
+| its runner stopped, so it is resuming | the read resumed it, and it carries on | nobody |
+| its runner stopped with an error, so it waits for the operator | `hyalos run --resume <task>` | the operator |
+
+The script shows only these forms, with each program digest and task identity checked to be 64 hex characters and each id a number. Any other text is replaced by a fixed line telling you to read it with `hyalos status <task>`, so nothing it cannot vouch for reaches the workflow's output. A status with no message shows the status alone.
+
+### How it ends
+
+| Exit | When | stdout |
+| --- | --- | --- |
+| 0 | `completed`: the task ended. `report` reads how | `completed` |
+| 3 | `cancelled`: you cancelled it, or the agent stopped it before it ran | `cancelled` |
+| 4 | The status could not be read: an unknown task, an answer that is not the status JSON, or one about another task | nothing |
+| 5 | 120 polls passed without an end | nothing |
+
+A poll can miss a short state. A run that starts and ends within one interval is seen only as `completed`, which is all the workflow needs. A failed run reads `completed` too, and `report` says it failed: the workflow reports success only when `job_result`'s outcome is `succeeded`.
+
+Any exit but 0 fails the node, and the workflow does not report success. When the wait gives up at its limit, or loses the status, the Hyalos task keeps waiting, and the script prints how to follow it again.
+
+### Reconnect to the same task
+
+Nothing about a task lives in the wait: it is all in Hyalos, under the v1 task id `start` answered. To follow the task again after the node failed, the workflow was interrupted or your terminal closed, run the wait with that id, and read the result once it ends:
+
+```
+bash .archon/scripts/hyalos-wait.sh <task>
+hyalos result <task> --json
+```
+
+Do not start the workflow again: that would start a second task. Reading the status resumes a runner that stopped, as the table above shows. To give up on the task instead, cancel it with `hyalos cancel <task>`, or have the agent stop it with `hyalos stop <task>`. The node's timeout is set above the 60-minute loop, so the loop's limit is what ends it.
+
+`.archon/scripts/test-wait.sh` checks all of this against a stubbed `hyalos`, and CI's lint job runs it.
 
 The workflows assign each value Archon substitutes unquoted (`task=$start.output.task`), then quote the variable. Archon already shell-quotes a substituted value, so wrapping it in quotes again would make `'131'` of `131`.
