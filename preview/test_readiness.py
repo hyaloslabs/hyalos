@@ -123,15 +123,17 @@ class Held:
         os.close(self.fd)
 
 
-def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=(), version=27):
+def event_log(path, head=HEAD, kinds=("policy.approved",), anchors=(), version=27, first=1):
     path.unlink(missing_ok=True)
     log = sqlite3.connect(path)
     log.executescript("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT, "
-                      "schema_version INTEGER);"
+                      "schema_version INTEGER, payload BLOB);"
                       "CREATE TABLE anchors (seq INTEGER PRIMARY KEY, state BLOB);"
                       "CREATE TABLE stub (head TEXT)")
-    log.executemany("INSERT INTO events (kind, schema_version) VALUES (?, ?)",
-                    [(k, version) for k in kinds])
+    for seq, kind in enumerate(kinds, first):  # a kind, or a kind and the task it closes
+        kind, _, task = kind.partition(" ")
+        payload = json.dumps({"kind": kind, **({"task": int(task)} if task else {})}).encode()
+        log.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (seq, kind, version, payload))
     log.executemany("INSERT INTO anchors (state) VALUES (?)", [(a.encode(),) for a in anchors])
     log.execute("INSERT INTO stub VALUES (?)", (head,))
     log.commit()
@@ -147,10 +149,10 @@ class World:
     """An operator's host: a checked set, a prior engine, config and data, and the records kept
     apart from them."""
 
-    def __init__(self, base, links=3):
+    def __init__(self, base, links=3, config="config", data="data"):
         self.base = Path(base)
         self.foreign, self.owner, self.limit = [], 12345, None
-        self.config, self.data = self.base / "config", self.base / "data"
+        self.config, self.data = self.base / config, self.base / data
         self.set, self.kept = self.base / "set", self.base / "kept"
         self.store, self.ledger = self.config / "hyalos-os", self.config / "hyalos-ledger"
         self.home = self.base / "stub"
@@ -251,6 +253,7 @@ class World:
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.base),
                "HYALOS_CONFIG_DIR": str(self.config), "HYALOS_DATA_DIR": str(self.data),
                "HYALOS_TRUST_ROOT": "inherited", "TMPDIR": str(self.base), **env}
+        env = {name: value for name, value in env.items() if value is not None}
         script = [str(HERE / "readiness.py")]
         if self.foreign or self.limit:
             script = ["-c", ALTERED, script[0], json.dumps([str(p) for p in self.foreign]),
@@ -419,6 +422,22 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
         return w, done
 
     nothing = lambda w: None
+    # The directories, where most operators have them: under HOME, or where XDG says.
+    unset = {"HYALOS_CONFIG_DIR": None, "HYALOS_DATA_DIR": None}
+    w = current = world(config=".config/hyalos", data=".local/share/hyalos")
+    done = w.check(**unset)
+    expect(case, done.returncode == 0, f"the default directories: {done.stderr}")
+    xdg = {"XDG_CONFIG_HOME": str(w.base / ".config"), "XDG_DATA_HOME": str(w.base / ".local/share")}
+    done = w.check(**unset, **xdg, HOME=str(w.home))
+    expect(case, done.returncode == 0, f"the XDG directories: {done.stderr}")
+    for name in unset:
+        done = w.check(**{name: "relative"})
+        expect(case, done.returncode == 1 and f"{name} is not an absolute path" in done.stderr
+               and done.stdout == "", f"a relative {name} was taken")
+    trial(lambda w: w.foreign.append(w.config), "directories", "config directory is not yours")
+    trial(lambda w: w.foreign.append(w.store / "tasks"), "task files", "is not yours")
+    trial(lambda w: w.settings(notary_transport_public="30" * 513), "settings",
+          "is not one of the four", only=False)
     # Another engine on PATH, or none.
     trial(lambda w: w.switch(w.old), "PATH", "is not the set's engine/hyalos")
     trial(lambda w: (w.bin / "hyalos").unlink(), "PATH", "no hyalos is on PATH")
@@ -451,15 +470,16 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
     trial(lambda w: ((w.kept / "pins").unlink(), (w.kept / "pins").mkdir()), "customer pins",
           "is not a regular file", "customer")
 
-    def inside(name):
+    def inside(name, place):
         def move(w):
-            shutil.move(w.kept / name, w.config / name)
-            (w.kept / name).symlink_to(w.config / name)
+            shutil.move(w.kept / name, getattr(w, place) / name)
+            (w.kept / name).symlink_to(getattr(w, place) / name)
         return move
 
-    trial(inside("pins"), "customer pins", "inside the install", "customer")
-    trial(inside("ledger.pub"), "ledger key", "inside the install")
-    trial(inside("enrolled"), "transport enrolment", "inside the install")
+    for place in ("config", "data"):
+        trial(inside("pins", place), "customer pins", "inside the install", "customer")
+        trial(inside("ledger.pub", place), "ledger key", "inside the install")
+        trial(inside("enrolled", place), "transport enrolment", "inside the install")
     trial(lambda w: w.server.close(), "notary listener", "nothing answers", "customer")
     # What only a person knows.
     trial(nothing, "canary", "pass --confirmed canary", "customer", confirm=("webhook", "clients"))
@@ -759,11 +779,12 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
 
     trial(not_json, "link inventory", "it cannot be read", only=False)
 
-    def in_config(w):
-        shutil.move(w.kept / "links.json", w.config / "links.json")
-        (w.kept / "links.json").symlink_to(w.config / "links.json")
+    for place in ("config", "data"):
+        def in_install(w, place=place):
+            shutil.move(w.kept / "links.json", getattr(w, place) / "links.json")
+            (w.kept / "links.json").symlink_to(getattr(w, place) / "links.json")
 
-    trial(in_config, "link inventory", "inside the install", only=False)
+        trial(in_install, "link inventory", "inside the install", only=False)
     trial(nothing, "prior verification", "pass --confirmed prior-verification", "customer",
           confirm=("coding", "keys-backup"))
     # A used ledger is never taken for an unused one, nor for none: the event log is asked, since
@@ -772,7 +793,7 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     signs = ((lambda w: (w.data / "hyalos-os/runs/4").mkdir(parents=True), used),
              (lambda w: event_log(w.data / "events.db", kinds=("program.decided",)), used),
              (lambda w: event_log(w.data / "events.db", kinds=("record.linked",)), used),
-             (lambda w: event_log(w.data / "events.db", anchors=('{"programs": [{}]}',)), used),
+             (lambda w: event_log(w.data / "events.db", anchors=('{"tasks": [], "programs": [{}]}',)), used),
              # A hand run wrote no event. What it left is its key.
              (lambda w: write(w.base / ".config/hyalos-spike/ledger-key.pem", PLANTED), "made by hand"),
              (lambda w: write(w.base / ".config/hyalos-spike.retired/ledger-key.pem", PLANTED),
@@ -786,7 +807,8 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
           "see the guide's table", links=0)
     # A run in progress or waiting holds a lock, and its runner is the prior engine. One that ended
     # left the file, unlocked.
-    for name in ("data/runs/task-4.lock", "data/runs/start-0a.lock", "config/hyalos-ledger"):
+    for name in ("data/runs/task-4.lock", "data/runs/start-0a.lock", "data/runs/task-4.held",
+                 "config/hyalos-ledger"):
         w = current = world()
         w.switch(w.old)
         if name.startswith("data"):
@@ -798,6 +820,30 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         done = w.upgrade()
         expect(case, done.returncode == 0, f"{name}: refused with no run: {done.stderr}")
     trial(lambda w: write(w.data / "runs/task-4.lock", "", 0o000), "no run in progress",
+          "cannot be read")
+    # A run started in a terminal holds no lock: the log shows its task open.
+    task = lambda done, cancelled=None: json.dumps({"tasks": [
+        {"id": 3, "completed_at": done, "cancelled": cancelled}], "programs": []})
+    for state, kinds, count in (
+            ((), ("task.created",), 1),
+            ((), ("task.created", "task.created", "task.completed 1"), 1),
+            ((), ("task.created", "task.created"), 2),
+            ((), ("task.created", "task.completed 1", "task.created", "task.cancelled 3"), 0),
+            ((task(None),), ("policy.approved",), 1),
+            ((task(None),), ("task.completed 3",), 0),
+            ((task(9),), ("policy.approved",), 0),
+            ((task(None, {"by": "human"}),), ("policy.approved",), 0),
+            ((task(None), task(9)), ("policy.approved",), 0)):
+        w = current = world()
+        w.switch(w.old)
+        event_log(w.data / "events.db", kinds=kinds, anchors=state, first=20 if state else 1)
+        done = w.upgrade()
+        if count:
+            refused(case, done, "no run in progress", f"tasks open in the log: {count}.")
+            alone(case, done)
+            done = w.upgrade("--confirmed", "idle")
+        expect(case, done.returncode == 0, f"{kinds}: {done.stderr}")
+    trial(lambda w: event_log(w.data / "events.db", anchors=("{}",)), "no run in progress",
           "cannot be read")
     trial(lambda w: (w.data / "runs").mkdir(mode=0o000), "no run in progress", "cannot be read")
     trial(lambda w: event_log(w.data / "events.db", version=28), "way back", "newer than version 27")
@@ -825,7 +871,7 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
     expect(case, "\nEVENTS = 27 " in (HERE / "readiness.py").read_text(), "EVENTS is not 27")
     w = current = world(links=0)
     w.switch(w.old)
-    event_log(w.data / "events.db", anchors=('{"programs": []}', "{}"))
+    event_log(w.data / "events.db", anchors=('{"tasks": [], "programs": []}', '{"tasks": []}'))
     expect(case, w.upgrade().returncode == 0, "a compacted log with no program was refused")
     # Already switched: the gate comes too late to give a way back.
     w = current = world()

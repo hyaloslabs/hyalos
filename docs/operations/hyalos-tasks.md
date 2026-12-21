@@ -240,20 +240,39 @@ If it refuses, `links.json` is as it was: stop, and delete only `links.new.json`
 
 ## 6. Permit `run_program` in your policy
 
-The engine asks Cedar whether a program may run: one request with action `run_program` for the program, whose resource's `name` is `program`, and one for each effect kind its contract may touch, named `effect.<kind>`. Each request's principal is the job and its resource's `repo` is empty. Policies approved before this had no permit for `run_program`, so the run would end `failed os.policy_forbids`. Add this to your policy file:
+The engine asks Cedar whether a program may run: one request with action `run_program` for the program, whose resource's `name` is `program`, and one for each effect kind its contract may touch, named `effect.<kind>`. Each request's principal is the job and its resource's `repo` is empty. Policies approved before this had no permit for `run_program`, so the run would end `failed os.policy_forbids`. An approval replaces the whole policy, so start from the one in force and add to it: a file that held only the permit below would end every coding job.
+
+```
+hyalos policy show
+```
+
+If its first line begins `# approved at event`, copy the policy without that line:
+
+```
+hyalos policy show | tail -n +2 > <kept>/policy.new.cedar
+```
+
+If it says that no policy is approved, start from the starter instead: `hyalos policy starter > <kept>/policy.new.cedar`. Read it, since you are about to approve it. Then add this at the end of the file:
 
 ```cedar
 permit (principal, action == Action::"run_program", resource)
 when { resource.name == "program" || resource.name == "effect.1" };
 ```
 
-That permits the advisory-triage program, which posts through effect kind 1 (Discord). A permit of `Action::"routine"` covers `run_program` too. Whatever you permit, the shipped baseline still forbids a program whose digest you have not signed (`baseline.program_needs_signature`). Then, in your own terminal (a decision):
+That permits the advisory-triage program, which posts through effect kind 1 (Discord). A permit of `Action::"routine"` covers `run_program` too. Whatever you permit, the shipped baseline still forbids a program whose digest you have not signed (`baseline.program_needs_signature`). Check the file, and see what it changes. With a policy in force, `diff` must show only the lines you added, and perhaps a blank one:
 
 ```
-hyalos policy approve <policy file>
+hyalos policy check <kept>/policy.new.cedar
+hyalos policy show | tail -n +2 | diff - <kept>/policy.new.cedar
 ```
 
-Keep the file you approved as `<kept>/policy.cedar`. No command asks Cedar without a job, so the readiness check reads the file's text. It takes a permit with the scope `(principal, action, resource)`, whose action is `run_program`, a list that names it, or `in Action::"routine"`, and whose condition is none or `resource.name == "..."` joined by `||`, as above. It refuses a `forbid` that covers `run_program`, and any it cannot read. A policy that says the same another way is refused: write it this way.
+Then, in your own terminal (a decision):
+
+```
+hyalos policy approve <kept>/policy.new.cedar && mv <kept>/policy.new.cedar <kept>/policy.cedar
+```
+
+The readiness check looks only for the `run_program` permit, and says nothing of what your coding jobs need. No command asks Cedar without a job, so the readiness check reads the file's text. It takes a permit with the scope `(principal, action, resource)`, whose action is `run_program`, a list that names it, or `in Action::"routine"`, and whose condition is none or `resource.name == "..."` joined by `||`, as above. It refuses a `forbid` that covers `run_program`, and any it cannot read. A policy that says the same another way is refused: write it this way.
 
 ## Check that it is ready
 
@@ -300,7 +319,7 @@ An MCP client keeps the command it was registered with. `hyalos setup agent` reg
 claude mcp list
 ```
 
-The `hyalos:` line shows the command. It must be `hyalos mcp`, which follows the link, or `<set>/engine/hyalos mcp`. If it is another file, run `hyalos setup agent` again there (**decision:** it revokes the credential in force and issues a new one), or register `hyalos mcp` as [mcp.md](mcp.md#from-a-client-that-starts-it-stdio) shows. Do not use `claude mcp get`, which can print the credential. Look at every other client's own configuration the same way. An agent credential issued or revoked adds events, so record the log's head again.
+This starts each registered server for a moment to see that it answers, so do it only when no task is open. The `hyalos:` line shows the command. It must be `hyalos mcp`, which follows the link, or `<set>/engine/hyalos mcp`. If it is another file, run `hyalos setup agent` again there (**decision:** it revokes the credential in force and issues a new one), or register `hyalos mcp` as [mcp.md](mcp.md#from-a-client-that-starts-it-stdio) shows. Do not use `claude mcp get`, which can print the credential. Look at every other client's own configuration the same way. An agent credential issued or revoked adds events, so record the log's head again.
 
 ## 7. Run it
 
@@ -361,7 +380,7 @@ Each command below is run in your terminal. The guest and the task's files are t
 
 ## Upgrade an existing install
 
-The install you have stays where it is, and stays in use, until every check here passes. Do it with no job running or waiting (`hyalos tasks`), and with every client that runs `hyalos mcp` closed, so nothing adds an event.
+The install you have stays where it is, and stays in use, until every check here passes. Do it with no job running or waiting (`hyalos tasks`), and with every client that runs `hyalos mcp` closed, so nothing adds an event. Look at your other terminals too: a `hyalos run` in one is a running job.
 
 1. **Try the coding path you have.** Run one job on a disposable test issue ([running-a-job.md](running-a-job.md)) and write down how it ended. If it does not work now, fix that first.
 2. **Keep the engine you have.** Copy it to a directory of its own and make the `hyalos` on your `PATH` a link to the copy, so that switching, either way, is one link:
@@ -370,6 +389,7 @@ The install you have stays where it is, and stays in use, until every check here
    now="$(readlink -f "$(command -v hyalos)")"
    mkdir -m 700 ~/hyalos-prior && cp -p "$now" ~/hyalos-prior/hyalos && cmp "$now" ~/hyalos-prior/hyalos &&
    { test ! -e <config>/hyalos-os/settings || cp -p <config>/hyalos-os/settings ~/hyalos-prior/settings; } &&
+   { test ! -e <config>/hyalos-os/tasks || cp -pR <config>/hyalos-os/tasks ~/hyalos-prior/tasks; } &&
    chmod 755 ~/hyalos-prior/hyalos && ~/hyalos-prior/hyalos log verify && ln -sfn ~/hyalos-prior/hyalos ~/.local/bin/hyalos
    sha256sum ~/hyalos-prior/hyalos
    ```
@@ -385,7 +405,7 @@ The install you have stays where it is, and stays in use, until every check here
 
    `doctor` must exit 0. An engine built from source runs jobs in `hyalos-sandbox:latest`, where a release runs them in the image it names by digest, so a host installed from a release may have no such image yet.
 5. **Hand-run files only:** check the evidence and copy them, as [step 4](#files-from-a-hand-run) says. The originals stay where they are.
-6. **Pass the gate.** It checks the set, that no run holds one of the engine's locks, that the engine you kept is the file you recorded and still the one on `PATH`, that the log ends at your recorded head, that the backup, restored into a private temporary directory, verifies there with both engines, and that the engine you kept could still open the log once the new one has written to it. Then it compares the ledger's key with `<kept>/operator.pub` and its links with `<kept>/links.json`, file by file:
+6. **Pass the gate.** It checks the set, that no run holds one of the engine's locks and the log has no open task, that the engine you kept is the file you recorded and still the one on `PATH`, that the log ends at your recorded head, that the backup, restored into a private temporary directory, verifies there with both engines, and that the engine you kept could still open the log once the new one has written to it. Then it compares the ledger's key with `<kept>/operator.pub` and its links with `<kept>/links.json`, file by file:
 
    ```
    python3 -I preview/readiness.py upgrade --set <set> --inventory <kept inventory> --sha256 <digest> --commit <commit> \
@@ -394,6 +414,8 @@ The install you have stays where it is, and stays in use, until every check here
    ```
 
    With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
+
+   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel it (`hyalos cancel <task>`, a decision). A task that failed part way may have no way to end. Only then, once you are sure nothing runs it, pass `--confirmed idle`.
 
    `refused: way back` means the log's last event is older than version 27, so the engine you kept is too (step 2 explains). Upgrade to the v0.1.10 release first ([releases.md](releases.md)), start again from item 1 with it, and you have a way back. With `--confirmed one-way` you go on without one: after the switch, a fault is fixed with the new engine or not at all.
 
@@ -434,10 +456,11 @@ The install you have stays where it is, and stays in use, until every check here
    ln -sfn ~/hyalos-prior/hyalos ~/.local/bin/hyalos
    docker tag hyalos-sandbox:prior hyalos-sandbox:latest
    cp -pi ~/hyalos-prior/settings <config>/hyalos-os/settings
+   cp -pi ~/hyalos-prior/tasks/* <config>/hyalos-os/tasks/
    hyalos log verify --expect-head <seq:hash>
    ```
 
-   Skip the line for an image or a settings file you did not have.
+   Skip the line for an image, a settings file or task setup files you did not have, and remove a task setup file you did not have: it names the new set.
 3. See [which engine each client starts](#which-engine-a-client-starts): it must now be the one you kept. Then try the coding path once more.
 
 The ledger stays where it is, as it is now, and never goes back to an older copy. If you copied a hand run's files, their originals stay retired: `<config>/hyalos-ledger` is the one live chain from the switch on, and a hand run from the originals would fork it.

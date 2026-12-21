@@ -6,7 +6,7 @@
         --confirmed webhook --confirmed canary --confirmed clients
     python3 -I preview/readiness.py upgrade SET --prior <hyalos> --prior-sha256 <hex>
         --backup <file> --head <seq:hash> --confirmed coding --confirmed keys-backup
-        [--confirmed one-way]
+        [--confirmed one-way] [--confirmed idle]
         (--coding-only | --ledger-public <file> --links <file> --links-sha256 <hex>
          [--confirmed prior-verification])
     python3 -I preview/readiness.py chain record <links>
@@ -105,7 +105,7 @@ class Report:
             value = check()
         except Refused as refused:
             what = str(refused)
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError, TypeError):
             what = "it cannot be read"
         else:
             print(f"ok: {name}", flush=True)
@@ -716,7 +716,7 @@ def upgrade(args):
     run = report.run
     run("set", OPERATOR, lambda: check_set(args))
     old = run("prior install", OPERATOR, lambda: prior(args, out))
-    run("no run in progress", OPERATOR, lambda: quiet(config, data))
+    run("no run in progress", OPERATOR, lambda: quiet(args, config, data))
     run("log head", OPERATOR, lambda: log_head(old, args.head, config, data), ["prior install"])
     run("backup", OPERATOR, lambda: backup(args, old, new, config, data),
         ["set", "prior install"])
@@ -744,12 +744,15 @@ def upgrade(args):
     return report.end(f"the switch may go ahead: the ledger continues at {count} links")
 
 
-def quiet(config, data):
-    """No run is in progress or waiting, by the locks the engine's runners hold for as long as they
-    live (core/hyalos/src/runs.rs, and the ledger directory's own in run_cmd/os.rs). Each is tried
-    shared and let go at once, so nothing is changed. A lock that cannot be tried counts as held."""
+def quiet(args, config, data):
+    """No run is in progress or waiting. A run a client started or resumed holds a lock for as long
+    as its runner lives (core/hyalos/src/runs.rs), and a hyalOS run the ledger directory's
+    (run_cmd/os.rs). Each is tried shared and let go at once, so nothing is changed, and one that
+    cannot be tried counts as held. A run started in a terminal holds none, so the log is asked too:
+    a task it does not show as completed or cancelled may be running, or be resumed."""
     try:
-        locks = [data / "runs" / n for n in sorted(os.listdir(data / "runs")) if n.endswith(".lock")]
+        locks = [data / "runs" / n for n in sorted(os.listdir(data / "runs"))
+                 if n.endswith((".lock", ".held"))]
     except FileNotFoundError:
         locks = []
     if os.path.lexists(config / "hyalos-ledger"):
@@ -765,6 +768,18 @@ def quiet(config, data):
             raise Refused("a run is in progress or waiting: let it end, or cancel it, first") from None
         finally:
             os.close(held)
+    made, closed, states = ask_log(
+        data, "SELECT seq FROM events WHERE kind = 'task.created'",
+        "SELECT payload FROM events WHERE kind IN ('task.completed', 'task.cancelled')",
+        "SELECT state FROM anchors ORDER BY seq DESC LIMIT 1")
+    tasks = {seq for (seq,) in made}
+    for (state,) in states:
+        tasks |= {t["id"] for t in json.loads(state)["tasks"]
+                  if t["completed_at"] is None and t["cancelled"] is None}
+    tasks -= {json.loads(payload)["task"] for (payload,) in closed}
+    if tasks:
+        confirmed(args, "idle", f"tasks open in the log: {len(tasks)}. Let each end, or cancel it. If "
+                  "one cannot end, be sure that nothing runs it and no client is open")
 
 
 def way_back(args, data):
@@ -806,7 +821,8 @@ def parser():
         ready.add_argument(option, required=True, type=Path)
     ready.add_argument("--task", default="advisories")
 
-    switch = command("upgrade", ["coding", "keys-backup", "one-way", "prior-verification"])
+    switch = command("upgrade", ["coding", "idle", "keys-backup", "one-way",
+                                 "prior-verification"])
     switch.add_argument("--prior", required=True)
     switch.add_argument("--prior-sha256", required=True)
     switch.add_argument("--backup", required=True, type=Path)
@@ -852,7 +868,7 @@ def main(argv):
     except Refused as refused:
         print(f"refused: links: {refused} (owner: {OPERATOR})", file=sys.stderr)
         return 1
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         print(f"refused: links: they cannot be read (owner: {OPERATOR})", file=sys.stderr)
         return 1
     return 0
