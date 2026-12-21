@@ -160,8 +160,8 @@ What to put back depends on what the line names, and only that:
 | The line names | Put back |
 |---|---|
 | `signing.key` or `transport.key` | That one file, from any backup of this directory. Leave every other file as it is: the keys never change, and the live run sequences are newer than any backup |
-| `sequences`, or the directory | The file, or the whole directory, only from a backup taken with the notary stopped, if the notary has not been started since. After a whole directory, also run `canary reset` and a passing `canary check` before you start the service: the restored canary state can be a pass from before a latch |
-| `--existing: … cannot be read` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
+| `sequences`, or that the directory is missing | The file, or the whole directory, only from a backup taken with the notary stopped, if the notary has not been started since. After a whole directory that holds a canary state (`canary` or `canary.init`), also run `canary reset` and a passing `canary check` before you start the service: the restored state can be a pass from before a latch. Without one, the next check is a first check |
+| `--existing: … cannot be read` or `cannot be reached` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
 
 Then:
 

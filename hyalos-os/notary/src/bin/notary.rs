@@ -1112,10 +1112,18 @@ fn missing(what: &str, file: &str) -> String {
 /// after this check is still not made again. A file it cannot look at is a matter of owner and
 /// mode, not of a restore.
 fn existing_state(dir: &Path) -> Result<()> {
-    ensure!(
-        fs::metadata(dir).is_ok_and(|found| found.is_dir()),
-        "--existing: the notary's directory is missing or cannot be read, so nothing was started or written. If it is gone, restore the whole directory {SAFE_COPY}, then run canary reset and a passing canary check before the notary starts, since a restored pass can predate a latch. {NEW_NOTARY}"
-    );
+    match fs::metadata(dir) {
+        Ok(found) if found.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "--existing: the notary's directory is missing, so nothing was started or written. Restore the whole directory {SAFE_COPY}. If the restored directory holds a canary state, run canary reset and a passing canary check before the notary starts, since a restored pass can predate a latch. {NEW_NOTARY}"
+        ),
+        Ok(_) => bail!(
+            "--existing: the notary's directory is not a directory, so nothing was started or written. Restore the whole directory {SAFE_COPY}. If the restored directory holds a canary state, run canary reset and a passing canary check before the notary starts, since a restored pass can predate a latch. {NEW_NOTARY}"
+        ),
+        Err(_) => bail!(
+            "--existing: the notary's directory cannot be reached, so nothing was started or written. Check that the service's account can reach it and owns it, with no access for others"
+        ),
+    }
     for (what, file) in [
         ("the signing key", "signing.key"),
         ("the transport key", "transport.key"),

@@ -64,7 +64,8 @@ SETTINGS = {
     "hyalos-notary.service": {
         "Unit": ["Description", "Documentation", "Wants", "After", "StartLimitIntervalSec",
                  "StartLimitBurst"],
-        "Service": ["Type", "User", "Group", "ExecStart", "Restart", "RestartSec", *SANDBOX],
+        "Service": ["Type", "User", "Group", "ExecStart", "Restart", "RestartSec", *SANDBOX,
+                    "InaccessiblePaths"],
         "Install": ["WantedBy"],
     },
     "hyalos-canary.service": {
@@ -202,6 +203,11 @@ def test_rendered_units():
             f"the notary's options are {sorted(pairs)}",
         )
         check(one(notary, "Service", "Restart", "notary") == "on-failure", "notary: Restart")
+        check(one(notary, "Service", "Type", "notary") == "exec", "notary: Type")
+        check(
+            one(notary, "Service", "InaccessiblePaths", "notary") == "-" + GOOD["credential"],
+            "the notary can read the canary's credential",
+        )
         burst = one(notary, "Unit", "StartLimitBurst", "notary")
         interval = one(notary, "Unit", "StartLimitIntervalSec", "notary")
         pause = one(notary, "Service", "RestartSec", "notary")
@@ -246,6 +252,7 @@ def test_rendered_units():
             "the check is not every 12 hours",
         )
         check(one(timer, "Timer", "Persistent", "timer") == "true", "a missed check is skipped")
+        check(one(timer, "Timer", "AccuracySec", "timer") == "1min", "a check may slip")
         check(
             one(timer, "Timer", "Unit", "timer") == "hyalos-canary.service",
             "the timer starts another unit",

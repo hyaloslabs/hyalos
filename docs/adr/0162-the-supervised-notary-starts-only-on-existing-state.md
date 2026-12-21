@@ -36,8 +36,8 @@ a unit condition that a supervisor or an edit can drop.
   what the customer can do, and writes nothing. For a key, the action is to put back that one file
   from any backup, since keys never change after enrolment. For the run sequences or the directory,
   it is to restore only from a backup taken with the notary stopped, if the notary has not been
-  started since, and after a whole directory to run `canary reset` and a passing check before the
-  notary starts. Either way, without such a backup, the customer enrols a new notary in a new
+  started since, and after a whole directory that holds a canary state to run `canary reset` and a
+  passing check before the notary starts. Either way, without such a backup, the customer enrols a new notary in a new
   directory in the foreground and gives the operator its new keys. A file it cannot look at is a
   matter of owner and mode, and the refusal says so instead of advising a restore.
 - **The loaders refuse too.** With `--existing`, the directory is never made, both keys are read
@@ -70,8 +70,9 @@ a unit condition that a supervisor or an edit can drop.
   it has not been started since: a session spends before it writes its line, so no file dates the
   last spend, and an older copy hands back spent attempts and reuses run numbers, which no start can
   detect. Once the notary has served, a lost run sequences file in practice means a new enrolment.
-  A restored directory also restores a canary state that may predate a latch, so the customer runs
-  `canary reset` and a passing check before the notary starts. The refusal names the action for
+  A restored directory also restores any canary state, which may predate a latch, so when it holds
+  one the customer runs `canary reset` and a passing check before the notary starts. The notary's
+  unit makes the canary's credential inaccessible to it, since both run as one account. The refusal names the action for
   what is missing.
 - This guards against state lost by accident across a clean restart. It does not protect the state
   from someone who can write the customer's directory: the notary is the customer's own program

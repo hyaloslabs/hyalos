@@ -27,6 +27,8 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=@DIR@
+# The notary never needs the canary's provider credential, though both run as one account.
+InaccessiblePaths=-@CREDENTIAL@
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

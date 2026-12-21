@@ -1525,12 +1525,14 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
     assert!(said.contains("the notary's directory is missing"), "{said}");
     assert!(
         said.contains(
-            "restore the whole directory only from a backup taken with the notary stopped, if the notary has not been started since"
+            "Restore the whole directory only from a backup taken with the notary stopped, if the notary has not been started since"
         ),
         "{said}"
     );
     assert!(
-        said.contains("then run canary reset and a passing canary check before the notary starts"),
+        said.contains(
+            "If the restored directory holds a canary state, run canary reset and a passing canary check before the notary starts"
+        ),
         "{said}"
     );
     assert!(!never.exists(), "it made the directory");
@@ -1573,7 +1575,14 @@ fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
     if std::fs::symlink_metadata(shut.join("signing.key")).is_err() {
         let said = existing_refusal(&shut, &operator);
+        // A directory behind one the account cannot pass through is a matter of access too.
+        let beyond = existing_refusal(&shut.join("beyond"), &operator);
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            beyond.contains("the notary's directory cannot be reached"),
+            "{beyond}"
+        );
+        assert!(!beyond.contains("backup"), "{beyond}");
         assert!(
             said.contains("the signing key (signing.key) cannot be read"),
             "{said}"
