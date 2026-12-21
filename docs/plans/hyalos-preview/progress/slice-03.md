@@ -1,0 +1,88 @@
+# Slice 3 — Rehearse clean installation and safe upgrade
+
+| | |
+|---|---|
+| **Status** | blocked |
+| **Issue** | #649 |
+| **PR** | this PR |
+| **Executor model** | Claude Opus 5.5 |
+| **Date** | 2026-12-21 |
+
+The scripts, their tests and the guide are done. What is left needs the owners: see **Blocked on**.
+
+## Preflight
+
+Checked at `34b495f`.
+
+| Citation | Holds |
+|---|---|
+| `core/hyalos/src/os_settings.rs:53-72`, the four settings and the ledger key's rule | yes |
+| `hyalos-os/monitor/src/main.rs:906-914`, `hyalos-os/monitor/src/ledger.rs:45-48`: a hand run's links are in `ledger/` of its launch directory, its key under `~/.config/hyalos-spike/` | yes; the guide said both were under `~/.config/hyalos-spike/` and is corrected |
+| `hyalos-os/monitor/tests/release_switches.rs:90-94`, `machine-runner --check` | yes |
+| `core/types/src/event.rs:17`, schema 27 | yes |
+| `docs/operations/keys-and-recovery.md:26-49`, head, backup and restore | yes |
+| `docs/operations/hyalos-tasks.md:120-152, 226-238` | moved by Slices 2 and 4; the text is there |
+| `docs/operations/getting-started.md:9`, `core/hyalos/tests/run_job.rs:1` | yes |
+| `preview/build.py`, `check` and the set's layout (Slice 2) | yes |
+
+## Acceptance
+
+`preview/test_readiness.py` runs `readiness.py` on throwaway installs whose programs are stubs. bot1 is the project's test host, where the real set, built with `build.py stage` at `34b495f`, ran on isolated directories.
+
+| ID | Shown by |
+|---|---|
+| S-03.1 | In part. The guide's steps 1 to 6 and "Check that it is ready"; `s_03_1_each_part_of_the_setup_is_checked`, where each fault in the setup is refused by its own check, naming its owner. On bot1, 13 of the 16 checks passed on a fixture setup made by following the guide. **Not shown:** the policy approval, the webhook's destination and the canary, which are the owners' |
+| S-03.1.e1 | `s_03_1_e1_a_finished_setup_is_ready`, with stubs: all 16 checks, nothing changed, and only read-only commands started. **Not shown** on a host its owners set up |
+| S-03.1.e2 | `s_03_1_e2_an_unsafe_host_or_credential_is_named_and_nothing_runs`. On bot1 with the real programs: in a container without `/dev/kvm`, `refused: host: /dev/kvm is missing or cannot be opened`; with `model.key` at 0644, `refused: model credential: model.key is open to group or others`. Neither prints a value or starts a run |
+| S-03.2 | In part. `readiness.py upgrade` and the guide's "Upgrade an existing install"; the rows below. **Not shown:** v1 coding on a disposable issue before and after a switch (a paid job), and a real spike ledger's move |
+| S-03.2.e1 | `s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back`. On bot1: a copy of its v1 log (184 events, schema 27) was backed up, restored and verified at the recorded head by the installed engine and the new one; the gate passed coding-only and with an unused ledger; after the switch, `log verify --expect-head` passed and `os ledger public` equalled the pin. With the committed evidence's 12-link chain as a used ledger, only the customer's word was missing. **Not shown:** "coding works", above |
+| S-03.2.e2 | `s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch`: each refusal leaves every file and the engine on `PATH` as they were. On bot1, separately: a truncated backup, a wrong head, a wrong pin, and links truncated, ambiguous, missing and substituted were each refused, and the prior install's files were byte for byte the same after the backup and head refusals |
+
+**Verify.** `python3 -I preview/test_readiness.py`: every case passed (255 runs). The three `cargo test -p hyalos` suites run in CI, since no cargo test runs on the development machine: CI_COUNTS
+
+**Mutation check.** 87 changes to `readiness.py`, each one refusal removed or one rule weakened, all fail the test. The first pass missed one, a links directory that is a symbolic link, which now has a case.
+
+**Timing.** On bot1, 2 seconds from the copied set to the readiness report, scripted. That is not the cold setup time M1 needs: the owners' steps are not in it.
+
+**Skips.** None in `test_readiness.py`. Not run: a real `hyalos policy show` with an approved policy, since the fixture had no engine key and none was made with a decision.
+
+## Deviations
+
+| Plan said | Reality | Why | Contract affected |
+|---|---|---|---|
+| Verify runs the `cargo test` command | CI runs it | Project rule: no local cargo | n |
+| Time empty-host setup through readiness | Only the scripted part was timed | The rest is the owners' steps | n |
+| Rehearse the spike's migration | The committed evidence chain stood in for a used ledger; no spike file was looked at | Moving spike secrets is the operator's | n |
+
+## Decisions
+
+- `readiness.py` decides and changes nothing. It has three commands: `check` before a first task, `upgrade` before a switch, and `chain`, which records and compares the ledger's links. The switch itself is one symbolic link the operator changes.
+- What no program can see is refused until its owner says so with `--confirmed`: the webhook's destination, the canary, the keys' backup, and the customer's verification of the latest record.
+- Credentials are looked at by metadata only. The set's own `attest pinned` and `attest link-key` read the two keys, as the guide already had the operator do. `link-key` makes a missing key, so it starts only once the file is there and safe.
+- Nothing in the set starts until the set matches its inventory. Programs start with only `PATH`, `HOME` and the two Hyalos directories in their environment, and their output is never printed.
+- The link inventory lists every file in order with its SHA-256, and `chain` also checks each link's number and the hash it names. An empty one is recorded only with `--unused`, and is refused if the data directory holds a run.
+- The records compared against (pins, enrolled key, ledger key, link inventory, backup) are refused if they are inside the config or data directory.
+- The guide points the task setup file and step 7 at the checked set's guest and task files, not the clone's (Slice 2's discovery).
+
+## Discoveries
+
+- The set must be owned by the operator, not root, for a task the agent starts: `hyalos-task-start` refuses a guest or task file of another account, though `build.py check` and the engine accept root.
+- Many systems' default umask, 002, makes group-writable files, which the checks refuse. The guide starts with `umask 077`.
+- `hyalos init` writes no event, so a new install has no head until the operator's first decision.
+- `task-kernel machine-runner --check` opens `/dev/kvm` and confines itself but makes no KVM call: with `/dev/null` mounted at `/dev/kvm` it passed. A host that has a device there which is not KVM fails only at the run.
+- Slice 5: a used ledger with no inventory kept from its last run cannot pass `upgrade`, by design. Record one after each verified run. The first run on a migrated ledger must keep the inventory's files as its prefix; `chain compare` refuses the longer chain, so compare the prefix by its file hashes.
+- Slices 5 and 7: run `check` with the head of your last recorded change; any new event since is refused.
+
+## Blocked on
+
+**Question:** who are the operator and the customer for the rehearsal, on which disposable x86-64 KVM host, and when? Until their steps are run and recorded here, S-03.1, S-03.1.e1, S-03.2 and S-03.2.e1 are not shown in full.
+
+**Stop condition:** the Shared contract's "Every merge" row, "treat every skipped, ignored or unavailable required check as blocked", with its "Owners" row, which reserves decisions, credential handling and paid calls to consenting owners.
+
+The steps are in `docs/operations/hyalos-tasks.md`, each in its owner's own terminal:
+
+1. **Operator, clean host:** steps 1 to 6 with real credentials, including `hyalos policy approve`; look in Discord at where the webhook posts; note the time from start to `ready at`.
+2. **Customer:** give the two notary lines and the enrolled key, and say that `canary status` is `fresh`.
+3. **Operator:** run `readiness.py check` with both confirmations; record its lines and exit.
+4. **Operator, existing install:** "Upgrade an existing install", with the keys backed up apart from the log, and one coding job on a disposable test issue before and after the switch; record both outcomes and both heads.
+5. **Operator, spike files:** step 4's moves, only if the inventory, the pinned key and the customer's verification from before exist. If not, leave the ledger where it is and record that.
