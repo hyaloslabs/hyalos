@@ -49,7 +49,7 @@ The test tells a working `build.py` from a broken one: each of ten single change
 
 The review of the pull request found four faults in the first version, each now a case that fails 1 to 4 assertions against it: `check` passed a set whose top directory it could not list (it skipped what it could not read, so an extra file or a loose directory behind it went unseen); an unreadable file gave a traceback; `git status` does not see a change to an assume-unchanged or skip-worktree entry, so a hidden `default = ["test-switches"]` would have built; and a relative `CARGO_HOME`, or no `HOME`, made stage check a different Cargo home than cargo reads.
 
-The Verify's three `cargo test --release` commands are CI's hyalos-os job steps "Test the release build's switches", "Test the connectors' release build" and "Test the audit's default build"; this project runs no cargo on the maintainer's machine.
+The Verify's three `cargo test --release` commands are CI's hyalos-os job steps "Test the release build's switches", "Test the connectors' release build" and "Test the audit's default build"; this project runs no cargo on the maintainer's machine. On this pull request's run at `57d1d83` (run 50728696847) they gave `release_switches` 9 passed, `release` 3 passed, and `no_stand_in`, `no_stand_in_v5`, `no_spike_profile` 1, 1 and 2 passed, none ignored, with `HYALOS_REQUIRE_KVM` and `HYALOS_REQUIRE_LANDLOCK` set so a skip would fail. The lint job's "The preview's build and check" step printed `test-build: every case passed`.
 
 The real builds, on bot1 (x86-64 Linux, 4 cores, rustc 1.99.1, no Cargo config in `CARGO_HOME`), from a fresh clone of `issue/648` at `a846d15`, with dependencies cached:
 
