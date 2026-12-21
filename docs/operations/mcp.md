@@ -49,14 +49,14 @@ Your decisions are the other way round: they are commands only, and no MCP tool 
 
 A client must speak MCP revision 2026-07-28: it sends `_meta` with the protocol version and its capabilities on every request (usually starting with `server/discover`), and never `initialize`. A client that opens with `initialize`, the 2025-11-25 handshake, is refused with `-32601` and told which revision this is. Hyalos does not serve older revisions ([ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
 
-Checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)); re-check when a client changes version.
+Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)). Hermes Agent was checked again December 20, 2026, against `hyalos` 0.1.10 on bot1. Re-check when a client changes version.
 
 | Client | Version checked | Connects |
 | --- | --- | --- |
 | Claude Code | 2.1.318 | Yes. It calls every tool plainly, so it uses `job_status` and `job_result`, not `tasks/get`. |
-| Hermes Agent | 0.19.0 | **No.** It uses the Python MCP SDK 1.26.0 and `initialize`. It will need Python MCP SDK 2.3.0 or later and a change to call `discover()`. |
+| Hermes Agent | 1.0.3 | Yes. It uses the Python MCP SDK 2.3.0 and opens with `server/discover`. It calls every tool plainly, so it uses `job_status` and `job_result`. Hermes now ships from GitHub (`NousResearch/hermes-agent`); its PyPI package stopped at 0.19.0, which pins MCP SDK 1.26.0, opens with `initialize` and is refused. |
 
-Neither client renders MCP Apps, and the server offers none: everything it returns is plain text and structured content, approvals included.
+The server offers no MCP Apps: everything it returns is plain text and structured content, approvals included.
 
 The server reads the log with the engine's public key only. It never opens `engine.key`, so it runs while `hyalos run` writes. Run `hyalos init` first, and set up everything `hyalos run` needs (see [Running a job](running-a-job.md)) before the agent starts a job.
 
