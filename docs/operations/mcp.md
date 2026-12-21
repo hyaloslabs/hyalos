@@ -49,7 +49,7 @@ Your decisions are the other way round: they are commands only, and no MCP tool 
 
 A client must speak MCP revision 2026-07-28: it sends `_meta` with the protocol version and its capabilities on every request (usually starting with `server/discover`), and never `initialize`. A client that opens with `initialize`, the 2025-11-25 handshake, is refused with `-32601` and told which revision this is. Hyalos does not serve older revisions ([ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
 
-Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)). Hermes Agent was checked again December 20, 2026, against `hyalos` 0.1.10 on bot1. Re-check when a client changes version.
+Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)). Hermes Agent was checked again December 20, 2026, against `hyalos` built from `main` at `03f4ccf` (after 0.1.10, so with `start_os_task` and `pass_authorisation`). Re-check when a client changes version.
 
 | Client | Version checked | Connects |
 | --- | --- | --- |
