@@ -1625,6 +1625,9 @@ fn existing_s_04_2_e2_a_supervised_notary_without_its_canary_state_refuses_until
     assert_eq!(said(&rig.ask("one.presentation", INTENT, 0))["sequence"], 0);
 }
 
+/// A way to spoil a copied directory's key, and the words its refusal must contain.
+type Spoil = (&'static str, fn(&Path), &'static str);
+
 /// ADR-0162: under `--existing` both keys are read before anything else is opened. A key it cannot
 /// use refuses the start before a lock is made and before a version 1 run sequences file, which a
 /// start rewrites as version 2, is touched (the review of #660).
@@ -1636,7 +1639,7 @@ fn existing_an_unusable_key_refuses_before_a_lock_or_the_sequences_are_touched()
     std::fs::write(&root, b"").unwrap();
     let enrolled = scratch.0.join("notary");
     drop(try_notary(&enrolled, &operator, &root).expect("the enrolment did not start"));
-    let spoilt: [(&str, fn(&Path), &str); 2] = [
+    let spoilt: [Spoil; 2] = [
         (
             "open",
             |dir| {
