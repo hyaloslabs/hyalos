@@ -138,7 +138,7 @@ class World:
         env = {"PATH": f"{self.stub}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                "HOME": str(self.home), "CARGO_HOME": str(self.home / "cargo")}
         env.update(extra)
-        return env
+        return {name: value for name, value in env.items() if value is not None}
 
     def run(self, *args, env=None):
         return subprocess.run([sys.executable, "-I", str(self.repo / "preview/build.py"), *args],
@@ -248,6 +248,11 @@ def stage_refusals(base):
         ("s02_1_e1_toolchain_override", {"RUSTUP_TOOLCHAIN": "nightly"}, ["RUSTUP_TOOLCHAIN"]),
         ("s02_1_e1_c_flags", {"CFLAGS": "-O0"}, ["CFLAGS"]),
         ("s02_1_e1_commit_override", {"HYALOS_BUILD_COMMIT": "0" * 40}, ["HYALOS_BUILD_COMMIT"]),
+        ("s02_1_e1_relative_cargo_home", {"CARGO_HOME": "rel"},
+         ["CARGO_HOME is not an absolute path"]),
+        ("s02_1_e1_relative_rustup_home", {"RUSTUP_HOME": "rel"},
+         ["RUSTUP_HOME is not an absolute path"]),
+        ("s02_1_e1_no_home", {"HOME": None}, ["HOME is not an absolute path"]),
     ]
     for case, extra, words in cases:
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,6 +272,18 @@ def stage_refusals(base):
          lambda w: (w.repo / "stray").write_text("x"))
     each("s02_1_e1_changed_file", ["checkout", "not clean"],
          lambda w: (w.repo / "hyalos-os/tasks/advisories/contract").write_text("changed\n"))
+    def assume_unchanged(w):
+        git(w.repo, "update-index", "--assume-unchanged", "hyalos-os/tasks/advisories/contract")
+        (w.repo / "hyalos-os/tasks/advisories/contract").write_text("changed\n")
+    each("s02_1_e1_assume_unchanged", ["checkout", "contract is hidden from git status"],
+         assume_unchanged)
+
+    def skip_worktree(w):
+        git(w.repo, "update-index", "--skip-worktree", "rust-toolchain.toml")
+        (w.repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly"\n')
+    each("s02_1_e1_skip_worktree", ["checkout", "rust-toolchain.toml is hidden"], skip_worktree)
+    each("s02_1_e1_sparse_checkout", ["checkout", "sparse checkout"],
+         lambda w: git(w.repo, "config", "core.sparseCheckout", "true"))
     each("s02_1_e1_cargo_home_config", ["cargo configuration", "config.toml"],
          lambda w: (w.home / "cargo/config.toml").write_text("[build]\nrustflags = []\n"))
     each("s02_1_e1_ancestor_config", ["cargo configuration", "src/.cargo/config.toml"],
@@ -323,16 +340,22 @@ def build_refusals(base):
 
 def check_refusals(world, work, kept):
     """S-02.1.e2: a changed copy is refused, by check and path, and nothing is written."""
-    def altered(case, alter, words, inventory=None, sha=None, commit=None):
+    def altered(case, alter, words, inventory=None, sha=None, commit=None, lock=None):
+        """`lock` takes read permission away after the snapshot and gives back what it returns,
+        a function that restores it, so the snapshot can read everything."""
         copy = world.base / ("copy-" + case)
         shutil.copytree(work / "set", copy, symlinks=True)
         alter(copy)
         before = snapshot(copy)
+        unlock = lock(copy) if lock else None
         inventory = inventory or kept
         result = world.run("check", str(copy), "--inventory", str(inventory),
                            "--sha256", sha or digest(inventory), "--commit", commit or world.head)
+        if unlock:
+            unlock()
         expect(case, result.returncode == 1, f"exit {result.returncode}, want 1")
         expect(case, all(w in result.stderr for w in words), f"stderr {result.stderr!r}")
+        expect(case, "Traceback" not in result.stderr, "a traceback, not a refusal")
         expect(case, result.stdout == "", "a refusal printed to stdout")
         expect(case, snapshot(copy) == before, "check changed the set")
 
@@ -362,6 +385,33 @@ def check_refusals(world, work, kept):
         shutil.copyfile(REAL / "hyalos-os/tasks/advisories/fetched.input",
                         c / "tasks/advisories/packages")
     altered("s02_1_e2_mixed_task_files", mixed, ["refused: sha256: tasks/advisories/packages"])
+
+    altered("s02_1_e2_missing_directory",
+            lambda c: shutil.rmtree(c / "tasks/advisories"),
+            ["refused: missing: tasks/advisories", "refused: missing: tasks/advisories/contract"])
+
+    # Read permission does not bind root, so these two run only as another user, as CI does.
+    if os.geteuid() != 0:
+        def hidden(c):
+            # Extras and a loose directory, behind a top directory that cannot be listed.
+            (c / "install/extra").write_text("x")
+            (c / "extra").write_text("x")
+            (c / "install").chmod(0o777)
+
+        def unlistable(c):
+            c.chmod(0o311)
+            return lambda: c.chmod(0o755)
+
+        def unreadable(c):
+            (c / "install/attest").chmod(0o311)
+            return lambda: (c / "install/attest").chmod(0o755)
+        altered("s02_1_e2_unreadable_directory", hidden,
+                ["refused: unreadable: .", "refused: unsafe: install"], lock=unlistable)
+        altered("s02_1_e2_unreadable_file", lambda c: None,
+                ["refused: unreadable: install/attest", "refused: mode: install/attest"],
+                lock=unreadable)
+    else:
+        print("skip s02_1_e2_unreadable_directory and _file: running as root")
 
     altered("s02_1_e2_inventory_digest", lambda c: None, ["refused: inventory", "SHA-256"],
             sha="0" * 64)

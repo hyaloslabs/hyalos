@@ -174,6 +174,13 @@ def clean_head():
     changed = git("status", "--porcelain", "--untracked-files=all")
     if changed:
         raise Refused("checkout", "not clean: " + changed.splitlines()[0][3:])
+    # `git status` does not look at an entry marked assume-unchanged (a lowercase tag) or
+    # skip-worktree (`S`), nor outside a sparse checkout, so a change there would build unseen.
+    for line in git("ls-files", "-v").splitlines():
+        if line[:1] == "S" or line[:1].islower():
+            raise Refused("checkout", "not clean: " + line[2:] + " is hidden from git status")
+    if git("config", "--bool", "--default", "false", "core.sparseCheckout").strip() != "false":
+        raise Refused("checkout", "not clean: it is a sparse checkout")
     return commit
 
 
@@ -219,6 +226,11 @@ def stage(work_arg):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise Refused("platform", f"{platform.system()} {platform.machine()} is not Linux x86_64")
     refuse_overrides(environ)
+    # Cargo resolves a relative CARGO_HOME against each build's directory, and without HOME it
+    # takes the home directory from the user database: either way, not the one checked here.
+    for name in ("HOME", "CARGO_HOME", "RUSTUP_HOME"):
+        if (name == "HOME" or environ.get(name)) and not os.path.isabs(environ.get(name, "")):
+            raise Refused("inherited override", name + " is not an absolute path")
     commit = clean_head()
     configs = refuse_cargo_config(environ)
     if os.path.lexists(work_arg):
@@ -326,10 +338,15 @@ def read_inventory(path, digest, commit):
     return {f["path"]: f for f in files}
 
 
-def walk(root):
-    """Every path under root, relative, without following a symbolic link."""
+def walk(root, problems):
+    """Every path under root, relative, without following a symbolic link. A directory that
+    cannot be listed is a problem: what it holds is unknown, so the set cannot pass."""
     found = []
-    for directory, dirs, names in os.walk(root, followlinks=False):
+
+    def unlisted(error):
+        problems.append(("unreadable", os.path.relpath(error.filename or root, root)))
+
+    for directory, dirs, names in os.walk(root, onerror=unlisted, followlinks=False):
         for name in dirs + names:
             found.append(os.path.relpath(os.path.join(directory, name), root))
     return sorted(found)
@@ -348,15 +365,16 @@ def check(set_arg, inventory_arg, digest, commit):
         raise Refused("not a directory", str(out))
     directories = {str(Path(p).parent) for p in listed} - {"."}
     directories |= {str(p) for d in list(directories) for p in Path(d).parents} - {"."}
-    present = walk(out)
+    present = walk(out, problems)
     for path in present:
         if path not in listed and path not in directories:
             problems.append(("extra", path))
     for path in sorted(directories) + [""]:
-        full = out / path
-        if path and path not in present:
+        try:
+            info = (out / path).lstat()
+        except OSError:
+            problems.append(("missing", path))
             continue
-        info = full.lstat()
         if not stat.S_ISDIR(info.st_mode):
             problems.append(("not a directory", path or "."))
         elif info.st_mode & 0o022 or info.st_uid not in owners:
@@ -375,8 +393,11 @@ def check(set_arg, inventory_arg, digest, commit):
             problems.append(("mode", path))
         if info.st_uid not in owners:
             problems.append(("unsafe", path))
-        if sha256(full) != entry["sha256"]:
-            problems.append(("sha256", path))
+        try:
+            if sha256(full) != entry["sha256"]:
+                problems.append(("sha256", path))
+        except OSError:
+            problems.append(("unreadable", path))
     if problems:
         for what, path in problems:
             print(f"refused: {what}: {path}", file=sys.stderr)
