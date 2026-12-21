@@ -1317,6 +1317,13 @@ mod tests {
         assert!(canary::fresh(100, 100 + canary::CANARY_WINDOW_SECONDS));
         assert!(!canary::fresh(100, 101 + canary::CANARY_WINDOW_SECONDS));
         assert!(!canary::fresh(101, 100), "a pass from the future");
+        // S-04.2 of `docs/plans/hyalos-preview`: the window against the literal 24 hours, not
+        // against itself, at a fixed time. Ages 0 and 86,400 are fresh, 86,401 is not.
+        assert_eq!(canary::CANARY_WINDOW_SECONDS, 86_400);
+        let pass = 1_800_000_000;
+        assert!(canary::fresh(pass, pass));
+        assert!(canary::fresh(pass, pass + 86_400));
+        assert!(!canary::fresh(pass, pass + 86_401));
     }
 
     const INTENT: &str = "5f1d0c7a9b3e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";

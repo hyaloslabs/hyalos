@@ -285,6 +285,15 @@ pub fn start_notary(
     })
 }
 
+/// Starts a notary as the supervised service does, with `--existing`, on a directory a foreground
+/// start enrolled (ADR-0162). Unlike `notary`, it writes no canary state and makes no
+/// authorisation: its `authorisation` is empty until the test sets the one it kept.
+pub fn existing_notary(dir: &Path, operator: &str, root: &Path) -> Result<Notary, String> {
+    let mut supervised = Command::new(program("notary"));
+    supervised.arg("--existing");
+    start_notary(supervised, dir, operator, root)
+}
+
 pub fn notary(dir: &Path, operator: &str, root: &Path) -> Notary {
     let mut started = try_notary(dir, operator, root).expect("the notary did not start");
     started.authorisation = authorised(dir);

@@ -1,0 +1,29 @@
+# The customer's provider check, one run, started by hyalos-canary.timer
+# (ADR-0162, docs/operations/hyalos-customer-services.md). render.py fills every placeholder.
+#
+# It runs `canary check` only, with the customer's own credential from a file outside the
+# notary's directory, and records one result in that directory. Its exit is the check's: 0 a pass,
+# 1 an accepted forgery or a latch, 2 inconclusive or refused to start. A failed check is not
+# retried here, and nothing here runs `canary reset`: leaving a latch is the customer's decision.
+[Unit]
+Description=hyalOS canary check (the customer's)
+Documentation=https://github.com/hyaloslabs/hyalos/blob/main/docs/operations/hyalos-customer-services.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@GROUP@
+ExecStart=@CANARY@ check --dir @DIR@ --credential @CREDENTIAL@
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@DIR@
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

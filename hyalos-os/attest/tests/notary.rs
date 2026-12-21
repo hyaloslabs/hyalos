@@ -5,9 +5,9 @@ mod common;
 use attest::{DEADLINE, MAX_RECV, MAX_SENT, link};
 use common::*;
 use std::{
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -1334,4 +1334,402 @@ fn capsules_10_7_notary_public_refuses_a_key_too_short() {
         |key, _| private_file(key, &[7u8; 31], 0o600),
         "cannot use the signing key file",
     );
+}
+
+/// A path under a directory, its mode, its time and, for a file, its bytes.
+type Entry = (String, u32, std::time::SystemTime, Option<Vec<u8>>);
+
+/// The action a refusal names for a missing key, and for missing run sequences.
+const KEY_ACTION: &str =
+    "Put back that one file from any backup of this directory and leave every other file as it is";
+const SEQUENCES_ACTION: &str = "Put it back only from a backup taken with the notary stopped, if the notary has not been started since; any other copy may hand back spent attempts and reuse run numbers";
+/// The way out a refusal names when no safe copy is at hand.
+const NEW_NOTARY: &str = "enrol a new notary in a new directory in the foreground, without --existing, give the operator its new keys, and tell them the old notary's attempts may have been spent";
+
+/// Every entry under `dir` with its mode, its time and, for a file, its bytes, so a refused start
+/// can be shown to have made, removed or rewritten nothing. A directory's time changes when an
+/// entry is made in it, even one removed again.
+fn snapshot(dir: &Path) -> Vec<Entry> {
+    let mut seen = Vec::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(at) = walk.pop() {
+        let about = std::fs::symlink_metadata(&at).unwrap();
+        let name = at.strip_prefix(dir).unwrap().display().to_string();
+        seen.push((name, about.mode(), about.modified().unwrap(), None));
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let about = std::fs::symlink_metadata(&path).unwrap();
+            if about.is_dir() {
+                walk.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(dir).unwrap().display().to_string();
+            let bytes = about.is_file().then(|| std::fs::read(&path).unwrap());
+            seen.push((name, about.mode(), about.modified().unwrap(), bytes));
+        }
+    }
+    seen.sort();
+    seen
+}
+
+/// A copy of an enrolled directory, modes kept, as a customer's backup would be.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let into = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &into);
+        } else {
+            std::fs::copy(&path, &into).unwrap();
+        }
+    }
+}
+
+/// Starts `notary --existing` on `dir` and returns what it said, failing the test unless it exits
+/// nonzero on its own, having announced no key and no listener.
+fn existing_refusal(dir: &Path, operator: &str) -> String {
+    let mut child = Command::new(program("notary"))
+        .args([
+            "--existing",
+            "--listen",
+            "127.0.0.1:0",
+            "--operator-transport-public",
+            operator,
+            "--dir",
+        ])
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            panic!(
+                "notary --existing started on {} rather than refuse",
+                dir.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "it must exit nonzero");
+    assert!(output.stdout.is_empty(), "it announced a key or a listener");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+/// A rig whose notary the customer enrolled in the foreground, stopped, and started again as the
+/// supervised service does, with `--existing` (ADR-0162).
+fn supervised_rig(label: &str) -> Rig {
+    let scratch = Scratch::new(label);
+    let who = operator(&scratch.0.join("home"));
+    let standin = standin(&scratch.0, &[]);
+    let dir = scratch.0.join("notary");
+    let enrolled = notary(&dir, &who.public, &standin.root);
+    let authorisation = enrolled.authorisation.clone();
+    drop(enrolled);
+    let mut notary = existing_notary(&dir, &who.public, &standin.root)
+        .expect("the supervised start refused an enrolled directory");
+    notary.authorisation = authorisation;
+    Rig {
+        scratch,
+        who,
+        standin,
+        notary,
+    }
+}
+
+/// What a restart must not change: the run sequences, each authorisation's tickets as the
+/// customer reads them, and the authorisations themselves.
+fn budget(dir: &Path) -> (String, String, Vec<String>) {
+    let tickets = Command::new(program("notary"))
+        .args(["tickets", "--dir"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(tickets.status.success());
+    let mut authorisations: Vec<String> = std::fs::read_dir(dir.join("authorisations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    authorisations.sort();
+    (
+        sequences(dir),
+        String::from_utf8(tickets.stdout).unwrap(),
+        authorisations,
+    )
+}
+
+/// S-04.1.e3 of `docs/plans/hyalos-preview`, ADR-0162: a supervised start on a copy of an enrolled
+/// directory missing its signing key, its transport key or its run sequences exits nonzero, names
+/// the file and the customer's action, and leaves the copy exactly as it was. A start without
+/// `--existing` would have made a new signing or transport key there.
+#[test]
+fn existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_nothing() {
+    let scratch = Scratch::new("existing-e3");
+    let operator = fake_operator_public(&scratch.0);
+    let root = scratch.0.join("no-root.der");
+    std::fs::write(&root, b"").unwrap();
+    let enrolled = scratch.0.join("notary");
+    drop(notary(&enrolled, &operator, &root));
+    for (what, file) in [
+        ("the signing key", "signing.key"),
+        ("the transport key", "transport.key"),
+        ("the run sequences file", "sequences"),
+    ] {
+        let copy = scratch.0.join(format!("without-{file}"));
+        copy_dir(&enrolled, &copy);
+        std::fs::remove_file(copy.join(file)).unwrap();
+        let before = snapshot(&copy);
+        let said = existing_refusal(&copy, &operator);
+        assert!(
+            said.contains(&format!("{what} ({file}) is missing")),
+            "{said}"
+        );
+        // A key never changes after enrolment, so that one file from any backup is safe. The run
+        // sequences are safe only from a backup newer than the last session: an older one hands
+        // back spent attempts (the reviews of #660).
+        let action = if file.ends_with(".key") {
+            KEY_ACTION
+        } else {
+            SEQUENCES_ACTION
+        };
+        assert!(said.contains(action), "{file}: {said}");
+        let other = if file.ends_with(".key") {
+            SEQUENCES_ACTION
+        } else {
+            KEY_ACTION
+        };
+        assert!(!said.contains(other), "{file}: {said}");
+        assert!(said.contains(NEW_NOTARY), "{file}: {said}");
+        assert_eq!(
+            snapshot(&copy),
+            before,
+            "the refused start changed {file}'s copy"
+        );
+    }
+}
+
+/// ADR-0162: a supervised start makes no directory and nothing in an empty one, not even its locks.
+/// A key that is a link is refused before anything is opened, as the key reader refuses it.
+#[test]
+fn existing_a_supervised_start_makes_no_directory_and_no_lock() {
+    let scratch = Scratch::new("existing-nothing");
+    let operator = fake_operator_public(&scratch.0);
+    let never = scratch.0.join("never");
+    let said = existing_refusal(&never, &operator);
+    assert!(said.contains("the notary's directory is missing"), "{said}");
+    assert!(
+        said.contains(
+            "Restore the whole directory only from a backup taken with the notary stopped, if the notary has not been started since"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "If the restored directory holds a canary state, run canary reset and a passing canary check before the notary starts"
+        ),
+        "{said}"
+    );
+    assert!(!never.exists(), "it made the directory");
+
+    let empty = scratch.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let before = snapshot(&empty);
+    let said = existing_refusal(&empty, &operator);
+    assert!(
+        said.contains("the signing key (signing.key) is missing"),
+        "{said}"
+    );
+    assert_eq!(snapshot(&empty), before, "it wrote into an empty directory");
+
+    let root = scratch.0.join("no-root.der");
+    std::fs::write(&root, b"").unwrap();
+    let enrolled = scratch.0.join("notary");
+    drop(notary(&enrolled, &operator, &root));
+    let linked = scratch.0.join("linked");
+    copy_dir(&enrolled, &linked);
+    std::fs::remove_file(linked.join("transport.key")).unwrap();
+    std::os::unix::fs::symlink(enrolled.join("transport.key"), linked.join("transport.key"))
+        .unwrap();
+    let before = snapshot(&linked);
+    let said = existing_refusal(&linked, &operator);
+    assert!(
+        said.contains("the transport key (transport.key) is not a regular file"),
+        "{said}"
+    );
+    assert!(said.contains(KEY_ACTION), "{said}");
+    assert_eq!(snapshot(&linked), before, "it wrote beside a linked key");
+
+    // A file the service's account cannot look at is a matter of owner and mode, never a restore.
+    // A directory of mode 0600 can be listed but nothing in it looked at. Root looks through the
+    // mode, so there the case is left out, and says so.
+    let shut = scratch.0.join("shut");
+    copy_dir(&enrolled, &shut);
+    let before = snapshot(&shut);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if std::fs::symlink_metadata(shut.join("signing.key")).is_err() {
+        let said = existing_refusal(&shut, &operator);
+        // A directory behind one the account cannot pass through is a matter of access too.
+        let beyond = existing_refusal(&shut.join("beyond"), &operator);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            beyond.contains("the notary's directory cannot be reached"),
+            "{beyond}"
+        );
+        assert!(!beyond.contains("backup"), "{beyond}");
+        assert!(
+            said.contains("the signing key (signing.key) cannot be read"),
+            "{said}"
+        );
+        assert!(said.contains("owns the notary's directory"), "{said}");
+        assert!(!said.contains("backup"), "{said}");
+        assert_eq!(
+            snapshot(&shut),
+            before,
+            "it wrote into a directory it cannot read"
+        );
+    } else {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("existing: the cannot-be-read case is left out: this test runs as root");
+    }
+}
+
+/// S-04.1.e2: an interrupted notary started again by the service, with `--existing`, announces the
+/// same signing and transport keys, issues no budget and changes no sequence, and the run it served
+/// before continues at its next number.
+#[test]
+fn existing_s_04_1_e2_a_supervised_restart_keeps_the_keys_and_the_budget() {
+    let _one = one_at_a_time();
+    let scratch = Scratch::new("existing-e2");
+    let who = operator(&scratch.0.join("home"));
+    let provider = standin(&scratch.0, &[]);
+    let dir = scratch.0.join("notary");
+    let ask = |notary: &Notary, name: &str, position: u64| {
+        let output = run_ask(
+            tool(
+                &who,
+                &provider.root,
+                &provider.address,
+                &notary.address,
+                &notary.transport,
+                &notary.signing,
+                &notary.authorisation,
+            ),
+            &scratch.0.join(name),
+            INTENT,
+            position,
+        );
+        said(&output)["sequence"].as_u64().unwrap()
+    };
+    let first = notary(&dir, &who.public, &provider.root);
+    assert_eq!(ask(&first, "a.presentation", 0), 0);
+    let kept = (
+        first.signing.clone(),
+        first.transport.clone(),
+        first.authorisation.clone(),
+    );
+    let spent = budget(&dir);
+    drop(first);
+    let mut second = existing_notary(&dir, &who.public, &provider.root)
+        .expect("the supervised start refused an enrolled directory");
+    assert_eq!(
+        (second.signing.as_str(), second.transport.as_str()),
+        (kept.0.as_str(), kept.1.as_str()),
+        "the restart announced other keys"
+    );
+    assert_eq!(budget(&dir), spent, "the restart changed the budget");
+    second.authorisation = kept.2;
+    assert_eq!(ask(&second, "b.presentation", 1), 1);
+}
+
+/// S-04.2.e1: a fresh pass on a supervised notary satisfies the canary only. An identifier the
+/// customer never issued is still refused `authorisation`, spending nothing; the issued one is then
+/// served.
+#[test]
+fn existing_s_04_2_e1_a_fresh_pass_still_needs_the_customers_authorisation() {
+    let _one = one_at_a_time();
+    let rig = supervised_rig("existing-s-04-2-e1");
+    write_canary(&rig.notary.dir, "passed", unix_now());
+    let before = sequences(&rig.notary.dir);
+    let output = run_ask(
+        presenting(&rig, &"7".repeat(64)),
+        &rig.file("never.presentation"),
+        INTENT,
+        0,
+    );
+    assert_eq!(word(&output), "authorisation");
+    assert_eq!(sequences(&rig.notary.dir), before, "something was spent");
+    assert_eq!(said(&rig.ask("one.presentation", INTENT, 0))["sequence"], 0);
+}
+
+/// S-04.2.e2 and the slice's Verify: with both canary files removed after a supervised start, every
+/// session is refused `canary` and spends nothing. The restart recorded no pass of its own; only a
+/// recorded pass serves again.
+#[test]
+fn existing_s_04_2_e2_a_supervised_notary_without_its_canary_state_refuses_until_a_pass() {
+    let _one = one_at_a_time();
+    let rig = supervised_rig("existing-s-04-2-e2");
+    std::fs::remove_file(rig.notary.dir.join("canary")).unwrap();
+    let _ = std::fs::remove_file(rig.notary.dir.join("canary.init"));
+    assert_held(&rig);
+    assert!(
+        !rig.notary.dir.join("canary").exists(),
+        "the notary wrote a state"
+    );
+    write_canary(&rig.notary.dir, "passed", unix_now());
+    assert_eq!(said(&rig.ask("one.presentation", INTENT, 0))["sequence"], 0);
+}
+
+/// A way to spoil a copied directory's key, and the words its refusal must contain.
+type Spoil = (&'static str, fn(&Path), &'static str);
+
+/// ADR-0162: under `--existing` both keys are read before anything else is opened. A key it cannot
+/// use refuses the start before a lock is made and before a version 1 run sequences file, which a
+/// start rewrites as version 2, is touched (the review of #660).
+#[test]
+fn existing_an_unusable_key_refuses_before_a_lock_or_the_sequences_are_touched() {
+    let scratch = Scratch::new("existing-unusable");
+    let operator = fake_operator_public(&scratch.0);
+    let root = scratch.0.join("no-root.der");
+    std::fs::write(&root, b"").unwrap();
+    let enrolled = scratch.0.join("notary");
+    drop(try_notary(&enrolled, &operator, &root).expect("the enrolment did not start"));
+    let spoilt: [Spoil; 2] = [
+        (
+            "open",
+            |dir| {
+                let key = dir.join("signing.key");
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            },
+            "access is too open",
+        ),
+        (
+            "garbled",
+            |dir| std::fs::write(dir.join("transport.key"), b"not a key").unwrap(),
+            "cannot use a transport key",
+        ),
+    ];
+    for (label, spoil, refusal) in spoilt {
+        let copy = scratch.0.join(label);
+        copy_dir(&enrolled, &copy);
+        for lock in ["lock", "authorisations.lock"] {
+            let _ = std::fs::remove_file(copy.join(lock));
+        }
+        std::fs::write(copy.join("sequences"), "hyalos.sequences/1\nend 0\n").unwrap();
+        spoil(&copy);
+        let before = snapshot(&copy);
+        let said = existing_refusal(&copy, &operator);
+        assert!(said.contains(refusal), "{label}: {said}");
+        assert_eq!(
+            snapshot(&copy),
+            before,
+            "{label}: the refused start changed the copy"
+        );
+    }
 }

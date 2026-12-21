@@ -1,0 +1,15 @@
+# Starts hyalos-canary.service at midnight and noon, and at boot when a start was missed, so a
+# pass is at most about 12 hours old while checks succeed; the notary serves a pass up to 24 hours
+# old (ADR-0162, docs/operations/hyalos-customer-services.md).
+[Unit]
+Description=hyalOS canary check every 12 hours (the customer's)
+Documentation=https://github.com/hyaloslabs/hyalos/blob/main/docs/operations/hyalos-customer-services.md
+
+[Timer]
+OnCalendar=*-*-* 00/12:00:00
+Persistent=true
+AccuracySec=1min
+Unit=hyalos-canary.service
+
+[Install]
+WantedBy=timers.target
