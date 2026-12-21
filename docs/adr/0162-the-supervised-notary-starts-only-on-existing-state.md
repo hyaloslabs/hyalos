@@ -1,6 +1,6 @@
 # ADR-0162: The supervised notary starts only on existing state
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
