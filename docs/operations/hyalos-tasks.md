@@ -352,7 +352,7 @@ An MCP client keeps the command it was registered with. `hyalos setup agent` reg
 claude mcp list
 ```
 
-This starts each registered server for a moment to see that it answers, so do it only when no task is open. The `hyalos:` line shows the command. It must be `hyalos mcp`, which follows the link, or `<set>/engine/hyalos mcp`. If it is another file, run `hyalos setup agent` again there (**decision:** it revokes the credential in force and issues a new one), or register `hyalos mcp` as [mcp.md](mcp.md#from-a-client-that-starts-it-stdio) shows. Do not use `claude mcp get`, which can print the credential. Look at every other client's own configuration the same way. An agent credential issued or revoked adds events, so record the log's head again.
+This starts each registered server for a moment to see that it answers, and a starting `hyalos mcp` resumes a task a client started whose runner stopped, which can spend. So do it only when no such task is open; the upgrade's item 6 says how to end one. The `hyalos:` line shows the command. It must be `hyalos mcp`, which follows the link, or `<set>/engine/hyalos mcp`. Options may follow, such as `--harness claude-code`. If it is another file, run `hyalos setup agent` again there (**decision:** it revokes the credential in force and issues a new one), or register `hyalos mcp` as [mcp.md](mcp.md#from-a-client-that-starts-it-stdio) shows. Do not use `claude mcp get`, which can print the credential. Look at every other client's own configuration the same way. An agent credential issued or revoked adds events, so record the log's head again.
 
 ## 7. Run it
 
@@ -441,13 +441,13 @@ The install you have stays where it is, and stays in use, until every check here
 
    ```
    python3 -I preview/readiness.py upgrade --set <set> --inventory <kept inventory> --sha256 <digest> --commit <commit> \
-     --prior ~/hyalos-prior/hyalos --prior-sha256 <digest of step 2> --backup <backup> --head <seq:hash> --confirmed coding --confirmed keys-backup \
+     --prior ~/hyalos-prior/hyalos --prior-sha256 <digest of item 2> --backup <backup> --head <seq:hash> --confirmed coding --confirmed keys-backup \
      --ledger-public <kept>/operator.pub --links <kept>/links.json --links-sha256 <digest> --confirmed prior-verification
    ```
 
    With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
 
-   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel it (`hyalos cancel <task>`, a decision). A task that failed part way may have no way to end. Only then, once you are sure nothing runs it, pass `--confirmed idle`. A task that ends or is cancelled adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
+   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel one that is held or has had no job (`hyalos cancel <task>`, a decision). If a client started the task and its runner stopped, the next `hyalos mcp` resumes it: open the client with the engine you have, let the task end, and close the client. A run that failed part way is not resumed and may have no way to end. Only for that, once you are sure nothing runs it, pass `--confirmed idle`. A task that ends or is cancelled adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
 
    `refused: way back` means the log's last event is older than version 27, so the engine you kept is too (step 2 explains). Upgrade to the v0.1.10 release first ([releases.md](releases.md)), start again from item 1 with it, and you have a way back. With `--confirmed one-way` you go on without one: after the switch, a fault is fixed with the new engine or not at all.
 
@@ -471,7 +471,7 @@ The install you have stays where it is, and stays in use, until every check here
    `hyalos-spike.retired` still holds the credentials and the ledger's key. Delete it once the customer has verified a record the new engine made on the migrated ledger, and your backup of the key is apart from this host.
 
    Never start a run by hand again: with its key gone, a hand run makes a new key and a second chain. Then write the settings file (step 3) if you have none.
-8. **Try the coding path again** on the same kind of test issue, and compare the outcome with step 1's. Then run `hyalos log verify` and record the new head. A first hyalOS setup continues with steps 3 to 6.
+8. **Try the coding path again** on the same kind of test issue, and compare the outcome with item 1's. Then run `hyalos log verify` and record the new head. A first hyalOS setup continues with steps 3 to 6.
 
 **Going back.** With no job running and every `hyalos mcp` client closed:
 
