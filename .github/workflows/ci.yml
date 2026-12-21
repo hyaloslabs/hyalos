@@ -125,6 +125,12 @@ jobs:
         run: |
           bash -n .archon/scripts/hyalos-wait.sh
           WAIT_INTERVAL=0 WAIT_POLLS=2 bash .archon/scripts/test-wait.sh
+      # The preview's local release set: what `preview/build.py stage` refuses before and after it
+      # builds, and what `check` refuses in a copy (Slice 2 of docs/plans/hyalos-preview). Stub
+      # cargo and rustc in throwaway clones; it compiles nothing. The release builds' own tests
+      # run in the hyalos-os job.
+      - name: The preview's build and check
+        run: python3 -I preview/test_build.py
       - name: Security pages cite code that exists (#333)
         run: cargo xtask docs
 
