@@ -36,7 +36,7 @@ python3 -I preview/build.py stage <work>
 
 The last line `stage` prints is the inventory's SHA-256. Keep a copy of the inventory and that digest where the engine host cannot write. They are what you check every copy against, so never make them again from files you copied or installed.
 
-Copy the set to where it will run, keeping its modes, into a directory named for the commit, for example `/opt/hyalos-preview/<commit>/`. Owned by you or root, it is your `<install>` as it is. Check it there before you use it:
+Copy `<work>/set` to where it will run, keeping its modes (`cp -R --preserve=mode`), into a new directory named for the commit, for example `/opt/hyalos-preview/<commit>/`, owned by you or root. Its `install/` is your `<install>`, used where it is. Check the copy there, with `build.py` from your clone, before you use it:
 
 ```
 python3 -I preview/build.py check /opt/hyalos-preview/<commit> --inventory <kept inventory> --sha256 <digest> --commit <commit>
