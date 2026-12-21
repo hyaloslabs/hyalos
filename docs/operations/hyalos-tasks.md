@@ -18,26 +18,37 @@ When no outside customer is available, the operator may run the notary and autho
 
 ## 1. Build the install
 
-Build the hyalOS programs in release mode, with no `--features`, into a target directory of their own:
+No hyalOS program has a release: `release.yml` publishes the engine's binary and its sandbox image, and `release-verifier.yml` the verifier ([ADR-0111](../adr/0111-a-tag-requires-its-evidence-and-a-human-pushes-it.md), [ADR-0131](../adr/0131-a-verifier-release-is-confirmed-two-ways.md)). So you build the set yourself, from one commit, with `preview/build.py`. It needs a clean clone of this repository at the commit you mean to run, the toolchain `rust-toolchain.toml` pins, and the kernel image's target (`rustup target add x86_64-unknown-none`), on x86-64 Linux:
 
 ```
-cargo build --release --locked --manifest-path hyalos-os/Cargo.toml --target-dir <build dir>
-rustup target add x86_64-unknown-none
-(cd hyalos-os/kernel-image && cargo build --release --locked --target-dir <build dir>/kernel)
+python3 -I preview/build.py stage <work>
 ```
 
-Never point `install` at `hyalos-os/target/release`, and never copy from it: the test commands build there with test features (`test-trust`, `test-switches`), and a monitor or verifier built that way trusts a stand-in log. Use a `<build dir>` no test command uses.
+`<work>` is a new directory outside the clone. Before it builds anything, `stage` refuses a clone with any change or untracked file, another toolchain, an inherited variable that changes a build (`RUSTFLAGS`, `RUSTC_WRAPPER`, any `CARGO_` setting but `CARGO_HOME`, a C compiler's flags) and any Cargo configuration but the two this repository commits. Then it builds the engine, the hyalOS programs and the kernel image with `--release --locked` and no `--features`, each into a fresh target directory under `<work>`, and checks that the verifier names the commit. It writes:
 
-Copy the programs into `<install>`, owned by you or root and writable by neither group nor others:
+| Path | What |
+| --- | --- |
+| `<work>/set/engine/hyalos` | The engine's binary |
+| `<work>/set/install/` | `task-kernel`, `attest`, `hyalos-kernel`, `hyalos-source-osv`, `hyalos-task-start`, `hyalos-effect-discord`, `hyalos-effect-github`: what `<install>` holds |
+| `<work>/set/customer/` | `notary`, `canary` and `hyalos-verify`, built from the same commit |
+| `<work>/set/guest/`, `<work>/set/tasks/advisories/` | The guest and the advisories task's `contract`, `sdk.py`, `script.py` and `packages`, as committed |
+| `<work>/inventory.json` | The commit, the platform, the toolchain, the builds, and each file's path, mode and SHA-256. It is beside the set, never in it |
+
+The last line `stage` prints is the inventory's SHA-256. Keep a copy of the inventory and that digest where the engine host cannot write. They are what you check every copy against, so never make them again from files you copied or installed.
+
+Copy the set to where it will run, keeping its modes, into a directory named for the commit, for example `/opt/hyalos-preview/<commit>/`. Owned by you or root, it is your `<install>` as it is. Check it there before you use it:
 
 ```
-install -d -m 755 <install>
-cd <build dir>/release
-install -m 755 task-kernel attest hyalos-source-osv hyalos-task-start hyalos-effect-discord hyalos-effect-github hyalos-verify <install>/
-install -m 755 <build dir>/kernel/x86_64-unknown-none/release/hyalos-kernel <install>/hyalos-kernel
+python3 -I preview/build.py check /opt/hyalos-preview/<commit> --inventory <kept inventory> --sha256 <digest> --commit <commit>
 ```
+
+`check` reads and writes nothing else, and starts nothing. It refuses, naming the check and the path, an inventory that is not the one the digest names, was built from another commit or by other builds (a test feature, for instance), and a set with a file missing, extra, changed, not a regular file, or writable by group or others. Use the set only once it prints `checked 16 files at <commit>`, then set `install = /opt/hyalos-preview/<commit>/install` (step 3).
 
 The engine starts `task-kernel`, `attest`, `hyalos-kernel`, `hyalos-source-osv` and `hyalos-task-start` from `<install>` only, never from `PATH`. `hyalos-task-start`, which checks a task an agent starts and fetches its data, starts `hyalos-source-osv` and `task-kernel` from its own directory, so the three go side by side. The monitor takes each effect tool only from its own directory, so `hyalos-effect-discord` (kind 1) and `hyalos-effect-github` (kind 0) go beside it. A missing program is refused `os.binary_missing`, and one with the wrong owner or mode `os.install_unsafe`, before anything is written.
+
+Never point `install` at `hyalos-os/target/release`, and never copy from it: the test commands build there with test features (`test-trust`, `test-switches`), and a monitor or verifier built that way trusts a stand-in log.
+
+`customer/` is in the set so the operator can name what the customer runs. The customer does not take it from you: they run `stage` at the same commit on their own machine and use their own `customer/`, or take the published verifier ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)).
 
 ## 2. Back up the log
 
