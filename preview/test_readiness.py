@@ -90,7 +90,9 @@ def lstat(self):
     return os.stat_result([*info[:4], owner, *info[5:10]]) if str(self) in foreign else info
 pathlib.Path.lstat = lstat
 readiness.LIMIT = limit
-sys.exit(readiness.main(sys.argv[5:]))
+if sys.argv[5] != "null":
+    readiness.sqlite3.sqlite_version_info = tuple(json.loads(sys.argv[5]))
+sys.exit(readiness.main(sys.argv[6:]))
 """
 
 failures = 0
@@ -151,7 +153,7 @@ class World:
 
     def __init__(self, base, links=3, config="config", data="data"):
         self.base = Path(base)
-        self.foreign, self.owner, self.limit = [], 12345, None
+        self.foreign, self.owner, self.limit, self.sqlite = [], 12345, None, None
         self.config, self.data = self.base / config, self.base / data
         self.set, self.kept = self.base / "set", self.base / "kept"
         self.store, self.ledger = self.config / "hyalos-os", self.config / "hyalos-ledger"
@@ -255,9 +257,9 @@ class World:
                "HYALOS_TRUST_ROOT": "inherited", "TMPDIR": str(self.base), **env}
         env = {name: value for name, value in env.items() if value is not None}
         script = [str(HERE / "readiness.py")]
-        if self.foreign or self.limit:
+        if self.foreign or self.limit or self.sqlite:
             script = ["-c", ALTERED, script[0], json.dumps([str(p) for p in self.foreign]),
-                      str(self.limit or 120), str(self.owner)]
+                      str(self.limit or 120), str(self.owner), json.dumps(self.sqlite)]
         done = subprocess.run([sys.executable, "-I", *script, *args],
                               env=env, capture_output=True, text=True)
         expect(args[0], PLANTED not in done.stdout + done.stderr, "it printed what was planted")
@@ -845,6 +847,8 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         expect(case, done.returncode == 0, f"{kinds}: {done.stderr}")
     trial(lambda w: event_log(w.data / "events.db", anchors=("{}",)), "no run in progress",
           "cannot be read")
+    trial(lambda w: setattr(w, "sqlite", [3, 36, 9]), "no run in progress", "older than 3.37",
+          only=False)
     trial(lambda w: (w.data / "runs").mkdir(mode=0o000), "no run in progress", "cannot be read")
     trial(lambda w: event_log(w.data / "events.db", version=28), "way back", "newer than version 27")
     # Whether the prior engine could open the log once the new one has written to it.
@@ -971,7 +975,10 @@ def main():
             case(case.__name__)
         finally:
             while worlds:
-                shutil.rmtree(worlds.pop(), ignore_errors=True)
+                left = Path(worlds.pop())
+                if (left / "data/runs").is_dir():
+                    (left / "data/runs").chmod(0o700)  # one case takes the mode away
+                shutil.rmtree(left)
         print(f"{'ok' if failures == before else 'FAILED'} {case.__name__}")
     if failures:
         print(f"test-readiness: {failures} failed")

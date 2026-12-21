@@ -565,6 +565,8 @@ def scan(links):
 def ask_log(data, *queries):
     """What each query finds in the event log, read in a private copy with its write-ahead file, so
     the live log is not touched."""
+    if sqlite3.sqlite_version_info < (3, 37):  # the log's tables are STRICT (core/log/src/store.rs)
+        raise Refused("this Python's SQLite is older than 3.37 and cannot read the event log")
     look(data / "events.db", "the event log")
     with tempfile.TemporaryDirectory(prefix="hyalos-readiness-") as private:
         for name in ("events.db", "events.db-wal"):

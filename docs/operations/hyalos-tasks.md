@@ -20,14 +20,14 @@ When no outside customer is available, the operator may run the notary and autho
 
 | You have | Do |
 | --- | --- |
-| A host with no Hyalos | Set up the engine first ([getting-started.md](getting-started.md)), with `<set>/engine/hyalos` of step 1 as the `hyalos` on your `PATH`. Then steps 1 to 6, with [a new host's files](#a-new-host) in step 4, then [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
+| A host with no Hyalos | Set up the engine first ([getting-started.md](getting-started.md)), with `<set>/engine/hyalos` of step 1 as the `hyalos` on your `PATH` and [the sandbox image](#the-sandbox-image) built from the same clone, tagged `hyalos-sandbox:latest`. Try one coding job. Then steps 1 to 6, with [a new host's files](#a-new-host) in step 4, then [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
 | Hyalos for coding, and no hyalOS | [Upgrade an existing install](#upgrade-an-existing-install) with `--coding-only`, then steps 3 to 6 with [a new host's files](#a-new-host), [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
 | Hyalos with a hyalOS ledger in `<config>/hyalos-ledger` | [Upgrade an existing install](#upgrade-an-existing-install), without step 4, then [the task setup file](#the-task-setup-file), which must name the new set's files, and [Check that it is ready](#check-that-it-is-ready). That check also needs `<kept>/pins` (step 3), `<kept>/enrolled` (step 4) and `<kept>/policy.cedar` (step 6): if an earlier setup did not keep them, get them now from the customer and your own records, never from the install |
 | Hyalos, no `<config>/hyalos-ledger`, and hyalOS runs you made by hand from a checkout | [Upgrade an existing install](#upgrade-an-existing-install), with [the hand run's files](#files-from-a-hand-run) of step 4, then steps 3 and 6, [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
 | Both a `<config>/hyalos-ledger` that has links and a hand run's ledger | The engine's ledger is the one that continues: take the row for it. Never copy a hand run's files over it, and never join two chains. Leave the hand run's where they are, for whoever verifies those old records |
 | Both a `<config>/hyalos-ledger` with no links and a hand run's ledger | No path here. Nothing on the host shows that the empty ledger was never used, or which chain the customer pinned, so the checks refuse it. Keep the install you have, leave both ledgers where they are, and settle with the customer which chain continues before you change either |
 
-The host needs x86-64 Linux 5.13 or later with Landlock, `/dev/kvm` open to your account, `openssl` in `/usr/bin` or `/bin`, Python 3, and what the engine itself needs. Nothing here uses a script that is not in this repository. If a step seems to need one, stop.
+The host needs x86-64 Linux 5.13 or later with Landlock, `/dev/kvm` open to your account, `openssl` in `/usr/bin` or `/bin`, Python 3 with SQLite 3.37 or later (`python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'`), and what the engine itself needs. Nothing here uses a script that is not in this repository. If a step seems to need one, stop.
 
 Run this first in every shell you use for these steps, and make `<kept>` with `mkdir -p -m 700 <kept>`:
 
@@ -36,15 +36,19 @@ umask 077
 set -o noclobber
 ```
 
-Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept.
+Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept. The clone in step 1 is the one exception to the `umask`.
 
 ## 1. Build the install
 
 No hyalOS program has a release: `release.yml` publishes the engine's binary and its sandbox image, and `release-verifier.yml` the verifier ([ADR-0111](../adr/0111-a-tag-requires-its-evidence-and-a-human-pushes-it.md), [ADR-0131](../adr/0131-a-verifier-release-is-confirmed-two-ways.md)). So you build the set yourself, from one commit, with `preview/build.py`. It needs a clean clone of this repository at the commit you mean to run, the toolchain `rust-toolchain.toml` pins, and the kernel image's target (`rustup target add x86_64-unknown-none`), on x86-64 Linux:
 
 ```
+(umask 022 && git clone https://github.com/hyaloslabs/hyalos <clone> && git -C <clone> checkout --detach <commit>)
+cd <clone>
 python3 -I preview/build.py stage <work>
 ```
+
+The clone needs `umask 022` because the sandbox image takes its files' modes from it, and a job's account must be able to read them.
 
 `<work>` is a new directory outside the clone. Before it builds anything, `stage` refuses a clone with any change or untracked file, another toolchain, an inherited variable that changes a build (`RUSTFLAGS`, `RUSTC_WRAPPER`, any `CARGO_` setting but `CARGO_HOME`, a C compiler's flags) and any Cargo configuration but the two this repository commits. Then it builds the engine, the hyalOS programs and the kernel image with `--release --locked` and no `--features`, each into a fresh target directory under `<work>`, and checks that the verifier names the commit. It writes:
 
@@ -66,6 +70,20 @@ python3 -I preview/build.py check /opt/hyalos-preview/<commit> --inventory <kept
 
 `check` reads and writes nothing else, and starts nothing. It refuses, naming the check and the path, an inventory that is not the one the digest names, was built from another commit or by other builds (a test feature, for instance), and a set with a file missing, extra, changed, not a regular file, or writable by group or others. Use the set only once it prints `checked 16 files at <commit>`, then set `install = /opt/hyalos-preview/<commit>/install` (step 3). The engine you run must be the same set's `engine/hyalos`: on a host with no Hyalos, link it into a directory on your `PATH`, for example `ln -s /opt/hyalos-preview/<commit>/engine/hyalos ~/.local/bin/hyalos`. On a host that has one, the link is the last step of [the upgrade](#upgrade-an-existing-install).
 
+### The sandbox image
+
+Coding jobs run in an image, not in the set. Build it from the root of the same clone, under a name of its own, and check that the account a job runs as can read its settings:
+
+```
+docker build -f images/sandbox/Containerfile --target sandbox -t hyalos-sandbox:<commit> .
+docker run --rm --network none --user 65534:65534 hyalos-sandbox:<commit> sh -c \
+  'cat /etc/gitconfig /etc/hyalos/codex/config.toml /etc/claude-code/managed-settings.json > /dev/null && git config --system -l > /dev/null && echo readable'
+```
+
+It must print `readable`. If it says `Permission denied`, the clone was made with another `umask`: every job's git would fail, and `hyalos doctor` does not see it. Run `chmod -R go+rX images/sandbox` in the clone and build again. An engine built from source runs jobs in `hyalos-sandbox:latest`. On a host with no Hyalos, name it that now: `docker tag hyalos-sandbox:<commit> hyalos-sandbox:latest`. On a host that has one, the upgrade does it at the switch.
+
+### What the engine starts
+
 The engine starts `task-kernel`, `attest`, `hyalos-kernel`, `hyalos-source-osv` and `hyalos-task-start` from `<install>` only, never from `PATH`. `hyalos-task-start`, which checks a task an agent starts and fetches its data, starts `hyalos-source-osv` and `task-kernel` from its own directory, so the three go side by side. The monitor takes each effect tool only from its own directory, so `hyalos-effect-discord` (kind 1) and `hyalos-effect-github` (kind 0) go beside it. A missing program is refused `os.binary_missing`, and one with the wrong owner or mode `os.install_unsafe`, before anything is written.
 
 Never point `install` at `hyalos-os/target/release`, and never copy from it: the test commands build there with test features (`test-trust`, `test-switches`), and a monitor or verifier built that way trusts a stand-in log.
@@ -85,7 +103,16 @@ The first prints `ok: <n> events, head <seq:hash>`. Keep the head and the backup
 
 ## 3. Write the settings file
 
-Make the directory with `mkdir -p -m 700 <config>/hyalos-os`. `<config>/hyalos-os/settings` holds exactly four `key = value` lines and no secret:
+The customer's notary does not start without your transport public key, so make that first, unless you have a hand run's files: then do step 4 before this one, and the command prints the key the notary already knows.
+
+```
+mkdir -p -m 700 <config>/hyalos-os
+<install>/attest link-key <config>/hyalos-os/transport.key
+```
+
+It makes `transport.key` where there is none, and prints its public half. Give that to the customer for their notary's `--operator-transport-public` ([hyalos-customer-services.md](hyalos-customer-services.md)). Then ask them for three things: the two lines their notary prints, its address, and the hex it now runs with, which you keep as `<kept>/enrolled`.
+
+`<config>/hyalos-os/settings` holds exactly four `key = value` lines and no secret:
 
 ```
 install = <install>
@@ -101,7 +128,7 @@ Both notary keys come from the customer's own record of their notary, made once 
 
 Keep the two lines the customer gives you as `<kept>/pins`, exactly as their notary printed them: `signing <hex>` and `transport <hex>`. The readiness check compares the settings with that file.
 
-No run step reads either key back from the notary. Any other line, a key given twice or a value outside its form is refused `os.settings_invalid`, naming the key or the line's number and never its value. A missing notary key is `os.notary_unset`. Check the file with `hyalos os ledger public` (step 5), which loads it first.
+No run step reads either key back from the notary. Any other line, a key given twice or a value outside its form is refused `os.settings_invalid`, naming the key or the line's number and never its value. A missing notary key is `os.notary_unset`. Step 5's `hyalos os ledger public` loads the file first, so it is the first command to check it.
 
 ## 4. Put the credentials in place
 
@@ -122,10 +149,9 @@ The engine reads its hyalOS credentials from `<config>/hyalos-os/` alone. Put ea
 cat > <config>/hyalos-os/model.key
 cat > <config>/hyalos-os/discord.webhook
 printf '1 discord %s\n' <config>/hyalos-os/discord.webhook > <config>/hyalos-os/bindings
-<install>/attest link-key <config>/hyalos-os/transport.key
 ```
 
-The last makes `transport.key` and prints its public half. Give that to the customer for their notary's `--operator-transport-public`, then ask them to send back the hex their notary now runs with, and keep it as `<kept>/enrolled`. Go on with [the model credential's length](#the-model-credentials-length).
+`transport.key` is there from step 3. Go on with [the model credential's length](#the-model-credentials-length).
 
 ### Files from a hand run
 
@@ -396,14 +422,13 @@ The install you have stays where it is, and stays in use, until every check here
 
    Nothing is copied over an earlier upgrade's `~/hyalos-prior`: if it is there, the block stops, and you use another name. The link changes only once the copy is whole and has verified the log. Replace `~/.local/bin/hyalos` with the path `command -v hyalos` prints. Keep any directory `install =` names now, too. Write the digest down in `<kept>`.
 3. **Record the head and take a backup** with the engine you have, as in step 2, and back up the keys apart from it.
-4. **Build and check the new set** (step 1). Do not link its engine yet. Build the sandbox image from the same clone, under a name of its own, and let the new engine look at the host with it:
+4. **Build and check the new set** (step 1). Do not link its engine yet. Build and check [the sandbox image](#the-sandbox-image) from the same clone, and let the new engine look at the host with it:
 
    ```
-   docker build -f images/sandbox/Containerfile --target sandbox -t hyalos-sandbox:<commit> .
    <set>/engine/hyalos doctor --image hyalos-sandbox:<commit>
    ```
 
-   `doctor` must exit 0. An engine built from source runs jobs in `hyalos-sandbox:latest`, where a release runs them in the image it names by digest, so a host installed from a release may have no such image yet.
+   `doctor` must exit 0. A release runs jobs in the image it names by digest, so a host installed from one may have no `hyalos-sandbox:latest` yet.
 5. **Hand-run files only:** check the evidence and copy them, as [step 4](#files-from-a-hand-run) says. The originals stay where they are.
 6. **Pass the gate.** It checks the set, that no run holds one of the engine's locks and the log has no open task, that the engine you kept is the file you recorded and still the one on `PATH`, that the log ends at your recorded head, that the backup, restored into a private temporary directory, verifies there with both engines, and that the engine you kept could still open the log once the new one has written to it. Then it compares the ledger's key with `<kept>/operator.pub` and its links with `<kept>/links.json`, file by file:
 
