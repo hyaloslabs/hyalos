@@ -23,6 +23,8 @@ issue budget.
   authorisations, the canary state and the session lines.
 - Your provider credential in a file outside that directory, owned by the account with mode `0600`,
   for example `/etc/hyalos-canary/credential`. Only `canary check` reads it.
+- The operator's transport public key, the hex `attest link-key` printed for them, and the address
+  the notary will listen on (`<host>:<port>`), which the operator puts in `notary_address`.
 
 Make the account and both directories once:
 
@@ -34,10 +36,16 @@ sudo install -d -o hyalos-customer -g hyalos-customer -m 0700 /etc/hyalos-canary
 
 Then put your credential in `/etc/hyalos-canary/credential` yourself, owned by `hyalos-customer`
 with mode `0600`.
-- The operator's transport public key, the hex `attest link-key` printed for them, and the address
-  the notary will listen on (`<host>:<port>`), which the operator puts in `notary_address`.
 
 ## 1. Enrol once, in the foreground
+
+**Already running a notary by hand?** Do not enrol again: a new enrolment makes new keys, which the
+operator would have to pin again, and your authorisations would not carry over. Stop the notary you
+run by hand, back up its directory with it stopped, and use that directory as it is: either give
+its path and its account to `render.py` in step 3 (`--dir`, `--user`), or, with the notary still
+stopped, move it to `/var/lib/hyalos-notary` and `sudo chown -R hyalos-customer:hyalos-customer` it.
+Then skip to step 2. The keys `notary public --dir <dir>` prints must be the ones the operator
+already pins.
 
 Enrolment makes the notary's keys. Do it once, by hand, in a terminal you keep open, as the service
 account and without `--existing`:
@@ -153,7 +161,10 @@ refused: --existing: the transport key (transport.key) is missing from the notar
 
 If the whole directory is missing, systemd cannot set up the service's file access and the notary
 never runs: the status shows `226/NAMESPACE` instead of this line. Either way the service stops
-after five tries and makes nothing.
+after five tries and makes nothing. The limit counts every failed start, not only these refusals: a
+listen address that is not up yet after a reboot fails the same way. Listen on an address that
+exists at boot, or check `systemctl status` after each reboot; `reset-failed` and `start` below
+bring it back.
 
 What to put back depends on what the line names, and only that:
 
@@ -161,7 +172,8 @@ What to put back depends on what the line names, and only that:
 |---|---|
 | `signing.key` or `transport.key` | That one file, from any backup of this directory. Leave every other file as it is: the keys never change, and the live run sequences are newer than any backup |
 | `sequences`, or that the directory is missing | The file, or the whole directory, only from a backup taken with the notary stopped, if the notary has not been started since. After a whole directory that holds a canary state (`canary` or `canary.init`), also run `canary reset` and a passing `canary check` before you start the service: the restored state can be a pass from before a latch. Without one, the next check is a first check |
-| `--existing: … cannot be read` or `cannot be reached` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others |
+| `--existing: … cannot be read` or `cannot be reached`, or `the key file's access is too open` | Nothing. Fix the owner and mode: the service's account owns the directory and its files, with no access for others (`0700` for the directory, `0600` for its files) |
+| `cannot use the signing key file`, `cannot use a transport key`, or `the run sequences cannot be read` | The file is there but damaged. Treat it as missing: put back the key from any backup, or the run sequences only from a safe copy, as above |
 
 Then:
 

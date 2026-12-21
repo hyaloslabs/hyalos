@@ -105,6 +105,7 @@ Set B was the same build under another path, so the replacement exercised the un
 - The timer is `OnCalendar=*-*-* 00/12:00:00` with `Persistent=true`, so a check missed while the host was off runs at boot. The canary service has no `[Install]` and no `Restart=`.
 - The units' writable path is the notary's directory only, with `ProtectSystem=strict` and `ProtectHome=read-only`; `render.py` refuses a credential, a notary or a canary inside it.
 - `test_units.py` requires `systemd-analyze` when `CI` is set, so CI cannot skip `verify`.
+- A fifth review had no blocking or required finding. Its suggestions went into the guide: a customer already running a notary keeps that directory and does not enrol again, damaged key and sequences files have a row, and the start limit also ends retries after a passing fault such as a listen address that is late at boot.
 - `test_units.py` pins the exact settings of each unit's sections, so a new trigger, dependency, failure action or environment setting fails it until the list is changed in review.
 
 ## Discoveries

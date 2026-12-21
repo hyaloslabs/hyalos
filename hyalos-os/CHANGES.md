@@ -16,7 +16,8 @@ failure, and a timer that runs `canary check` every 12 hours
 What to do:
 
 1. Nothing, if you start the notary by hand. Keep starting it as before.
-2. To supervise it on Linux, enrol once in the foreground as before, then follow the guide. Never
+2. To supervise it on Linux, follow the guide. If you already run a notary, keep its directory and
+   do not enrol again: the guide's step 1 says how to hand that directory to the units. Never
    enable the units on a directory that has not been enrolled: they will refuse to start, by design.
 
 ## Unreleased: the notary and the canary build from their own crate (ADR-0153)
