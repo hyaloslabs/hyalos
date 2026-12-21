@@ -335,6 +335,22 @@ def alone(case, done):
     expect(case, count == 1, f"{count} checks failed: {done.stderr}")
 
 
+def passed(case, done, *checks):
+    """These checks passed, in this order, and no other was made."""
+    said = [l.removeprefix("ok: ") for l in done.stdout.splitlines() if l.startswith("ok: ")]
+    expect(case, said == list(checks), f"passed {said}, not {list(checks)}")
+
+
+def held_back(case, done, check, *others):
+    """`check` was refused, and just these others were not made because of it."""
+    ending = f": not checked until {check} passes (owner: operator)"
+    lines = [l.replace("(owner: customer)", "(owner: operator)") for l in done.stderr.splitlines()]
+    said = [l.removeprefix("refused: ").removesuffix(ending) for l in lines if l.endswith(ending)]
+    expect(case, said == list(others), f"{check} held back {said}, not {list(others)}")
+    expect(case, done.returncode == 1 and len([l for l in lines if l.startswith("refused: ")]) ==
+           1 + len(others), done.stderr)
+
+
 # What the gate may start: nothing that decides, writes or runs.
 ALLOWED = [["machine-runner", "--check"], ["pinned"], ["link-key"], ["os", "ledger", "public"],
            ["log", "verify"], ["log", "restore"], ["policy", "show"], ["ledger-public"]]
@@ -346,10 +362,9 @@ def s_03_1_e1_a_finished_setup_is_ready(case):
     done = w.check()
     expect(case, done.returncode == 0, done.stderr)
     expect(case, done.stdout.splitlines()[-1] == f"ready at {COMMIT}: task advisories", done.stdout)
-    for name in ("set", "PATH", "clients", "host", "directories", "settings", "customer pins",
-                 "notary listener", "canary", "model credential", "transport enrolment", "bindings",
-                 "webhook destination", "ledger key", "log head", "policy", "task files"):
-        expect(case, f"ok: {name}" in done.stdout.splitlines(), f"{name} was not checked")
+    passed(case, done, "set", "PATH", "clients", "host", "directories", "settings",
+           "customer pins", "notary listener", "canary", "model credential", "transport enrolment",
+           "bindings", "webhook destination", "ledger key", "log head", "policy", "task files")
     expect(case, w.snapshot() == before, "it changed something")
     for name, args, env, fed in w.started():
         expect(case, any(args[:len(a)] == a for a in ALLOWED), f"it started {name} {args}")
@@ -424,6 +439,18 @@ def s_03_1_each_part_of_the_setup_is_checked(case):
         return w, done
 
     nothing = lambda w: None
+    # What a refusal holds back: a check that would start the set, or read what was refused.
+    w = current = world()
+    (w.set / "install/task-kernel").write_text("altered")
+    done = w.check()
+    held_back(case, done, "set", "host", "model credential", "transport enrolment", "ledger key",
+              "log head", "policy", "task files")
+    expect(case, w.started() == [], "it started a program of an altered set")
+    w = current = world()
+    w.settings(notary_signer_public="02")
+    held_back(case, w.check(), "settings", "customer pins", "notary listener", "ledger key")
+    w = current = world()
+    held_back(case, w.check(head="8:" + "ab" * 32), "log head", "policy")
     # The directories, where most operators have them: under HOME, or where XDG says.
     unset = {"HYALOS_CONFIG_DIR": None, "HYALOS_DATA_DIR": None}
     w = current = world(config=".config/hyalos", data=".local/share/hyalos")
@@ -619,6 +646,10 @@ def s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back(case):
     expect(case, done.returncode == 0, done.stderr)
     expect(case, done.stdout.splitlines()[-1] ==
            "the switch may go ahead: the ledger continues at 3 links", done.stdout)
+    base = ("set", "prior install", "no run in progress", "log head", "backup", "way back",
+            "coding", "keys backup")
+    ledger = ("ledger key", "link inventory", "links")
+    passed(case, done, *base, *ledger, "prior verification")
     expect(case, w.snapshot() == before, "the gate changed something, or left its copy behind")
     calls = [(n, a) for n, a, _, _ in w.started()]
     copies = [(n, a[1]) for n, a in calls if "--db" in a]
@@ -637,6 +668,7 @@ def s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back(case):
     w.switch(w.old)
     done = w.upgrade(confirm=("coding", "keys-backup"))
     expect(case, done.returncode == 0 and "at 0 links" in done.stdout, done.stderr)
+    passed(case, done, *base, *ledger, "unused ledger")
 
     # Coding only: the log and the coding path alone, and no ledger is asked for or made.
     w = current = world()
@@ -644,6 +676,7 @@ def s_03_2_e1_an_upgrade_keeps_the_ledger_and_the_way_back(case):
     shutil.rmtree(w.ledger)
     done = w.upgrade(coding=True, confirm=("coding", "keys-backup"))
     expect(case, done.returncode == 0 and "coding only" in done.stdout, done.stderr)
+    passed(case, done, *base, "no ledger")
     expect(case, not w.ledger.exists(), "it made a ledger")
 
 
@@ -665,6 +698,31 @@ def s_03_2_e2_a_bad_backup_or_pin_stops_before_the_switch(case):
         return w
 
     nothing = lambda w: None
+    # The new set: nothing in it is started, and what needs it is not checked.
+    for spoil in (lambda w: (w.set / "install/task-kernel").write_text("altered"),
+                  lambda w: (w.set / "engine/hyalos").write_text("altered"),
+                  lambda w: (w.set / "install/attest").unlink()):
+        for coding in (False, True):
+            w = current = world()
+            w.switch(w.old)
+            if coding:
+                shutil.rmtree(w.ledger)
+            spoil(w)
+            before = w.snapshot()
+            done = w.upgrade(coding=coding)
+            refused(case, done, "set", "install/" if "install/" in done.stderr else "engine/hyalos")
+            held_back(case, done, "set", "backup", *(() if coding else ("ledger key",)))
+            expect(case, {name for name, _, _, _ in w.started()} == {"hyalos-old"},
+                   "it started a program of a set that does not match")
+            expect(case, w.snapshot() == before, "the prior install was changed")
+    # The prior engine, and the inventory, hold back what is asked of them.
+    w = trial(lambda w: w.old.write_text("#!/bin/sh\n"), "prior install", "not the file recorded",
+              only=False)
+    held_back(case, w.upgrade(), "prior install", "log head", "backup")
+    expect(case, "hyalos-old" not in {name for name, _, _, _ in w.started()},
+           "it started an engine that is not the recorded one")
+    w = trial(lambda w: (w.kept / "links.json").unlink(), "link inventory", "is missing", only=False)
+    held_back(case, w.upgrade(), "link inventory", "links")
     # The backup.
     trial(lambda w: write(w.kept / "backup.db", "truncated"), "backup", "does not restore")
     trial(lambda w: (w.kept / "backup.db").unlink(), "backup", "is missing")

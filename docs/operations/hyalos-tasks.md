@@ -22,7 +22,7 @@ When no outside customer is available, the operator may run the notary and autho
 | --- | --- |
 | A host with no Hyalos | Set up the engine first ([getting-started.md](getting-started.md)), with `<set>/engine/hyalos` of step 1 as the `hyalos` on your `PATH` and [the sandbox image](#the-sandbox-image) built from the same clone, tagged `hyalos-sandbox:latest`. Try one coding job. Then steps 1 to 6, with [a new host's files](#a-new-host) in step 4, then [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
 | Hyalos for coding, and no hyalOS | [Upgrade an existing install](#upgrade-an-existing-install) with `--coding-only`, then steps 3 to 6 with [a new host's files](#a-new-host), [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
-| Hyalos with a hyalOS ledger in `<config>/hyalos-ledger` | [Upgrade an existing install](#upgrade-an-existing-install), without step 4, then [the task setup file](#the-task-setup-file), which must name the new set's files, and [Check that it is ready](#check-that-it-is-ready). That check also needs `<kept>/pins` (step 3), `<kept>/enrolled` (step 4) and `<kept>/policy.cedar` (step 6): if an earlier setup did not keep them, get them now from the customer and your own records, never from the install |
+| Hyalos with a hyalOS ledger in `<config>/hyalos-ledger` | [Upgrade an existing install](#upgrade-an-existing-install), without step 4, then [the task setup file](#the-task-setup-file), which must name the new set's files, and [Check that it is ready](#check-that-it-is-ready). That check also needs `<kept>/pins` (step 3), `<kept>/enrolled` (step 4) and `<kept>/policy.cedar` (step 6): if an earlier setup did not keep them, get them now from the customer and your own records, never from the install. With no `<kept>/links.json`, see [an older ledger's inventory](#an-older-ledgers-inventory) |
 | Hyalos, no `<config>/hyalos-ledger`, and hyalOS runs you made by hand from a checkout | [Upgrade an existing install](#upgrade-an-existing-install), with [the hand run's files](#files-from-a-hand-run) of step 4, then steps 3 and 6, [the task setup file](#the-task-setup-file) and [Check that it is ready](#check-that-it-is-ready) |
 | Both a `<config>/hyalos-ledger` that has links and a hand run's ledger | The engine's ledger is the one that continues: take the row for it. Never copy a hand run's files over it, and never join two chains. Leave the hand run's where they are, for whoever verifies those old records |
 | Both a `<config>/hyalos-ledger` with no links and a hand run's ledger | No path here. Nothing on the host shows that the empty ledger was never used, or which chain the customer pinned, so the checks refuse it. Keep the install you have, leave both ledgers where they are, and settle with the customer which chain continues before you change either |
@@ -159,7 +159,7 @@ If you ran hyalOS by hand, your credentials and ledger key are in `~/.config/hya
 
 **First, the evidence.** You need three things from before today:
 
-- An inventory of the whole chain, `<kept>/links.json`, made with `readiness.py chain record <launch>/ledger` when your last hand run ended, and kept with its SHA-256 away from this host.
+- An inventory of the whole chain, `<kept>/links.json`, made with `readiness.py chain record <launch>/ledger` when your last hand run ended, and kept with its SHA-256 away from this host. If you have none, see [an older ledger's inventory](#an-older-ledgers-inventory).
 - The ledger's public key from your own record, `<kept>/operator.pub`.
 - The customer's verification of your latest record against these links (step 7.6), with exit 0.
 
@@ -263,6 +263,13 @@ mv <kept>/links.new.json <kept>/links.json
 ```
 
 If it refuses, `links.json` is as it was: stop, and delete only `links.new.json`. Keep the inventory and its SHA-256, which `chain record` prints, off this host. The next upgrade needs them, and a used ledger with no such record cannot be shown to be whole.
+
+### An older ledger's inventory
+
+A ledger made before `readiness.py` has no inventory. Never make one from the ledger you are about to check: it would only list what is left. Where it can come from depends on the ledger:
+
+- **It has no links.** Run the three lines above that make `<kept>/operator.pub` and an `--unused` inventory, with the engine you have. `--unused` asks the engine's log, so an emptied ledger is refused. The public key must be the one you gave the customer: compare it with theirs.
+- **It has links.** Ask the customer for the directory of links their last verification passed on, from their own copy, and run `python3 -I preview/readiness.py chain record <their copy>` on that. The gate then compares your ledger with it, file by file. If they kept no copy, or you made runs they never verified, there is no inventory: keep the install you have.
 
 ## 6. Permit `run_program` in your policy
 
@@ -440,7 +447,7 @@ The install you have stays where it is, and stays in use, until every check here
 
    With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
 
-   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel it (`hyalos cancel <task>`, a decision). A task that failed part way may have no way to end. Only then, once you are sure nothing runs it, pass `--confirmed idle`.
+   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel it (`hyalos cancel <task>`, a decision). A task that failed part way may have no way to end. Only then, once you are sure nothing runs it, pass `--confirmed idle`. A task that ends or is cancelled adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
 
    `refused: way back` means the log's last event is older than version 27, so the engine you kept is too (step 2 explains). Upgrade to the v0.1.10 release first ([releases.md](releases.md)), start again from item 1 with it, and you have a way back. With `--confirmed one-way` you go on without one: after the switch, a fault is fixed with the new engine or not at all.
 
