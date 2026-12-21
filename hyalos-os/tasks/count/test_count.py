@@ -6,7 +6,7 @@
 
 A fixture holds one data record per line, each line ending in a newline. The harness takes every
 limit from `generate.parse` on the contract's bytes, never from a copy of its own. It bounds the raw
-records first, as the monitor does (`Contract::fits`): their count, each one's bytes and their
+records first, as the monitor does (`Contract::accepts`): their count, each one's bytes and their
 total. Then it runs the script against the SDK generated from the contract, with a stub `_hyalos`
 that serves the records from the first data record, keeps the one finish and its size within
 `returns`, and refuses inference and effects. A refusal names the limit, as the contract names it.
@@ -139,8 +139,11 @@ def check_sdk(contract_path, sdk_path):
 
 
 def count(contract, sdk, script, fixture):
-    """The whole local check of one fixture: bound it, then run it. The result, or `Violation`."""
+    """The whole local check of one fixture: the SDK is the contract's, the records are bounded,
+    then the script runs. The result, or `Violation`."""
     limits, code = limits_of(contract)
+    if generate.generate(contract) != sdk:
+        raise Violation("sdk: not the one this contract generates; regenerate it")
     records = records_of(fixture)
     bound(records, limits)
     return run(sdk, script, records, limits, code)
@@ -160,6 +163,16 @@ def expect(case, condition, what):
 
 def committed(name):
     return (HERE / name).read_bytes()
+
+
+def finishes(case, contract, sdk, script, fixture, want):
+    """The run finishes with `want`; its calls, or [] after a failed assertion."""
+    try:
+        result, calls = count(contract, sdk, script, fixture)
+    except Violation as violation:
+        result, calls = f"refused {violation}", []
+    expect(case, result == want, f"{result!r}, want {want!r}")
+    return calls
 
 
 def refused(case, contract, sdk, script, fixture, words):
@@ -191,14 +204,18 @@ def cases(tmp):
     raw = records_of(fixture)
     expect(case, len(raw) == 9 and sum(1 for r in raw if not _utf8(r)) == 1,
            "the fixture is not nine records with one that is not UTF-8")
-    result, calls = count(contract, sdk, script, fixture)
-    expect(case, result == b"8", f"finished {result!r}, want b'8'")
+    calls = finishes(case, contract, sdk, script, fixture, b"8")
     expect(case, [c[0] for c in calls] == ["read"] * 10 + ["finish"], f"calls {calls}")
     expect(case, [c[1] for c in calls[:10]] == list(range(3, 13)), "reads not from record 3 on")
 
+    case = "s06_1_e1_records_at_the_byte_limits"
+    at_limits = records_of(committed("fixtures/at-the-limits"))
+    expect(case, {len(r) for r in at_limits} == {64} and sum(map(len, at_limits)) == 512,
+           "the fixture is not records of exactly 64 bytes, 512 in all")
+    finishes(case, contract, sdk, script, committed("fixtures/at-the-limits"), b"8")
+
     case = "s06_1_e1_nine_records_fit_the_result"
-    result, _ = count(contract, sdk, script, committed("fixtures/nine-records"))
-    expect(case, result == b"9", f"finished {result!r}, want b'9'")
+    finishes(case, contract, sdk, script, committed("fixtures/nine-records"), b"9")
 
     case = "s06_1_e1_no_other_grant"
     exposed = types.ModuleType("probe")
@@ -215,6 +232,8 @@ def cases(tmp):
     refused(case, contract, sdk, poster, fixture, "effect:")
     twice = b"from hyalos import task\ntask.finish('1')\ntask.finish('2')\n"
     refused(case, contract, sdk, twice, fixture, "finish: called a second time")
+    early = b"import _hyalos\n_hyalos.read(1)\n"
+    refused(case, contract, sdk, early, fixture, "read: record 1 is not a data record")
     silent = b"from hyalos import task\ntask.read_inputs()\n"
     refused(case, contract, sdk, silent, fixture, "finish: the script ended without one")
     swallowed = (b"import _hyalos\nfrom hyalos import task\ntry:\n    _hyalos.effect(1, b'x')\n"
@@ -236,6 +255,7 @@ def cases(tmp):
     expect(case, stale.returncode == 1, f"--check of the old SDK exit {stale.returncode}")
     expect(case, stale.stderr == "refused: the SDK is not the one this contract generates\n",
            f"stderr {stale.stderr!r}")
+    refused(case, changed, sdk, script, committed("fixtures/packages"), "sdk: not the one")
 
     # S-06.1.e2: each limit exceeded on its own, and named.
     for case, name, words in [
@@ -250,11 +270,8 @@ def cases(tmp):
     case = "s06_1_e2_limits_follow_the_contract"
     wider = contract.replace(b'"records":10,', b'"records":11,').replace(
         b'"returns":{"bytes":1}', b'"returns":{"bytes":2}')
-    try:
-        result, _ = count(wider, sdk, script, committed("fixtures/eleven-records"))
-    except Violation as violation:
-        result = f"refused {violation}"
-    expect(case, result == b"11", f"{result!r}, want b'11'")
+    finishes(case, wider, generate.generate(wider), script, committed("fixtures/eleven-records"),
+             b"11")
     refused(case, b"{}", sdk, script, committed("fixtures/packages"), "contract:")
 
 

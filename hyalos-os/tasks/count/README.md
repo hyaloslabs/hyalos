@@ -29,12 +29,13 @@ python3 -I hyalos-os/generate/generate.py --check hyalos-os/tasks/count/contract
 python3 -I hyalos-os/tasks/count/test_count.py hyalos-os/tasks/count/fixtures/packages
 ```
 
-The harness reads every limit from `generate.parse` on the contract's bytes, never from a copy of its own. It checks the raw records first, as the monitor does: their number, each one's bytes and their total. Then it runs `script.py` against the SDK, with a stub `_hyalos` that serves the records and keeps the one finish. The stub refuses any question or effect, a second finish, a result over `returns`, and a read before the first data record. A refusal exits 1 and names the limit as the contract names it:
+The harness reads every limit from `generate.parse` on the contract's bytes, never from a copy of its own. It refuses an `sdk.py` that is not the one the contract generates (`refused: sdk: …`), so regenerate after any change to `contract`. It checks the raw records first, as the monitor does: their number, each one's bytes and their total. Then it runs `script.py` against the SDK, with a stub `_hyalos` that serves the records and keeps the one finish. The stub refuses any question or effect, a second finish, a result over `returns`, and a read before the first data record. A refusal exits 1 and names the limit as the contract names it:
 
 | Fixture | Prints |
 | --- | --- |
 | `packages` (nine records, one not UTF-8) | `finish: 8` |
 | `nine-records` | `finish: 9` |
+| `at-the-limits` (eight records of exactly 64 bytes, 512 in all) | `finish: 8` |
 | `ten-records` | `refused: returns.bytes: the result has 2 bytes, the contract returns 1` |
 | `eleven-records` | `refused: accepts.records: 11 records, the contract accepts 10` |
 | `long-record` | `refused: accepts.record_bytes: record 1 has 65 bytes, the contract accepts 64` |
@@ -53,8 +54,9 @@ It prints `test-count: every case passed` and exits 0, or names each failed asse
 - The SDK generated afresh is the committed one.
 - `packages` finishes once with `8`, reading from the first data record in order, with no other call.
 - The SDK's `task` holds only `read_inputs` and `finish`.
-- Asking, an effect, two finishes, no finish, an effect the script catches, and a script that raises are each refused.
-- A contract with one bound changed still generates, and the committed SDK is then refused as stale.
+- `at-the-limits` finishes, so a record of exactly `record_bytes` and exactly `bytes` in all are accepted.
+- Asking, an effect, a read before the first data record, two finishes, no finish, an effect the script catches, and a script that raises are each refused.
+- A contract with one bound changed still generates, and the committed SDK is then refused as stale, by `--check` and by the harness.
 - Each limit is crossed alone and named.
 - Raising `records` and `returns` on a copy lets `eleven-records` finish with `11`, so the limits are the contract's.
 
