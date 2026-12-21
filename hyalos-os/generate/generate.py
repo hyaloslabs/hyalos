@@ -150,7 +150,10 @@ def _prompt_byte(b):
 
 
 def parse(data):
-    """The contract's grants, from its canonical bytes, or `Refused`: what `Contract::parse` reads."""
+    """The contract's grants and limits, from its canonical bytes, or `Refused`: what
+    `Contract::parse` reads. The limits are `questions`, `records`, `record_bytes`, `bytes` and
+    `returns`, named as `Contract`'s fields are; the SDK uses none of them, but a local harness
+    takes them from here rather than reading the contract again (hyalos-os/tasks/count)."""
     if len(data) > MAX_CONTRACT:
         raise Refused()
     at = _Cursor(data)
@@ -178,22 +181,23 @@ def parse(data):
             if at.eat(b"]"):
                 break
             at.expect(b",")
+    limits = {}
     at.expect(b',"questions":')
-    at.unsigned(QUESTION_CEILING)
+    limits["questions"] = at.unsigned(QUESTION_CEILING)
     at.expect(b',"code":')
     code = at.unsigned(MAX_CODE)
     at.expect(b',"accepts":{"records":')
-    at.unsigned(MAX_ACCEPTED_RECORDS)
+    limits["records"] = at.unsigned(MAX_ACCEPTED_RECORDS)
     at.expect(b',"record_bytes":')
-    at.unsigned(MAX_DATA_BYTES)
+    limits["record_bytes"] = at.unsigned(MAX_DATA_BYTES)
     at.expect(b',"bytes":')
-    at.unsigned(MAX_DATA_BYTES)
+    limits["bytes"] = at.unsigned(MAX_DATA_BYTES)
     at.expect(b'},"returns":{"bytes":')
-    at.unsigned(MAX_RESULT)
+    limits["returns"] = at.unsigned(MAX_RESULT)
     at.expect(b"}}")
     if at.at != len(data):
         raise Refused()
-    return asks, may_touch, code
+    return asks, may_touch, code, limits
 
 
 def names(asks):
@@ -280,7 +284,7 @@ task = _Task()
 
 def generate(data):
     """The SDK's bytes for a contract's bytes, or `Refused`."""
-    asks, may_touch, code = parse(data)
+    asks, may_touch, code, _ = parse(data)
     out = [PREAMBLE.format(contract=data.decode("ascii"), first=1 + code)]
     if asks:
         out.append(ASK)
