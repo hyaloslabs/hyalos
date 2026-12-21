@@ -447,7 +447,16 @@ The install you have stays where it is, and stays in use, until every check here
 
    With no hyalOS ledger, replace the last line's options with `--coding-only`. It refuses if there is a ledger, a hand run's key, or a hyalOS program in the log after all. `--confirmed coding` says item 1's job ran as it should. `--confirmed keys-backup` says you have the keys backed up. `--confirmed prior-verification` says the customer verified your latest record against these links with exit 0; a ledger never used has none and needs none.
 
-   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Let each end, or cancel one that is held or has had no job (`hyalos cancel <task>`, a decision). If a client started the task and its runner stopped, the next `hyalos mcp` resumes it: open the client with the engine you have, let the task end, and close the client. A run that failed part way is not resumed and may have no way to end. Only for that, once you are sure nothing runs it, pass `--confirmed idle`. A task that ends or is cancelled adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
+   `refused: no run in progress: tasks open in the log` means the log has tasks that never ended. Find them with `hyalos tasks`, and end each with the engine you have:
+
+   | The task | How it ends |
+   | --- | --- |
+   | A run is still working on it | Let it end |
+   | It is held | `hyalos cancel <task>` (a decision) |
+   | A client started it, and nothing runs it: its runner stopped or failed, or its job was held and you approved the hold | `hyalos stop <task>`, then `hyalos run --resume <task>`. Stop comes first, so that the resumed run ends the task and starts no new work |
+   | You started it in a terminal with `hyalos run`, and nothing runs it | It may have no way to end. Once you are sure nothing runs it, pass `--confirmed idle` |
+
+   Ending a task adds events, so repeat item 3: the gate wants the new head, and a backup that ends there.
 
    `refused: way back` means the log's last event is older than version 27, so the engine you kept is too (step 2 explains). Upgrade to the v0.1.10 release first ([releases.md](releases.md)), start again from item 1 with it, and you have a way back. With `--confirmed one-way` you go on without one: after the switch, a fault is fixed with the new engine or not at all.
 
