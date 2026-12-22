@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #649 |
-| **PR** | this PR |
+| **PR** | #661 |
 | **Executor model** | Claude Opus 5.5 |
 | **Date** | 2026-12-21 |
 
@@ -68,6 +68,7 @@ Checked at `34b495f`.
 - `upgrade` refuses when the log's last event is older than version 27, the version this engine writes, since the prior engine could not open the log after the switch. The operator can accept that with `--confirmed one-way`. Going back never restores an older log or ledger over a live one, and a hand run's originals stay retired, so there is one live chain.
 - A hand run's files are copied, not moved, after the evidence is checked. The originals are retired only at the switch, so a refusal leaves the prior state in use.
 - The guide points the task setup file and step 7 at the checked set's guest and task files, not the clone's (Slice 2's discovery).
+- On 2026-12-21 the user waived the owners' real-host rehearsal (a clean install with real credentials and `policy approve`, the customer's notary and canary, an upgrade with paid coding jobs). There is no separate customer, and those steps would test the guide, not the code, which CI and bot1 cover. The slice is done without them. Its unrun parts are listed under Blocked on.
 
 ## Discoveries
 
@@ -89,9 +90,7 @@ Checked at `34b495f`.
 
 ## Blocked on
 
-**Question:** who are the operator and the customer for the rehearsal, on which disposable x86-64 KVM host, and when? Until their steps are run and recorded here, S-03.1, S-03.1.e1, S-03.2 and S-03.2.e1 are not shown in full.
-
-**Stop condition:** the Shared contract's "Every merge" row, "treat every skipped, ignored or unavailable required check as blocked", with its "Owners" row, which reserves decisions, credential handling and paid calls to consenting owners.
+Nothing. The user waived the owners' real-host run on 2026-12-21 (see Decisions). S-03.1, S-03.1.e1, S-03.2 and S-03.2.e1 are shown only as far as Acceptance says. For the record, these are the steps that were not run, in case anyone wants them later:
 
 The steps are in `docs/operations/hyalos-tasks.md`, each in its owner's own terminal:
 

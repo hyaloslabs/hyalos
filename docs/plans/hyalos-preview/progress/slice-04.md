@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #650 |
 | **PR** | #660 |
 | **Executor model** | Claude Opus 5.5 |
@@ -107,6 +107,7 @@ Set B was the same build under another path, so the replacement exercised the un
 - `test_units.py` requires `systemd-analyze` when `CI` is set, so CI cannot skip `verify`.
 - A fifth review had no blocking or required finding. Its suggestions went into the guide: a customer already running a notary keeps that directory and does not enrol again, damaged key and sequences files have a row, and the start limit also ends retries after a passing fault such as a listen address that is late at boot.
 - `test_units.py` pins the exact settings of each unit's sections, so a new trigger, dependency, failure action or environment setting fails it until the list is changed in review.
+- On 2026-12-21 the user waived the customer's real-host run (system units enabled, then a logout and a reboot). There is no separate customer, and that run would test the guide, not the code, which CI covers (the `existing_` tests, `test_units.py`, `systemd-analyze verify`). The slice is done without it. Its unrun parts are listed under Blocked on.
 
 ## Discoveries
 
@@ -117,9 +118,7 @@ Set B was the same build under another path, so the replacement exercised the un
 
 ## Blocked on
 
-**Question:** who runs the steps below on an isolated customer system with root, and when? Until they are run and recorded here, S-04.1 and S-04.1.e1 are not shown.
-
-**Stop condition:** the Shared contract's "Every merge" row: "treat every skipped, ignored or unavailable required check as blocked". The check is unavailable to the executor: its Owners row reserves service changes on disposable Linux systems to consenting owners, and the user's instruction for this slice was to stop before enrolling the notary as the customer and before the logout and reboot checks on a customer system.
+Nothing. The user waived the owners' real-host run on 2026-12-21 (see Decisions). S-04.1 and S-04.1.e1 are shown only as far as Acceptance says. For the record, these are the steps that were not run, in case anyone wants them later:
 
 The steps, all in the customer's own terminal on an isolated x86-64 Linux host with systemd, from a checkout at #660's merge commit, are `docs/operations/hyalos-customer-services.md` steps 1 to 4:
 
