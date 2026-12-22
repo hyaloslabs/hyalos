@@ -1,0 +1,34 @@
+# The settings a Hermes Agent profile needs to drive a hyalOS task through Hyalos
+# (docs/operations/hermes.md). Add them to the profile's config.yaml, keeping the model settings
+# Hermes wrote there, then check the result with
+#     python3 -I preview/hermes_check.py profile <profile>/config.yaml
+# using Hermes's own Python. This is the form for Hermes in Docker, which reaches
+# `hyalos mcp --listen 127.0.0.1:8765` on the host; the guide gives the form for a native install.
+mcp_servers:
+  hyalos:
+    url: http://127.0.0.1:8765/mcp
+    headers:
+      # Named, never written in: the value is in the profile's .env, which you write.
+      Authorization: "Bearer ${HYALOS_AGENT_CREDENTIAL}"
+    # MCP 2026-07-28 only (ADR-0073). Hermes still tries initialize if server/discover is
+    # rejected; Hyalos refuses initialize, so no session opens that way.
+    protocol: stateless
+    sampling:
+      enabled: false
+    tools:
+      # Start, status and result. pass_authorisation stays with the agent's user, who runs
+      # `hyalos pass-authorisation` in their own terminal.
+      include: [start_os_task, job_status, job_result]
+      prompts: false
+      resources: false
+# No built-in toolset: no terminal, file, code execution, browser, memory or delegation.
+platform_toolsets:
+  cli: [mcp-hyalos]
+# Plugins add toolsets of their own.
+plugins:
+  enabled: []
+# Hand the model the three tools themselves, not a search bridge in front of them. Quoted, since
+# YAML reads a bare off as false.
+tools:
+  tool_search:
+    enabled: "off"

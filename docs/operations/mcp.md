@@ -49,12 +49,12 @@ Your decisions are the other way round: they are commands only, and no MCP tool 
 
 A client must speak MCP revision 2026-07-28: it sends `_meta` with the protocol version and its capabilities on every request (usually starting with `server/discover`), and never `initialize`. A client that opens with `initialize`, the 2025-11-25 handshake, is refused with `-32601` and told which revision this is. Hyalos does not serve older revisions ([ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
 
-Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)). Hermes Agent was checked again December 20, 2026, against `hyalos` built from `main` at `03f4ccf` (after 0.1.10, so with `start_os_task` and `pass_authorisation`). Re-check when a client changes version.
+Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/spike-92-findings.md)). Hermes Agent was checked again December 20, 2026, against `hyalos` built from `main` at `03f4ccf` (after 0.1.10, so with `start_os_task` and `pass_authorisation`), and 1.0.8 on December 22, 2026, against the server's protocol layer at `3349baf`. Re-check when a client changes version: [hermes.md](hermes.md#check-it-before-you-submit) gives Hermes's check.
 
 | Client | Version checked | Connects |
 | --- | --- | --- |
 | Claude Code | 2.1.318 | Yes. It calls every tool plainly, so it uses `job_status` and `job_result`, not `tasks/get`. |
-| Hermes Agent | 1.0.3 | Yes. It uses the Python MCP SDK 2.3.0 and opens with `server/discover`. It calls every tool plainly, so it uses `job_status` and `job_result`. Hermes now ships from GitHub (`NousResearch/hermes-agent`); its PyPI package stopped at 0.19.0, which pins MCP SDK 1.26.0, opens with `initialize` and is refused. |
+| Hermes Agent | 1.0.3, 1.0.8 | Yes. It uses the Python MCP SDK 2.3.0 and opens with `server/discover`. It calls every tool plainly, so it uses `job_status` and `job_result`. Hermes now ships from GitHub (`NousResearch/hermes-agent`); its PyPI package stopped at 0.19.0, which pins MCP SDK 1.26.0, opens with `initialize` and is refused. |
 
 The server offers no MCP Apps: everything it returns is plain text and structured content, approvals included.
 
@@ -179,7 +179,7 @@ So a cancelled end names who ended it. A stop with `tasks/cancel` or `hyalos sto
 
 The task's files are in `runs/` beside a fix-issue run's: `task-<id>.json` (the start), `task-<id>.os/` (what was fetched, removed when the task ends), `task-<id>.authorisation` (the identifier, not a secret), `task-<id>.refused` (the reason a run was refused before its job) and `task-<id>.busy`. A waiting task's runner holds `task-<id>.lock`, so `hyalos log compact` and `hyalos log prune` refuse until the task ends.
 
-Driving these tools from an Archon workflow is in [archon.md](archon.md).
+Driving these tools from an Archon workflow is in [archon.md](archon.md), and from Hermes Agent in [hermes.md](hermes.md).
 
 ## Conformance
 
