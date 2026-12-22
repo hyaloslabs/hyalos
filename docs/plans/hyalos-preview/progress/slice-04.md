@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | blocked |
+| **Status** | done |
 | **Issue** | #650 |
 | **PR** | #660 |
 | **Executor model** | Claude Opus 5.5 |
@@ -32,8 +32,8 @@ No difference touches this slice's Contracts. `--existing` needed no change to t
 
 | ID | How it was shown |
 |---|---|
-| S-04.1 | `notary --existing` (ADR-0162), the units in `hyalos-os/notary/systemd/`, `test_units.py` in CI's lint job, the `existing_` tests, and `docs/operations/hyalos-customer-services.md`. The system units, enabled on a customer system across logout and reboot, are not yet shown: see Blocked on |
-| S-04.1.e1 | **Not shown.** It needs rendered system units enabled on an isolated customer system with root, then a logout and a reboot, recording the timer's `LastTriggerUSec` and the oneshot's `ExecMainStartTimestamp` and `ExecMainExitTimestamp`. See Blocked on |
+| S-04.1 | `notary --existing` (ADR-0162), the units in `hyalos-os/notary/systemd/`, `test_units.py` in CI's lint job, the `existing_` tests, and `docs/operations/hyalos-customer-services.md`. The system units, enabled on a customer system across logout and reboot, are not shown (waived 2026-12-21, see Decisions) |
+| S-04.1.e1 | **Not shown.** It needs rendered system units enabled on an isolated customer system with root, then a logout and a reboot, recording the timer's `LastTriggerUSec` and the oneshot's `ExecMainStartTimestamp` and `ExecMainExitTimestamp`. Waived 2026-12-21, see Decisions |
 | S-04.1.e2 | `existing_s_04_1_e2_a_supervised_restart_keeps_the_keys_and_the_budget`: a notary served a session, stopped, then started with `--existing` announces the same signing and transport keys; its run sequences, `notary tickets` and authorisations are byte-equal to before; the run continues at sequence 1 |
 | S-04.1.e3 | `existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_nothing`: on three copies, each missing one of `signing.key`, `transport.key`, `sequences`, the start exits nonzero, prints nothing on stdout, names the file and the customer's action for it (a key: that one file from any backup; the run sequences: only a backup taken with the notary stopped, if it has not been started since; without one, a new enrolment, which the test checks for each file), and leaves every entry's mode, time and bytes, and the directory's time, unchanged. `existing_a_supervised_start_makes_no_directory_and_no_lock`: no directory is made and the refusal has the customer reset the canary and pass a check after restoring a whole directory that holds a canary state, a directory it cannot reach is refused as a matter of access, nothing is made in an empty one, a key that is a link is refused with the key's action, and a file the account cannot look at (a directory of mode 0600) is refused as a matter of owner and mode, with no restore advised; under root, which looks through the mode, that case says it is left out. `existing_an_unusable_key_refuses_before_a_lock_or_the_sequences_are_touched`: a key open to others or a garbled transport key refuses before a lock is made or a version 1 sequences file is rewritten. The start limit: `test_units.py` requires `StartLimitBurst` and `StartLimitIntervalSec` of at least 1, in `[Unit]` only, and burst × `RestartSec` below the interval |
 | S-04.2 | The tests below, and no unit runs `canary reset`, `notary authorize` or `tickets` (`test_units.py`) |
@@ -88,7 +88,7 @@ Set B was the same build under another path, so the replacement exercised the un
 | Plan said | Reality | Why | Contract affected |
 |---|---|---|---|
 | Verify runs the `cargo build` and `cargo test --release` commands | CI's hyalos-os job runs them (its workspace test includes `attest --test notary`), and bot1 ran them in order | Project rule: no cargo on the maintainer's machine | n |
-| Run the four status commands on an isolated customer system with rendered system units, before and after logout and restart | Not run | bot1 has no passwordless root, and checks on a customer system are the owner's (Shared contract, Owners) | n; see Blocked on |
+| Run the four status commands on an isolated customer system with rendered system units, before and after logout and restart | Not run | bot1 has no passwordless root, and checks on a customer system are the owner's (Shared contract, Owners) | n; waived 2026-12-21, see Decisions |
 | Rehearse unit replacement and rollback with the same state | Rehearsed under bot1's user manager, with the rendered units' `User=`, `Group=` and sandbox lines removed | Without root only the user manager is available; it cannot switch users (`216/GROUP`) or drop capabilities (`218/CAPABILITIES`), and does not enforce the sandbox | n |
 | Files: the three unit templates and `test_units.py` | Also `render.py`, which fills the templates | Each value is checked before it reaches a unit: an absolute plain path, no systemd specifier, variable, quote or space, no root, the credential outside the notary's directory | n |
 | Files: `notary.rs`, `attest/tests/notary.rs` | Also `attest/tests/common/mod.rs` (`existing_notary`), `attest/src/lib.rs` (the literal 86,400 in `canary_freshness_has_no_tolerance`), `hyalos-os/CHANGES.md`, and a link from `docs/operations/hyalos-tasks.md` | The helper is shared by the tests; the Verify names the lib test; CHANGES.md is where a customer reads what to act on | n |
@@ -107,6 +107,15 @@ Set B was the same build under another path, so the replacement exercised the un
 - `test_units.py` requires `systemd-analyze` when `CI` is set, so CI cannot skip `verify`.
 - A fifth review had no blocking or required finding. Its suggestions went into the guide: a customer already running a notary keeps that directory and does not enrol again, damaged key and sequences files have a row, and the start limit also ends retries after a passing fault such as a listen address that is late at boot.
 - `test_units.py` pins the exact settings of each unit's sections, so a new trigger, dependency, failure action or environment setting fails it until the list is changed in review.
+- On 2026-12-21 the user waived the customer's real-host run (system units enabled, then a logout and a reboot). There is no separate customer, and that run would test the guide, not the code, which CI covers (the `existing_` tests, `test_units.py`, `systemd-analyze verify`). The slice is done without it. The steps not run are listed below.
+
+The steps not run, all in the customer's own terminal on an isolated x86-64 Linux host with systemd, from a checkout at #660's merge commit, are `docs/operations/hyalos-customer-services.md` steps 1 to 4:
+
+1. Make the account and directories; put the credential file in place (the customer's secret).
+2. Enrol once in the foreground and record the `signing` and `transport` lines; back up the directory with the notary stopped.
+3. `canary check` by hand (a provider call with the customer's credential).
+4. Render, `systemd-analyze verify`, install as root and `systemctl enable --now hyalos-notary.service hyalos-canary.timer`.
+5. Run the status commands of step 4, then log out and back in, then reboot, and run them again; record `LastTriggerUSec`, `ExecMainStartTimestamp`, `ExecMainExitTimestamp`, `Result` and `ExecMainStatus`, and compare the journal's `signing` and `transport` lines with the record.
 
 ## Discoveries
 
@@ -114,17 +123,3 @@ Set B was the same build under another path, so the replacement exercised the un
 - Under systemd, a missing notary directory fails at namespace setup (`226/NAMESPACE`) before the notary runs, so the journal shows no `--existing` line; it still stops at the start limit and makes nothing.
 - Under the user manager, `User=` fails (`216/GROUP`), `ProtectKernelModules=` fails to drop capabilities (`218/CAPABILITIES`), and `ProtectSystem=`/`ProtectHome=` are not enforced (a probe wrote outside `ReadWritePaths`). The units are for the system manager; a customer without root cannot use them as they are. The sandbox lines are therefore checked only by `systemd-analyze verify`, until the customer's system run.
 - Slices 5 and 7: the notary's `--listen` address is the operator's `notary_address`, and the journal (`journalctl -u hyalos-notary.service`) holds the `signing` and `transport` lines to compare with the pins.
-
-## Blocked on
-
-**Question:** who runs the steps below on an isolated customer system with root, and when? Until they are run and recorded here, S-04.1 and S-04.1.e1 are not shown.
-
-**Stop condition:** the Shared contract's "Every merge" row: "treat every skipped, ignored or unavailable required check as blocked". The check is unavailable to the executor: its Owners row reserves service changes on disposable Linux systems to consenting owners, and the user's instruction for this slice was to stop before enrolling the notary as the customer and before the logout and reboot checks on a customer system.
-
-The steps, all in the customer's own terminal on an isolated x86-64 Linux host with systemd, from a checkout at #660's merge commit, are `docs/operations/hyalos-customer-services.md` steps 1 to 4:
-
-1. Make the account and directories; put the credential file in place (the customer's secret).
-2. Enrol once in the foreground and record the `signing` and `transport` lines; back up the directory with the notary stopped.
-3. `canary check` by hand (a provider call with the customer's credential).
-4. Render, `systemd-analyze verify`, install as root and `systemctl enable --now hyalos-notary.service hyalos-canary.timer`.
-5. Run the status commands of step 4, then log out and back in, then reboot, and run them again; record `LastTriggerUSec`, `ExecMainStartTimestamp`, `ExecMainExitTimestamp`, `Result` and `ExecMainStatus`, and compare the journal's `signing` and `transport` lines with the record.
