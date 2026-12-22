@@ -8,7 +8,7 @@
 | **Executor model** | Claude Opus 5.5 |
 | **Date** | 2026-12-21 |
 
-The scripts, their tests and the guide are done. What is left needs the owners: see **Blocked on**.
+The scripts, their tests and the guide are done. The owners' real-host rehearsal was waived on 2026-12-21: see **Decisions**.
 
 ## Preflight
 
@@ -68,7 +68,15 @@ Checked at `34b495f`.
 - `upgrade` refuses when the log's last event is older than version 27, the version this engine writes, since the prior engine could not open the log after the switch. The operator can accept that with `--confirmed one-way`. Going back never restores an older log or ledger over a live one, and a hand run's originals stay retired, so there is one live chain.
 - A hand run's files are copied, not moved, after the evidence is checked. The originals are retired only at the switch, so a refusal leaves the prior state in use.
 - The guide points the task setup file and step 7 at the checked set's guest and task files, not the clone's (Slice 2's discovery).
-- On 2026-12-21 the user waived the owners' real-host rehearsal (a clean install with real credentials and `policy approve`, the customer's notary and canary, an upgrade with paid coding jobs). There is no separate customer, and those steps would test the guide, not the code, which CI and bot1 cover. The slice is done without them. Its unrun parts are listed under Blocked on.
+- On 2026-12-21 the user waived the owners' real-host rehearsal (a clean install with real credentials and `policy approve`, the customer's notary and canary, an upgrade with paid coding jobs). There is no separate customer, and those steps would test the guide, not the code, which CI and bot1 cover. The slice is done without them. The steps not run are listed below.
+
+The steps not run are in `docs/operations/hyalos-tasks.md`, each in its owner's own terminal:
+
+1. **Operator, clean host:** steps 1 to 6 with real credentials, including `hyalos policy approve`; look in Discord at where the webhook posts; note the time from start to `ready at`.
+2. **Customer:** give the two notary lines and the enrolled key, and say that `canary status` is `fresh`.
+3. **Operator:** run `readiness.py check` with its three confirmations; record its lines and exit.
+4. **Operator, existing install:** "Upgrade an existing install", with the keys backed up apart from the log, and one coding job on a disposable test issue before and after the switch; record both outcomes and both heads.
+5. **Operator, spike files:** step 4's copies, only if the inventory, the pinned key and the customer's verification from before exist. If not, leave the ledger where it is and record that.
 
 ## Discoveries
 
@@ -87,15 +95,3 @@ Checked at `34b495f`.
 - `task-kernel machine-runner --check` opens `/dev/kvm` and confines itself but makes no KVM call: with `/dev/null` mounted at `/dev/kvm` it passed. A host that has a device there which is not KVM fails only at the run.
 - Slice 5: a used ledger with no inventory kept from its last run cannot pass `upgrade`, by design. Record one after each verified run. The first run on a migrated ledger must keep the inventory's files as its prefix; `chain compare` refuses the longer chain; use `chain record --after`, which holds the kept inventory to be its start.
 - Slices 5 and 7: run `check` with the head of your last recorded change; any new event since is refused.
-
-## Blocked on
-
-Nothing. The user waived the owners' real-host run on 2026-12-21 (see Decisions). S-03.1, S-03.1.e1, S-03.2 and S-03.2.e1 are shown only as far as Acceptance says. For the record, these are the steps that were not run, in case anyone wants them later:
-
-The steps are in `docs/operations/hyalos-tasks.md`, each in its owner's own terminal:
-
-1. **Operator, clean host:** steps 1 to 6 with real credentials, including `hyalos policy approve`; look in Discord at where the webhook posts; note the time from start to `ready at`.
-2. **Customer:** give the two notary lines and the enrolled key, and say that `canary status` is `fresh`.
-3. **Operator:** run `readiness.py check` with its three confirmations; record its lines and exit.
-4. **Operator, existing install:** "Upgrade an existing install", with the keys backed up apart from the log, and one coding job on a disposable test issue before and after the switch; record both outcomes and both heads.
-5. **Operator, spike files:** step 4's copies, only if the inventory, the pinned key and the customer's verification from before exist. If not, leave the ledger where it is and record that.
