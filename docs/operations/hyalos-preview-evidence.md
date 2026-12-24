@@ -1,6 +1,6 @@
 # The preview's evidence: a controlled series and a way back
 
-This page is for the operator and the customer of a hyalOS preview install ([hyalos-tasks.md](hyalos-tasks.md)). It covers two things.
+This page is for the operator and the customer of a hyalOS preview install ([hyalos-tasks.md](hyalos-tasks.md)). It is step 7 of [the preview's route](hyalos-preview.md#the-route), and what it produces is published in [the preview's evidence](hyalos-preview.md#the-evidence). It covers two things.
 
 - **A controlled series** of the advisories task ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)), started from one client, on one installed candidate in one environment. Ten consecutive attempts must each succeed, each make its one test post, and each pass the customer's audit. Failed attempts stay in the series.
 - **A return to an earlier install** after the series, without losing history, keys or the ledger.
@@ -19,7 +19,7 @@ Start a new numbered series after the client was demonstrated: attempt 1 is the 
 
 - **the candidate:** the set's commit and inventory SHA-256, as `build.py check` takes them ([hyalos-tasks.md](hyalos-tasks.md));
 - **the environment:** the host, its kernel and the date;
-- **the client path:** for example `archon 0.6.2, hyalos-os-task` or `hermes 1.0.8, MCP over loopback`.
+- **the client path:** for example `archon 0.18.0, hyalos-os-task` or `hermes 1.0.8, MCP over loopback`.
 
 Pass them to every attempt as `--candidate`, `--environment` and `--client`. The score counts a streak only on one candidate, one environment and one client path. A change starts the count again; it does not continue it.
 
@@ -114,7 +114,7 @@ python3 -I preview/trials.py publish --series series.jsonl
 - The same hyalOS task identity may recur: it is the same task with the same inputs.
 - **M1** passes only if every measured launch reached all three identifiers in under 600 seconds. An unmeasured launch rules out a blanket pass.
 
-`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no handoff identifier. That is what to publish.
+`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no handoff identifier. That is what to publish. Add the rows to [the preview's evidence](hyalos-preview.md#adding-to-it), with the candidate, the environment, the client path and who played each role.
 
 ## Check that an altered copy is refused
 
@@ -180,6 +180,6 @@ On the project's test host, December 24, 2026:
   - v0.1.9 restored its own backup from before the change in isolation, verified it at that head and listed three tasks. Events 4 and 5 were in the archive, which the current binary read.
   - The live fixture log and the three binaries were unchanged.
 
-Not yet shown: a counted series of ten, and a return on a real install with its own key, ledger and a coding job.
+Not yet shown: a counted series of ten, and a return on a real install with its own key, ledger and a coding job. The same person played every role. [The preview's evidence](hyalos-preview.md#the-evidence) has the measures as they stand.
 
 `preview/test_trials.py` checks every comparison, the score and the altered-copy check on synthetic evidence with a stub verifier, and CI's lint job runs it.

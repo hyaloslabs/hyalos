@@ -19,6 +19,7 @@ cargo test -p hyalos --test demo --locked -- --nocapture --test-threads=1
 ## Start here
 
 - [Getting started](docs/operations/getting-started.md): from a clone to a first job; or open Claude Code here and say "set up Hyalos"
+- [The hyalOS preview](docs/operations/hyalos-preview.md): one bounded task end to end on x86-64 Linux with KVM, from Archon or Hermes, verified by the customer; what has been shown so far, and what has not
 - [Product requirements](docs/prd/hyalos.md): what we are building and why
 - [Architecture decisions](docs/adr/README.md): why it is shaped this way
 - [Documentation map](docs/README.md): where everything lives
