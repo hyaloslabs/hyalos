@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | in-progress |
+| **Status** | done |
 | **Issue** | #653 |
 | **PR** | #667 |
 | **Executor model** | Claude Opus 5.5 |
@@ -57,6 +57,12 @@ bot1 is the project's test host. Its install is v0.1.10, the customer's verifier
 | Files: the three new files and `ci.yml` | Also the `preview/` row in CLAUDE.md | That row lists the preview's scripts | n |
 
 ## Decisions
+
+- **Owners' steps waived.** On December 24, 2026 the owners waived the steps below, which need a real operator, customer and Discord destination, so the slice is done without them. Each in its owner's terminal, on the installed candidate:
+
+  1. **Before each attempt, all three:** `readiness.py check` with `--confirmed`, the destination checkpoint, and a fresh `hyalos os fetch` checked with `trials.py bounds`.
+  2. **The counted series:** ten consecutive live advisories attempts from one client (paid model calls); the operator signs the program (`hyalos os sign`, a decision); the customer authorises each exact identity with a fresh canary; the agent's user passes the identifier; the operator reads the destination before and after into `posts.json`; each attempt goes through `trials.py compare`, the customer's audit and `hyalos-verify`, then `trials.py score` and `publish` for M1 and M2.
+  3. **The return on the real install:** the guide's return with the real `engine.key`, `operator.pub` and ledger, `readiness.py upgrade` and `readiness.py chain compare`, and one coding job (paid).
 
 - `compare` exits 2 and the series stops on any delivery that is not the one expected post: none, two, another id, altered content, or a post when the run made no effect. Nothing is resent. `reconcile` records that the operator looked, and the attempt still does not count.
 - A run with no effect and no post is `no_effect`: it does not count, and it does not stop the series.
