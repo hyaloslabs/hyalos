@@ -532,7 +532,6 @@ fn find_mke2fs() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Gives the operator read and write on everything under `root`, and search on directories.
 /// Unpacks the tar stream `stream` into `root`, without the device nodes. Each file keeps the mode
 /// the image gave it: `--preserve-permissions`, since tar run by anyone but root narrows every mode
 /// by the umask, and a disk made under `umask 077` would be one the job's account cannot read and
@@ -589,6 +588,7 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Gives the operator read and write on everything under `root`, and search on directories.
 fn make_removable(root: &Path) -> Result<(), String> {
     let out = Command::new("chmod")
         .args(["-R", "u+rwX"])
