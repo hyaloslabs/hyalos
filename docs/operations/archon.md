@@ -1,6 +1,6 @@
 # Driving a hyalOS task from Archon
 
-Archon is a YAML workflow engine for coding agents. This page runs the advisory-triage task ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)) from Archon through Hyalos's MCP server ([mcp.md](mcp.md#hyalos-tasks-the-agent-starts)). The example is committed at the repository root:
+Archon is a YAML workflow engine for coding agents. This page runs the advisory-triage task ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)) from Archon through Hyalos's MCP server ([mcp.md](mcp.md#hyalos-tasks-the-agent-starts)). To drive the same task from Hermes Agent instead, see [hermes.md](hermes.md). The example is committed at the repository root:
 
 | File | What it is |
 | --- | --- |
@@ -57,6 +57,20 @@ The `start` and `report` nodes are model nodes. Their prompts and the tools' ans
 4. Once the program is signed and the identifier is kept, the task runs by itself. When it ends, `wait` sees `completed` and `report` reads `job_result`. The workflow reports success only when `job_result`'s outcome is `succeeded`, with the record's SHA-256 and path for the customer to verify ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)).
 
 Any agent credential may pass the identifier for any waiting task, as any may stop one, and so may anyone who runs the thin CLI. The first well-formed identifier kept stands. A wrong one fails the run at the notary, with nothing spent, once the program is signed. While the program is still unsigned, you may end the task with `hyalos cancel <task>`.
+
+### Time it
+
+The preview measures two times for each run: from launching `hyalos-os-task` to the `start` node's reply with all three of the task id, the task identity and the program (its target is under 600 seconds), and from the launch to `report`'s result. Note the clock (`date -u`) at the launch, at the `start` reply and at the result. Setting up before the launch is timed apart.
+
+### A lost start reply
+
+If the `start` node failed, or the workflow stopped before it replied, look before you launch again: `hyalos tasks` lists the newest tasks. If one was created, follow it by its id as in [Reconnect to the same task](#reconnect-to-the-same-task). A second launch would start a second task, or be refused `os.task_waiting` while the first waits.
+
+### When the customer authorises again
+
+A waiting task keeps the first identifier it was given, and a second is refused (`os.authorisation_given`). If the customer authorised again (`notary authorize --again`) after you handed one over, the notary accepts only the newest round, so the run would be refused before any session. Stop the waiting task (`hyalos stop <task>`, or `hyalos cancel <task>` while the program is unsigned), wait until `hyalos status <task>` reads `cancelled`, and launch `hyalos-os-task` again. Compare the identity the new `start` reply gives, and have the customer authorise that exact identity before you hand anything over. Nothing retries by itself.
+
+Rehearse this once before the first real handoff, with an identifier the notary never issued and the program unsigned, so that nothing runs. A signature is for the program, not for one task: first check that `hyalos status <task>` reads `waits for the operator to sign program …, and for …`, and if the program is signed already, stop the task and do not rehearse on that install. Then: launch the pass workflow with the dummy, launch it again with a second one and see it refused, then stop the task and start afresh. [hermes.md](hermes.md#rehearse-the-handoff-with-a-dummy-identifier) gives the commands.
 
 ## The wait node
 
