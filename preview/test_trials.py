@@ -125,7 +125,8 @@ class Attempt:
 
 
 def rows(series):
-    return [json.loads(l) for l in Path(series).read_text().splitlines()]
+    path = Path(series)
+    return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
 
 
 # --- compare -----------------------------------------------------------------------------------
@@ -177,6 +178,20 @@ def compare_cases(tmp):
     fault("two_jobs", lambda b: setattr(b, "show", b.show + f"job {b.job + 5} Failed os.x y\n"),
           "job.not_one")
     fault("no_job", lambda b: setattr(b, "show", re.sub(r"job .*\n", "", b.show)), "job.not_one")
+    fault("another_v1_task_in_the_result", lambda b: set_result("task", b.task + 50)(b),
+          "task.mismatch")
+    fault("another_v1_task_in_show",
+          lambda b: setattr(b, "show", b.show.replace(f"task {b.task} ", f"task {b.task + 50} ")),
+          "task.mismatch")
+    fault("no_v1_task_in_the_result", lambda b: b.result.pop("task"), "task.mismatch")
+    fault("a_v1_task_that_is_not_a_number", set_result("task", [1]), "task.mismatch")
+    d = root / "task-not-a-number"
+    b = Attempt(d, 1)
+    b.result["task"] = [1]
+    b.compare(d / "series.jsonl")
+    code, out, err = run("score", "--series", d / "series.jsonl")
+    expect("s_07_1_a_v1_task_that_is_not_a_number_leaves_a_series_that_scores",
+           code == 1 and "streak: 0 now" in out, f"{code} {out} {err}")
     fault("another_identity_in_the_result", set_result("hyalos_task", "6" * 64),
           "identity.mismatch")
     fault("another_identity_in_the_record", set_record("task", "6" * 64), "identity.mismatch")
@@ -277,20 +292,54 @@ def compare_cases(tmp):
                        ("set", {"set": d / "nowhere"}),
                        ("posts", {"posts": d / "nowhere.json"}),
                        ("time", {"launched": "yesterday"}),
-                       ("zone", {"launched": "2026-12-24T10:00:00"})):
+                       ("zone", {"launched": "2026-12-24T10:00:00"}),
+                       ("identified_before_the_launch", {"identified": "2026-12-24T09:59:00Z"}),
+                       ("result_before_the_launch", {"finished": "2026-12-24T09:00:00Z"})):
         code, _, err = b.compare(d / "series.jsonl", **over)
         expect(f"s_07_1_unreadable_{name}_stops", code == 2 and err.startswith("stop:")
                and "Traceback" not in err and not (d / "series.jsonl").exists(), err)
+    code, _, err = b.compare(d / "series.jsonl", run=d / "nowhere")
+    expect("s_07_1_e2_missing_evidence_says_to_record_it_as_unavailable",
+           code == 2 and "--unavailable" in err, err)
+    code, _, err = b.compare(d / "series.jsonl", result=None)
+    expect("s_07_1_e2_a_result_or_unavailable_is_needed",
+           code == 2 and "--unavailable" in err and not (d / "series.jsonl").exists(), err)
     (d / "series.jsonl").write_text("not json\n")
     code, _, err = b.compare(d / "series.jsonl")
     expect("s_07_1_an_unreadable_series_stops", code == 2 and "Traceback" not in err, err)
+
+    # An attempt whose evidence does not exist keeps its number, and a post with no record stops.
+    d = root / "unavailable"
+    first, second, third = (Attempt(d, n) for n in (1, 2, 3))
+    first.posts = []
+    code, out, err = first.compare(d / "series.jsonl", unavailable="start", result=None,
+                                   show=None, run=None, **{"audit-exit": None})
+    got = rows(d / "series.jsonl")
+    expect("s_07_1_e2_an_attempt_with_no_evidence_is_recorded_under_its_number",
+           code == 1 and len(got) == 1 and got[0]["why"] == ["evidence.start_unavailable"]
+           and got[0]["qualifies"] is False and got[0]["job"] is None
+           and got[0]["delivery"] == "no_effect", f"{code} {got} {err}")
+    code, _, err = second.compare(d / "series.jsonl")
+    expect("s_07_1_e2_the_next_attempt_follows_it", code == 0, err)
+    code, _, err = third.compare(d / "series.jsonl", unavailable="record", run=None,
+                                 **{"audit-exit": None})
+    got = rows(d / "series.jsonl")
+    expect("s_07_1_e2_a_post_with_no_record_stops_the_series",
+           code == 2 and len(got) == 3 and got[-1]["delivery"] == "unexpected" and got[-1]["task"] == third.task
+           and got[-1]["job"] == third.job, f"{code} {got[-1:]} {err}")
+    code, _, err = Attempt(d, 4).compare(d / "series.jsonl")
+    expect("s_07_1_e2_and_holds_it_until_reconciled", code == 2 and "not reconciled" in err, err)
+    code, _, err = first.compare(d / "other.jsonl", unavailable="elsewhere")
+    expect("s_07_1_e2_unavailable_names_what_from_a_list", code == 2 and "Traceback" not in err,
+           err)
 
 
 # --- score -------------------------------------------------------------------------------------
 
 def series_of(root, plan):
     """A series from a plan: one letter an attempt. s succeeds; f is a failed job audited 0; i an
-    inconclusive audit (2); r a refused audit (1); m a missing delivery, reconciled."""
+    inconclusive audit (2); r a refused audit (1); m a missing delivery, reconciled; u an attempt
+    whose evidence does not exist."""
     series = Path(root) / "series.jsonl"
     for n, kind in enumerate(plan, 1):
         a = Attempt(Path(root) / str(n), n)
@@ -302,7 +351,12 @@ def series_of(root, plan):
             a.audit = 1
         elif kind == "m":
             a.posts = []
-        code, _, err = a.compare(series)
+        over = {}
+        if kind == "u":
+            a.posts = []
+            over = {"unavailable": "result", "result": None, "show": None, "run": None,
+                    "audit-exit": None}
+        code, _, err = a.compare(series, **over)
         if kind == "m":
             run("reconcile", "--series", series, "--attempt", n)
         assert code in (0, 1, 2), err
@@ -329,6 +383,9 @@ def score_cases(tmp):
     score("e2_an_inconclusive_audit_resets_it", "s" * 4 + "i" + "s" * 4, False, 4, 4)
     score("a_refused_audit_resets_it", "sssrss", False, 2, 3)
     score("a_missing_delivery_resets_it", "sssmss", False, 2, 3)
+    score("e2_an_attempt_with_no_evidence_resets_it", "sssuss", False, 2, 3)
+    score("another_set_starts_a_new_count", "s" * 10, False, 3, 7,
+          edit=lambda d: [r.update(set_sha256="0" * 64) for r in d[7:]])
     score("a_gap_in_the_attempts_breaks_it", "s" * 10, False, 4, 4, edit=lambda d: d.pop(4))
     score("a_v1_task_used_twice_breaks_it", "s" * 10, False, 4, 4,
           edit=lambda d: d[5].update(task=d[2]["task"]))
@@ -363,6 +420,18 @@ def score_cases(tmp):
     a.compare(d / "series.jsonl")
     code, _, err = run("score", "--series", d / "series.jsonl")
     expect("s_07_1_no_score_while_a_delivery_is_unreconciled", code == 2, err)
+    for name, edit in (("without_its_reasons", lambda r: r.pop("why")),
+                       ("with_a_task_that_is_a_list", lambda r: r.update(task=[1])),
+                       ("with_a_reason_that_is_not_text", lambda r: r.update(why=[1]))):
+        d = Path(tmp) / f"bad-{name}"
+        series = series_of(d, "ss")
+        data = rows(series)
+        edit(data[1])
+        series.write_text("".join(json.dumps(r) + "\n" for r in data))
+        for command in ("score", "publish"):
+            code, _, err = run(command, "--series", series)
+            expect(f"s_07_1_a_row_{name}_stops_{command}", code == 2 and "Traceback" not in err,
+                   err)
     code, _, err = run("score", "--series", Path(tmp) / "none.jsonl")
     expect("s_07_1_an_empty_series_has_no_score", code == 2, err)
     series = series_of(Path(tmp) / "published", "sfs")
@@ -390,7 +459,8 @@ same = hashlib.sha256(record.read_bytes()).hexdigest() == (here / "original").re
 if mode == "touch":
     original = Path((here / "original-path").read_text().strip())
     original.write_text(original.read_text() + " ")
-sys.exit({"honest": 0 if same else 1, "accepts": 0, "inconclusive": 2, "touch": 1}[mode])
+sys.exit({"honest": 0 if same else 1, "accepts": 0, "inconclusive": 2, "touch": 0 if same else 1,
+          "refuses": 1}[mode])
 """
 
 
@@ -416,8 +486,8 @@ def altered_cases(tmp):
     (tools / "mode").write_text("honest")
     code, out, err = run(*args, env=dict(os.environ, HYALOS_TRIALS_PROBE="1"))
     expect("s_07_1_e3_an_altered_copy_is_refused_and_the_original_kept",
-           code == 0 and "verifier exit 1; original unchanged" in out and a.digest() == before,
-           out + err)
+           code == 0 and "unaltered copy: verifier exit 0; altered copy: verifier exit 1; "
+           "original unchanged" in out and a.digest() == before, out + err)
     expect("s_07_1_e3_the_copy_keeps_its_sidecars", (tools / "sidecars").read_text() == "True",
            (tools / "sidecars").read_text())
     expect("s_07_1_e3_the_verifier_runs_in_a_clean_environment",
@@ -425,14 +495,59 @@ def altered_cases(tmp):
            and "HYALOS_TRIALS_PROBE" not in (tools / "env").read_text(), (tools / "env").read_text())
     for mode, name in (("accepts", "a_verifier_that_accepts_the_copy_fails_the_check"),
                        ("inconclusive", "an_inconclusive_verifier_fails_it"),
-                       ("touch", "a_changed_original_fails_it")):
+                       ("touch", "a_changed_original_fails_it"),
+                       ("refuses", "a_verifier_that_refuses_the_unaltered_copy_too_fails_it")):
         (tools / "mode").write_text(mode)
         code, out, err = run(*args)
         expect(f"s_07_1_e3_{name}", code == 1, out + err)
+    (tools / "mode").write_text("honest")
+    for name, path in (("missing", tools / "nowhere"), ("not_runnable", tools / "original")):
+        code, _, err = run(*args[:4], path, *args[5:])
+        expect(f"s_07_1_e3_a_verifier_{name}_stops", code == 2 and "Traceback" not in err, err)
+    for name, value in (("empty", []), ("a_map", {"0": "00"}), ("text", "00"),
+                        ("not_hex", ["zz"])):
+        b = Attempt(d / f"bad-{name}", 1)
+        b.record["inputs_hex"] = value
+        b.write_record()
+        code, _, err = run(*args[:2], b.run, *args[3:])
+        expect(f"s_07_1_e3_a_record_whose_inputs_are_{name}_stops",
+               code == 2 and "Traceback" not in err, err)
     args[4] = "hyalos-verify"
     code, _, err = run(*args, cwd=tools)
     expect("s_07_1_e3_the_verifier_is_named_by_an_absolute_path", code == 2 and "absolute" in err,
            err)
+
+
+# --- bounds ------------------------------------------------------------------------------------
+
+def bounds_cases(tmp):
+    d = Path(tmp)
+    contract = json.dumps({"code": 2, "accepts": {"records": 3, "record_bytes": 10,
+                                                  "bytes": 20}}).encode()
+    (d / "contract").write_bytes(contract)
+    code_records = [b"sdk", b"script"]
+
+    def bounds(name, records, want, raw=None, contract_path=None):
+        path = d / f"{name}.input"
+        path.write_bytes(raw if raw is not None else frame(records))
+        code, out, err = run("bounds", "--inputs", path, "--contract",
+                             contract_path or d / "contract")
+        expect(f"s_07_1_e1_bounds_{name}", code == want and "Traceback" not in err,
+               f"{code} {out} {err}")
+
+    bounds("at_every_limit_is_inside", [contract] + code_records + [b"a" * 10, b"b" * 9, b"c"], 0)
+    bounds("no_data_is_inside", [contract] + code_records, 0)
+    bounds("a_record_too_many", [contract] + code_records + [b"a", b"b", b"c", b"d"], 1)
+    bounds("a_record_too_long", [contract] + code_records + [b"a" * 11], 1)
+    bounds("too_many_bytes", [contract] + code_records + [b"a" * 10, b"b" * 10, b"c"], 1)
+    bounds("a_code_record_over_its_cap", [contract, b"s" * 16_385, b"script"], 1)
+    bounds("too_few_code_records", [contract, b"sdk"], 1)
+    bounds("another_contract_first", [b"{}"] + code_records, 1)
+    bounds("a_trailing_byte", [], 1, raw=frame([contract] + code_records) + b"\0")
+    (d / "no-accepts").write_text("{}")
+    bounds("a_contract_without_limits_stops", [b"{}"] + code_records, 2,
+           contract_path=d / "no-accepts")
+    bounds("an_unreadable_contract_stops", [contract], 2, contract_path=d / "nowhere")
 
 
 # --- the formatter -----------------------------------------------------------------------------
@@ -454,7 +569,7 @@ def formatter_matches_discord_rs():
 
 def main():
     formatter_matches_discord_rs()
-    for cases in (compare_cases, score_cases, altered_cases):
+    for cases in (compare_cases, score_cases, altered_cases, bounds_cases):
         with tempfile.TemporaryDirectory() as tmp:
             cases(tmp)
     if FAILED:

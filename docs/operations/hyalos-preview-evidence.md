@@ -29,7 +29,16 @@ Keep the series file private: it holds receipts and paths. `trials.py` writes it
 
 1. Run `readiness.py check` with the head of your last recorded change ([hyalos-tasks.md](hyalos-tasks.md#check-that-it-is-ready)). It covers the set, the settings, the model credential's pin, the webhook, the ledger and the canary's state. Ask the customer whether `canary status` reads `fresh`: a pass older than 24 hours is stale.
 2. Check that the public log answers (`rekor.sigstore.dev`) and that OSV and the model provider answer. An outage is an attempt that fails, not a reason to skip a number.
-3. Look at the test destination and note its newest post. That is your checkpoint before the launch.
+3. Check that today's public data still fits the contract's bounds. Fetch the four package lines afresh, into a path that does not exist yet ([hyalos-tasks.md](hyalos-tasks.md#7-run-it), step 1), then compare the result with the contract's `accepts` limits:
+
+   ```
+   hyalos os fetch <set>/tasks/advisories/packages <fresh> <set>/tasks/advisories/contract \
+     <set>/tasks/advisories/sdk.py <set>/tasks/advisories/script.py --guest <set>/guest/micropython.wasm
+   python3 -I preview/trials.py bounds --inputs <fresh> --contract <set>/tasks/advisories/contract
+   ```
+
+   The fetch writes no event. `bounds` prints the data records' count, the largest and the total against the limits, and exits 0 only when they are inside, as the monitor checks them. Outside, the run would fail its input limit. Launch anyway and the attempt fails under its own number. Delete `<fresh>` afterwards.
+4. Look at the test destination and note its newest post. That is your checkpoint before the launch.
 
 ## Run one attempt
 
@@ -72,13 +81,15 @@ It checks, and records:
 - the post: exactly one, whose id is the record's receipt and whose content is the message Discord's formatter makes of the record's body (`hyalos-os/connect/src/discord.rs`);
 - the customer's audit: exit 0.
 
-It prints the attempt's public row and appends it to the series. A failed attempt is recorded like any other.
+It also checks the v1 task: `os show`'s first line names the same one as the result. It prints the attempt's public row and appends it to the series. A failed attempt is recorded like any other.
+
+**An attempt with no evidence.** A start that was refused, an outage before the job, or a job that wrote no record still has its number. Record it with `--unavailable start`, `result`, `show`, `record`, `guest`, `inputs` or `audit`, whichever is missing, in place of the evidence you do not have. Pass `--result` and `--show` too if they exist, so the row keeps the v1 task and job, and always pass `--posts`. The row does not count. If anything was posted, it is a post with no record to match, and the series stops until you reconcile it. Do not leave the attempt out: a missing number would hide the failure.
 
 | Exit | Means |
 |---|---|
 | 0 | The attempt counts |
 | 1 | It does not: the row's last column names each reason, such as `job.not_succeeded` or `audit.inconclusive` |
-| 2 | Stop. The delivery was missing, doubled, to another id, altered, or came from a run that should have posted nothing. Or the attempt number is out of order, or some evidence could not be read |
+| 2 | Stop. The delivery was missing, doubled, to another id, altered, or came from a run that should have posted nothing or has no record. Or the attempt number is out of order, or something given could not be read, and nothing was recorded: for evidence that does not exist, use `--unavailable` |
 
 **After a stop on delivery.** Do not resend anything, and start no other attempt. Look at the destination and work out what was posted and by which run. Then record that you have:
 
@@ -98,11 +109,12 @@ python3 -I preview/trials.py publish --series series.jsonl
 `score` prints the streak now and at most, M1 for each client, and whether M2 is met. Exit 0 only when ten consecutive attempts count.
 
 - A failed job breaks the streak even when its record passes the audit.
-- So does a refused (1) or inconclusive (2) audit, a gap in the attempt numbers, or a v1 task, job, receipt or record that appears twice anywhere in the series.
+- So does a refused (1) or inconclusive (2) audit, an attempt with no evidence, a gap in the attempt numbers, or a v1 task, job, receipt or record that appears twice anywhere in the series.
+- Each row keeps a digest of the set's contract, SDK, script and the trusted guest. A change starts the count again, as a change of candidate, environment or client does.
 - The same hyalOS task identity may recur: it is the same task with the same inputs.
 - **M1** passes only if every measured launch reached all three identifiers in under 600 seconds. An unmeasured launch rules out a blanket pass.
 
-`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no identifier. That is what to publish.
+`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no handoff identifier. That is what to publish.
 
 ## Check that an altered copy is refused
 
@@ -113,7 +125,7 @@ python3 -I preview/trials.py altered --run "$RUN" --verifier <absolute path to h
   --links <links> --operator-public operator.pub --notary-public notary.pub --guest <trusted guest>
 ```
 
-It copies the record and its sidecars and changes one hex digit of the copy's first input. Then it runs the verifier on the copy with `PATH=/usr/bin:/bin` as its whole environment. It exits 0 only if the verifier refused the copy (1) and the original's SHA-256 is unchanged. An inconclusive 2 is neither.
+It makes two copies of the record and its sidecars, and changes one hex digit of the second copy's first input. Then it runs the verifier on each, with `PATH=/usr/bin:/bin` as its whole environment. It exits 0 only if the verifier passed the unaltered copy (0), refused the altered one (1), and the original's SHA-256 is unchanged. The unaltered copy shows the keys, links and guest are right, so the refusal is the change's. An inconclusive 2 is neither.
 
 ## Return to an earlier install
 
@@ -131,19 +143,27 @@ What can go back depends on the event versions the earlier engine reads. The cur
    - Back it up with the current engine: `hyalos log backup <archive> --expect-head <head>`.
    - Keep the current engine's binary beside the archive. It is the one that reads every event in it.
    - Record both files' SHA-256.
-3. **Try the earlier engine on a copy**, in a private directory of your own:
-   - restore the archive with `hyalos log restore` as in [keys-and-recovery.md](keys-and-recovery.md#move-to-another-machine);
-   - put a copy of `engine.key` beside it (mode 0600, in a directory of mode 0700) and run `hyalos init`, which checks the key against the log;
-   - then, with the earlier engine, run `hyalos log verify --expect-head <head>` and `hyalos tasks`.
-   - If `hyalos tasks` lists every task, the earlier engine can carry on this log. If it refuses `this build reads up to version 25`, it cannot.
-4. **If it cannot**, nothing is restored over the live log. The earlier install's own backup from before the change (item 3 of [the upgrade](hyalos-tasks.md#upgrade-an-existing-install)) is what it can read. Check that backup in isolation, the same way, with the earlier engine and its own head. Record the gap: the events after that head are in the archive only, readable only by the retained current binary. Going back then means leaving those events behind. Stay on the current install unless you accept that, and say so in your evidence.
+3. **Try the earlier engine on a copy.** Make a private directory of your own, and point every command at it, never at the live directories:
+
+   ```
+   umask 077; mkdir -p ~/return/config ~/return/data
+   export HYALOS_CONFIG_DIR=~/return/config HYALOS_DATA_DIR=~/return/data
+   cp -p <config>/engine.key ~/return/config/
+   current-hyalos log restore <archive> --public-key-file <config>/engine.pub --expect-head <head>
+   earlier-hyalos init
+   earlier-hyalos log verify --expect-head <head>
+   earlier-hyalos tasks
+   ```
+
+   `current-hyalos` is the binary you kept beside the archive, and `earlier-hyalos` the earlier install's. The two variables take absolute paths, which `~` gives. `init` checks the key against the restored log. If `tasks` lists every task, the earlier engine can carry on this log. If it refuses `this build reads up to version 25`, it cannot.
+4. **If it cannot**, nothing is restored over the live log. The earlier install's own backup from before the change (item 3 of [the upgrade](hyalos-tasks.md#upgrade-an-existing-install)) is what it can read. Check that backup in isolation, the same way, in a second empty directory with both variables pointing at it: restore it with the earlier engine at its own head, then `init`, `log verify --expect-head` and `tasks`. Record the gap: the events after that head are in the archive only, readable only by the retained current binary. Going back then means leaving those events behind. Stay on the current install unless you accept that, and say so in your evidence.
 5. **Before any switch**, repeat the checks of [an upgrade](hyalos-tasks.md#upgrade-an-existing-install) (`readiness.py upgrade`):
    - the head;
    - the keys, backed up apart from the log;
    - the ledger, which stays the current one: `readiness.py chain compare` against your last inventory;
    - and one coding job on a disposable test issue ([getting-started.md](getting-started.md)).
    The ledger is never rolled back: there is one live chain.
-6. Delete the private copies, and the copy of `engine.key` with them.
+6. Unset `HYALOS_CONFIG_DIR` and `HYALOS_DATA_DIR`, and delete the private directories, and the copy of `engine.key` with them.
 
 ## What was shown
 
@@ -152,7 +172,8 @@ On the project's test host, December 24, 2026:
 - **The comparisons, on real evidence.** `compare` was run on three earlier real runs of the advisories task.
   - Two successes (v1 tasks 170 and 180, jobs 171 and 181): every comparison held, against the committed contract, SDK and script and the checked-in guest. The posts were not checked at the destination, so their delivery stayed unproven.
   - One failed job (v1 task 165, job 166, `os.monitor_failed`): its record passes the customer's audit with exit 0, and `compare` counts it out with `job.not_succeeded`.
-- **The altered-copy check.** On record 171, the customer's verifier refused the copy (exit 1), and the original was unchanged.
+- **The bounds.** Run 171's inputs are exactly at the contract's limits: 17 data records of at most 17, the largest 142 bytes of at most 142, 1,822 bytes of at most 1,822. A new advisory for any of the four packages puts a fresh fetch outside them, which the `bounds` step before an attempt shows.
+- **The altered-copy check.** On record 171, the customer's verifier passed the unaltered copy (exit 0), refused the altered one (exit 1), and the original was unchanged.
 - **The way back, on fixtures.** Logs were written under a fixture key: three tasks by the earlier engine, then two by the current engine at version 27.
   - v0.1.10 verified a copy of the later log at its head and listed all five tasks.
   - v0.1.9 passed `log verify` on that copy, but `hyalos tasks` refused: `event 4: event schema version 27 was written by a newer Hyalos; this build reads up to version 25`.
