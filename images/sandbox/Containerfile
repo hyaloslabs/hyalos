@@ -28,21 +28,28 @@ RUN printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/20261027
     && apt-get -o Acquire::Retries=5 -o Acquire::Check-Valid-Until=false update \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
-COPY images/sandbox/etc/git/gitconfig /etc/gitconfig
+# Every file the job's account reads is given its mode, since COPY keeps the checkout's, and a
+# repository cloned under `umask 077` would give 0600 (#662).
+COPY --chmod=0644 images/sandbox/etc/git/gitconfig /etc/gitconfig
 
 # The harnesses and SDKs, pinned exactly with every dependency in the lockfile.
 WORKDIR /opt/hyalos/harness
-COPY images/sandbox/harness/package.json images/sandbox/harness/package-lock.json ./
+COPY --chmod=0644 images/sandbox/harness/package.json images/sandbox/harness/package-lock.json ./
 # npm installs the musl builds next to the glibc ones; this image is glibc, so they are dead weight.
 RUN npm ci --omit=dev --no-audit --no-fund \
  && rm -rf node_modules/@anthropic-ai/*-musl \
  && npm cache clean --force
 
 COPY --from=tools /src/target/release/hyalos-forward /src/target/release/hyalos-submit /src/target/release/hyalos-pr /src/target/release/hyalos-handle /usr/local/bin/
-COPY images/sandbox/etc/codex/config.toml /etc/hyalos/codex/config.toml
-COPY images/sandbox/etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.json
+COPY --chmod=0644 images/sandbox/etc/codex/config.toml /etc/hyalos/codex/config.toml
+COPY --chmod=0644 images/sandbox/etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.json
 # Where a job's skills are mounted read-only (ADR-0089); empty in the image.
 RUN mkdir -p /opt/hyalos/skills
+# The build fails unless the job's account (uid 65534) can read what it is given (#662).
+RUN setpriv --reuid=65534 --regid=65534 --clear-groups sh -c 'git config --system --list >/dev/null \
+    && cat /etc/hyalos/codex/config.toml /etc/claude-code/managed-settings.json \
+        /opt/hyalos/harness/package.json >/dev/null \
+    && test -r /opt/hyalos/skills && test -x /opt/hyalos/skills'
 
 # Every setting ADR-0016 lists, so a harness started here makes no call but its model's.
 # The keys are placeholders: the broker drops them and adds the real one. $HOME and $CODEX_HOME
@@ -82,6 +89,6 @@ RUN apt-get -o Acquire::http::Proxy=false -o Acquire::Retries=5 -o Acquire::Chec
     && apt-get -o Acquire::http::Proxy=false -o Acquire::Retries=5 install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=tools /src/target/release/hyalos-dns-log /usr/local/bin/
-COPY images/sandbox/test/ /opt/hyalos/harness/test/
+COPY --chmod=0755 images/sandbox/test/ /opt/hyalos/harness/test/
 # The test authority for allowed.hyalos.test; its key was discarded when it was made.
-COPY crates/sandbox-tools/tests/fixtures/tls/ca.pem /opt/hyalos/harness/test/ca.pem
+COPY --chmod=0644 crates/sandbox-tools/tests/fixtures/tls/ca.pem /opt/hyalos/harness/test/ca.pem

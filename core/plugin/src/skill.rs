@@ -243,17 +243,26 @@ impl Skill {
 
     /// Writes the files under `dir`, which must not exist yet, readable by anyone and writable by
     /// no one, so the unprivileged user a sandbox runs as can read them and nothing can change them.
+    /// Its directories are `0755`, so that user can open them and the engine can remove them. Every
+    /// mode is set exactly, since one given when a file or directory is made is narrowed by the
+    /// umask of the shell that started the engine (#662).
     pub fn write_to(&self, dir: &Path) -> Result<(), SkillError> {
+        let set = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                .map_err(|_| SkillError::Write)
+        };
         fs::create_dir(dir).map_err(|_| SkillError::Write)?;
+        set(dir, 0o755)?;
         for (path, file) in &self.files {
             let target = dir.join(path);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|_| SkillError::Write)?;
+                for made in parent.ancestors().take_while(|a| *a != dir) {
+                    set(made, 0o755)?;
+                }
             }
             fs::write(&target, &file.bytes).map_err(|_| SkillError::Write)?;
-            let mode = if file.executable { 0o555 } else { 0o444 };
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode))
-                .map_err(|_| SkillError::Write)?;
+            set(&target, if file.executable { 0o555 } else { 0o444 })?;
         }
         Ok(())
     }
@@ -816,6 +825,57 @@ mod tests {
         );
         let _ = make_writable(&root);
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// In the child `passes_under_umask_077` starts, checks that the umask really is 077: a file
+    /// made with mode 0666 comes out 0600.
+    fn umask_is_077_in_child(dir: &Path) {
+        if std::env::var_os("HYALOS_TEST_UMASK_077").is_some() {
+            let probe = dir.join("umask-probe");
+            fs::write(&probe, b"").unwrap();
+            let mode = fs::metadata(&probe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the child's umask is not 077");
+            fs::remove_file(probe).unwrap();
+        }
+    }
+
+    /// Runs this binary's test `name` again in a child whose umask is 077, and checks that it ran
+    /// and passed (#662).
+    fn passes_under_umask_077(name: &str) {
+        let out = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env("HYALOS_TEST_UMASK_077", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn written_directories_are_open_to_anyone() {
+        let root = scratch("dirs");
+        umask_is_077_in_child(&root);
+        let skill = Skill::read(&skill_dir(&root)).unwrap();
+        let out = root.join("out");
+        skill.write_to(&out).unwrap();
+        let mode = |p: &str| fs::metadata(out.join(p)).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(""), 0o755);
+        assert_eq!(mode("scripts"), 0o755);
+        assert_eq!(mode("SKILL.md"), 0o444);
+        assert_eq!(mode("scripts/extract.sh"), 0o555);
+        let _ = make_writable(&root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_skill_written_under_umask_077_is_readable_by_the_sandbox() {
+        passes_under_umask_077("skill::tests::written_directories_are_open_to_anyone");
     }
 
     #[test]
