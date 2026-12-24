@@ -166,8 +166,7 @@ impl MicroVmSubstrate {
         let id = self.image_id(image)?;
         let id = id.trim_start_matches("sha256:");
         let key = self.init_key()?;
-        let name = format!("{}-{key}-{DISK_MAKING}.ext4", &id[..id.len().min(32)]);
-        let disk = self.config.cache_dir.join(name);
+        let disk = self.config.cache_dir.join(job_disk_name(id, &key));
         if disk.is_file() {
             return Ok(disk);
         }
@@ -368,10 +367,7 @@ impl MicroVmSubstrate {
 
     fn probe_disk(&self) -> Result<PathBuf, String> {
         let key = self.init_key()?;
-        let disk = self
-            .config
-            .cache_dir
-            .join(format!("probe-{key}-{DISK_MAKING}.ext4"));
+        let disk = self.config.cache_dir.join(probe_disk_name(&key));
         if disk.is_file() {
             return Ok(disk);
         }
@@ -584,6 +580,16 @@ fn add_guest_files(root: &Path, init: &Path) -> Result<(), String> {
     std::fs::write(&hosts, "127.0.0.1\tlocalhost\n::1\tlocalhost\n")
         .map_err(|e| format!("/etc/hosts: {e}"))?;
     set_mode(&hosts, 0o644)
+}
+
+/// The name the job disk for the image `id` is kept under, made with the init whose key is `key`.
+fn job_disk_name(id: &str, key: &str) -> String {
+    format!("{}-{key}-{DISK_MAKING}.ext4", &id[..id.len().min(32)])
+}
+
+/// The name the readiness probe's disk is kept under, made with the init whose key is `key`.
+fn probe_disk_name(key: &str) -> String {
+    format!("probe-{key}-{DISK_MAKING}.ext4")
 }
 
 /// Removes from `cache_dir` each kept disk that this engine would never open again: a regular file
@@ -980,10 +986,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("dir.ext4")).unwrap();
         std::fs::create_dir_all(dir.join(".build-1")).unwrap();
         let key = "0123456789abcdef";
+        // The names the driver itself gives, so a change to them that pruning would not keep fails.
         let kept = [
-            format!("aaaa-{key}-{DISK_MAKING}.ext4"),
-            format!("bbbb-{key}-{DISK_MAKING}.ext4"),
-            format!("probe-{key}-{DISK_MAKING}.ext4"),
+            job_disk_name(&"a".repeat(64), key),
+            job_disk_name("bbbb", key),
+            probe_disk_name(key),
             "notes.txt".to_string(),
         ];
         let stale = [
