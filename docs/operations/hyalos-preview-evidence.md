@@ -151,12 +151,12 @@ What can go back depends on the event versions the earlier engine reads. The cur
    cp -p <config>/engine.key ~/return/config/
    current-hyalos log restore <archive> --public-key-file <config>/engine.pub --expect-head <head>
    earlier-hyalos init
-   earlier-hyalos log verify --expect-head <head>
+   earlier-hyalos log verify --expect-head <head> --operator-key-file <config>/operator.pub
    earlier-hyalos tasks
    ```
 
-   `current-hyalos` is the binary you kept beside the archive, and `earlier-hyalos` the earlier install's. The two variables take absolute paths, which `~` gives. `init` checks the key against the restored log. If `tasks` lists every task, the earlier engine can carry on this log. If it refuses `this build reads up to version 25`, it cannot.
-4. **If it cannot**, nothing is restored over the live log. The earlier install's own backup from before the change (item 3 of [the upgrade](hyalos-tasks.md#upgrade-an-existing-install)) is what it can read. Check that backup in isolation, the same way, in a second empty directory with both variables pointing at it: restore it with the earlier engine at its own head, then `init`, `log verify --expect-head` and `tasks`. Record the gap: the events after that head are in the archive only, readable only by the retained current binary. Going back then means leaving those events behind. Stay on the current install unless you accept that, and say so in your evidence.
+   `current-hyalos` is the binary you kept beside the archive, and `earlier-hyalos` the earlier install's. The two variables take absolute paths, which `~` gives. `init` checks the key against the restored log. `log verify` checks the operator's signature on every decision in it (the programs you signed, policies, holds) and fails on a signed decision with no operator key, so it is given yours. If `tasks` lists every task, the earlier engine can carry on this log. If it refuses `this build reads up to version 25`, it cannot.
+4. **If it cannot**, nothing is restored over the live log. The earlier install's own backup from before the change (item 3 of [the upgrade](hyalos-tasks.md#upgrade-an-existing-install)) is what it can read. Check that backup in isolation, the same way, in a second empty directory with both variables pointing at it: restore it with the earlier engine at its own head, then `init`, `log verify --expect-head <its head> --operator-key-file <config>/operator.pub` and `tasks`. Record the gap: the events after that head are in the archive only, readable only by the retained current binary. Going back then means leaving those events behind. Stay on the current install unless you accept that, and say so in your evidence.
 5. **Before any switch**, repeat the checks of [an upgrade](hyalos-tasks.md#upgrade-an-existing-install) (`readiness.py upgrade`):
    - the head;
    - the keys, backed up apart from the log;

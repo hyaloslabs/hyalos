@@ -76,5 +76,6 @@ bot1 is the project's test host. Its install is v0.1.10, the customer's verifier
 
 - `hyalos log verify` passes on a log the earlier engine cannot open; only a command that opens the engine, such as `hyalos tasks`, shows it (as Slice 3 found).
 - The advisories contract's `accepts` limits are exactly run 171's inputs (17 records, 142 bytes the largest, 1,822 in all). A new advisory for any of the four packages takes a fresh fetch outside them, and every run then fails its input limit until the contract is measured again. The `bounds` step before each attempt shows it.
+- The fixture logs held no signed decision, so `log verify` passed there without an operator key. A real log holds them, and `log verify` fails on one with no key, so the guide passes `--operator-key-file` to each verify in a private copy (found in review).
 - On a host whose umask is 002, a hand-written `engine.pub` is group-writable and the engine refuses to trust it. The rehearsal sets `umask 022`.
 - Slice 8: link `docs/operations/hyalos-preview-evidence.md`; the M1 and M2 rows come from `trials.py publish` and `score`.
