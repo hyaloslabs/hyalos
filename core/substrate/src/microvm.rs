@@ -40,6 +40,9 @@ const PROTOCOL: &str = "1";
 
 /// Where the init is on the job's disk, and what the kernel is told to run.
 const INIT_IN_GUEST: &str = ".hyalos/init";
+/// Part of every kept disk's name, raised when how a disk is made changes, so a disk made the old way
+/// is never reused. `m2`: every mode set by the engine, not the umask (#662).
+const DISK_MAKING: &str = "m2";
 const BOOT_ARGS: &str = "console=ttyS0 quiet loglevel=1 reboot=k panic=1 pci=off nomodule ro root=/dev/vda rootfstype=ext4 init=/.hyalos/init";
 /// Memory the guest's kernel and init need beyond what the job may use.
 const GUEST_OVERHEAD_MIB: u64 = 128;
@@ -162,7 +165,11 @@ impl MicroVmSubstrate {
     fn disk_for(&self, image: &str) -> Result<PathBuf, String> {
         let id = self.image_id(image)?;
         let id = id.trim_start_matches("sha256:");
-        let name = format!("{}-{}.ext4", &id[..id.len().min(32)], self.init_key()?);
+        let name = format!(
+            "{}-{}-{DISK_MAKING}.ext4",
+            &id[..id.len().min(32)],
+            self.init_key()?
+        );
         let disk = self.config.cache_dir.join(name);
         if disk.is_file() {
             return Ok(disk);
@@ -197,21 +204,7 @@ impl MicroVmSubstrate {
         let exported = self.export(&container, &root);
         let _ = self.runtime_out(&["rm", "--force", &container]);
         exported?;
-        // The program's mount points, and what the init and the sandbox expect to find.
-        for dir in ["proc", "sys", "dev", "tmp", "run", "etc", ".hyalos"] {
-            std::fs::create_dir_all(root.join(dir)).map_err(|e| format!("{dir}: {e}"))?;
-        }
-        let init = root.join(INIT_IN_GUEST);
-        std::fs::copy(&self.config.init, &init).map_err(|e| format!("copy the init: {e}"))?;
-        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("the init: {e}"))?;
-        // A container runtime writes this at run time; a VM has only its disk.
-        let _ = std::fs::remove_file(root.join("etc/hosts"));
-        std::fs::write(
-            root.join("etc/hosts"),
-            "127.0.0.1\tlocalhost\n::1\tlocalhost\n",
-        )
-        .map_err(|e| format!("/etc/hosts: {e}"))?;
+        add_guest_files(&root, &self.config.init)?;
         // Everything readable by the operator, so mke2fs can copy it.
         make_removable(&root)?;
         let bytes = tree_size(&root);
@@ -246,24 +239,12 @@ impl MicroVmSubstrate {
             .spawn()
             .map_err(|e| format!("export: {e}"))?;
         let stream = export.stdout.take().ok_or("export: no output")?;
-        let tar = Command::new("tar")
-            .arg("-x")
-            .arg("-C")
-            .arg(root)
-            .args(["--no-same-owner", "--exclude=dev/*", "--exclude=./dev/*"])
-            .stdin(Stdio::from(stream))
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("tar: {e}"))?;
+        let unpacked = unpack(Stdio::from(stream), root);
         let exported = export.wait().map_err(|e| format!("export: {e}"))?;
         if !exported.success() {
             return Err(format!("{} could not export the image", self.runtime));
         }
-        if !tar.status.success() {
-            return Err(format!("tar: {}", first_line(&tar.stderr)));
-        }
-        Ok(())
+        unpacked
     }
 
     /// Boots a VM and runs `argv` in it; an empty `argv` is the readiness probe.
@@ -389,18 +370,15 @@ impl MicroVmSubstrate {
         let disk = self
             .config
             .cache_dir
-            .join(format!("probe-{}.ext4", self.init_key()?));
+            .join(format!("probe-{}-{DISK_MAKING}.ext4", self.init_key()?));
         if disk.is_file() {
             return Ok(disk);
         }
         let build = self.config.cache_dir.join(format!(".build-{}", unique()));
         let root = build.join("root");
         let made = (|| {
-            for dir in ["proc", "sys", "dev", "tmp", "run", ".hyalos"] {
-                std::fs::create_dir_all(root.join(dir)).map_err(|e| e.to_string())?;
-            }
-            std::fs::copy(&self.config.init, root.join(INIT_IN_GUEST))
-                .map_err(|e| format!("copy the init: {e}"))?;
+            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            add_guest_files(&root, &self.config.init)?;
             let partial = build.join("disk.ext4");
             self.mkfs(&[], &root, &partial, "16M")?;
             std::fs::rename(&partial, &disk).map_err(|e| e.to_string())
@@ -552,6 +530,62 @@ fn find_mke2fs() -> Option<PathBuf> {
         .into_iter()
         .map(PathBuf::from)
         .find(|p| p.is_file())
+}
+
+/// Unpacks the tar stream `stream` into `root`, without the device nodes. Each file keeps the mode
+/// the image gave it: `--preserve-permissions`, since tar run by anyone but root narrows every mode
+/// by the umask, and a disk made under `umask 077` would be one the job's account cannot read and
+/// that later jobs reuse (#662).
+fn unpack(stream: Stdio, root: &Path) -> Result<(), String> {
+    let tar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "--no-same-owner",
+            "--preserve-permissions",
+            "--exclude=dev/*",
+            "--exclude=./dev/*",
+        ])
+        .stdin(stream)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    if !tar.status.success() {
+        return Err(format!("tar: {}", first_line(&tar.stderr)));
+    }
+    Ok(())
+}
+
+/// Adds to the image's tree at `root` the program's mount points, the init from `init` and
+/// `/etc/hosts`. Each is given its mode, so the shell's umask never decides what the guest can read
+/// (#662). A mount point the image already has keeps the image's mode. `root` itself, the disk's
+/// `/`, is `0755`: mke2fs copies its mode.
+fn add_guest_files(root: &Path, init: &Path) -> Result<(), String> {
+    set_mode(root, 0o755)?;
+    for dir in ["proc", "sys", "dev", "tmp", "run", "etc", ".hyalos"] {
+        let path = root.join(dir);
+        if !path.is_dir() {
+            std::fs::create_dir_all(&path).map_err(|e| format!("{dir}: {e}"))?;
+            set_mode(&path, 0o755)?;
+        }
+    }
+    let guest_init = root.join(INIT_IN_GUEST);
+    std::fs::copy(init, &guest_init).map_err(|e| format!("copy the init: {e}"))?;
+    set_mode(&guest_init, 0o755)?;
+    // A container runtime writes this at run time; a VM has only its disk.
+    let hosts = root.join("etc/hosts");
+    let _ = std::fs::remove_file(&hosts);
+    std::fs::write(&hosts, "127.0.0.1\tlocalhost\n::1\tlocalhost\n")
+        .map_err(|e| format!("/etc/hosts: {e}"))?;
+    set_mode(&hosts, 0o644)
+}
+
+/// Sets `path`'s mode exactly; a mode given when a file is made is narrowed by the umask.
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Gives the operator read and write on everything under `root`, and search on directories.
@@ -819,5 +853,100 @@ mod tests {
         assert_eq!(d.isolation(), Isolation::MicroVm);
         assert_eq!(d.recorded_as().as_str(), "microvm.firecracker");
         assert!(d.available().is_err());
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    /// In the child `passes_under_umask_077` starts, checks that the umask really is 077: a file
+    /// made with mode 0666 comes out 0600.
+    fn umask_is_077_in_child(dir: &Path) {
+        if std::env::var_os("HYALOS_TEST_UMASK_077").is_some() {
+            let probe = dir.join("umask-probe");
+            std::fs::write(&probe, b"").unwrap();
+            assert_eq!(mode(&probe), 0o600, "the child's umask is not 077");
+            std::fs::remove_file(probe).unwrap();
+        }
+    }
+
+    /// Runs this binary's test `name` again in a child whose umask is 077, and checks that it ran
+    /// and passed (#662).
+    fn passes_under_umask_077(name: &str) {
+        let out = Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env("HYALOS_TEST_UMASK_077", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_disk_tree_keeps_the_image_modes_and_sets_its_own() {
+        let dir = std::env::temp_dir().join(format!("hyalos-microvm-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (image, root, init) = (dir.join("image"), dir.join("root"), dir.join("init"));
+        std::fs::create_dir_all(image.join("etc")).unwrap();
+        std::fs::create_dir_all(image.join("tmp")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        umask_is_077_in_child(&dir);
+        std::fs::write(image.join("etc/gitconfig"), "[safe]\n").unwrap();
+        std::fs::write(&init, b"init").unwrap();
+        for (path, m) in [
+            (&image, 0o700),
+            (&image.join("etc"), 0o755),
+            (&image.join("etc/gitconfig"), 0o644),
+            (&image.join("tmp"), 0o1777),
+            (&init, 0o700),
+        ] {
+            set_mode(path, m).unwrap();
+        }
+        // The image's filesystem, as the runtime's `export` streams it.
+        let mut tar = Command::new("tar")
+            .arg("-c")
+            .arg("-C")
+            .arg(&image)
+            .arg(".")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stream = tar.stdout.take().unwrap();
+        unpack(Stdio::from(stream), &root).unwrap();
+        assert!(tar.wait().unwrap().success());
+        add_guest_files(&root, &init).unwrap();
+        for (path, want) in [
+            ("", 0o755),
+            ("etc", 0o755),
+            ("etc/gitconfig", 0o644),
+            ("tmp", 0o1777),
+            ("proc", 0o755),
+            ("sys", 0o755),
+            ("run", 0o755),
+            (".hyalos", 0o755),
+            (INIT_IN_GUEST, 0o755),
+            ("etc/hosts", 0o644),
+        ] {
+            assert_eq!(mode(&root.join(path)), want, "/{path}");
+        }
+        let _ = make_removable(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_disk_made_under_umask_077_is_readable_by_the_guest() {
+        passes_under_umask_077(
+            "microvm::tests::the_disk_tree_keeps_the_image_modes_and_sets_its_own",
+        );
     }
 }

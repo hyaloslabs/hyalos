@@ -36,7 +36,7 @@ umask 022
 set -o noclobber
 ```
 
-Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. A stricter value for the whole shell stops coding jobs: the sandbox image, a microVM's disk and a job's skills are made from files with these modes, and the job runs as another account. So only the commands that write a credential use `umask 077`, as shown. The other files are private by their directory. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept.
+Many systems' default lets your group change the files you make, and the checks refuse a setting or a record that anyone else can change. The engine and the sandbox image set the modes of a microVM's disk, a job's skills and the image's settings themselves, so the shell's `umask` no longer decides what a job can read ([#662](https://github.com/hyaloslabs/hyalos/issues/662)). A stricter value for the whole shell can still stop a step here whose files another account reads, so only the commands that write a credential use `umask 077`, as shown. The other files are private by their directory. `noclobber` makes `>` refuse to write over a file that is there, so no command here can empty a record you kept.
 
 ## 1. Build the install
 
@@ -78,7 +78,7 @@ docker run --rm --network none --user 65534:65534 hyalos-sandbox:<commit> sh -c 
   'cat /etc/gitconfig /etc/hyalos/codex/config.toml /etc/claude-code/managed-settings.json > /dev/null && git config --system -l > /dev/null && echo readable'
 ```
 
-It must print `readable`. If it says `Permission denied`, the clone was made with a stricter `umask`: every job's git would fail, and `hyalos doctor` does not see it. Run `chmod -R go+rX images/sandbox` in the clone and build again. An engine built from source runs jobs in `hyalos-sandbox:latest`. On a host with no Hyalos, name it that now: `docker tag hyalos-sandbox:<commit> hyalos-sandbox:latest`. On a host that has one, the upgrade does it at the switch.
+It must print `readable`. The build gives these files their modes and stops if uid 65534 cannot read them, so `Permission denied` here means an image built some other way: every job's git would fail, and `hyalos doctor` does not see it. Build it again with the command above. An engine built from source runs jobs in `hyalos-sandbox:latest`. On a host with no Hyalos, name it that now: `docker tag hyalos-sandbox:<commit> hyalos-sandbox:latest`. On a host that has one, the upgrade does it at the switch.
 
 ### What the engine starts
 
