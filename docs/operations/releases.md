@@ -62,7 +62,7 @@ A release has no microVM init (`hyalos-vm-init`): to run jobs in a microVM, buil
    It tags `main`'s head as `v` and the workspace's version, but only if that commit has its evidence. The evidence is a `ci` run on `main` in which the simulation, the job spec, both test parts (the contract suites, the red-team corpus and the chaos scenarios) and `build, lint, test` all succeeded. Otherwise it refuses and says which job is missing. It creates the tag locally only, and prints the push:
 
    ```
-   git push origin v0.1.6
+   git push origin v0.1.11
    ```
 
 The `release` workflow's first job, `release evidence`, checks the same evidence again for the tagged commit, however the tag was made. It refuses a tag without it, and every other job waits for it. If `ci` was still running, re-run the workflow once it has finished. It also refuses a tag that is not `v` and the workspace's version, one that is not on `main`, and one whose image is published already. It builds and pushes the image, pulls it back by digest, and builds the binary to name it. It attests both while the repository is public. Then it runs one complete job with that binary and that image, and only if it succeeds publishes the GitHub release with the binary and `SHA256SUMS`, with the image's digest in the notes. A pull request that changes the release runs one check job, which builds both as a release would, runs the same job, and can write nothing.
