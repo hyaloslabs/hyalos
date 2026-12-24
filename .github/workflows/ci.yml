@@ -143,6 +143,11 @@ jobs:
       # starts no Hermes, engine or connection.
       - name: The Hermes profile and its check
         run: python3 -I preview/test_hermes.py
+      # The controlled series' comparisons and score, on synthetic evidence, and the altered-copy
+      # check with a stub verifier (Slice 7 of docs/plans/hyalos-preview). Python only; it starts
+      # no engine, job or connection.
+      - name: The trial comparisons and their score
+        run: python3 -I preview/test_trials.py
       # The second bounded task, tested offline: its SDK is the one its contract generates, and the
       # harness, which takes every limit from the generator's parse, runs its fixtures (Slice 6 of
       # docs/plans/hyalos-preview). Python only, no network.
