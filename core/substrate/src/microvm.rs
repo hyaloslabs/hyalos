@@ -165,11 +165,8 @@ impl MicroVmSubstrate {
     fn disk_for(&self, image: &str) -> Result<PathBuf, String> {
         let id = self.image_id(image)?;
         let id = id.trim_start_matches("sha256:");
-        let name = format!(
-            "{}-{}-{DISK_MAKING}.ext4",
-            &id[..id.len().min(32)],
-            self.init_key()?
-        );
+        let key = self.init_key()?;
+        let name = format!("{}-{key}-{DISK_MAKING}.ext4", &id[..id.len().min(32)]);
         let disk = self.config.cache_dir.join(name);
         if disk.is_file() {
             return Ok(disk);
@@ -178,6 +175,9 @@ impl MicroVmSubstrate {
         let made = self.make_disk(image, &build, &disk);
         let _ = make_removable(&build);
         let _ = std::fs::remove_dir_all(&build);
+        if made.is_ok() {
+            remove_stale_disks(&self.config.cache_dir, &key);
+        }
         made.map(|()| disk)
     }
 
@@ -367,10 +367,11 @@ impl MicroVmSubstrate {
     }
 
     fn probe_disk(&self) -> Result<PathBuf, String> {
+        let key = self.init_key()?;
         let disk = self
             .config
             .cache_dir
-            .join(format!("probe-{}-{DISK_MAKING}.ext4", self.init_key()?));
+            .join(format!("probe-{key}-{DISK_MAKING}.ext4"));
         if disk.is_file() {
             return Ok(disk);
         }
@@ -384,6 +385,9 @@ impl MicroVmSubstrate {
             std::fs::rename(&partial, &disk).map_err(|e| e.to_string())
         })();
         let _ = std::fs::remove_dir_all(&build);
+        if made.is_ok() {
+            remove_stale_disks(&self.config.cache_dir, &key);
+        }
         made.map(|()| disk)
     }
 }
@@ -580,6 +584,32 @@ fn add_guest_files(root: &Path, init: &Path) -> Result<(), String> {
     std::fs::write(&hosts, "127.0.0.1\tlocalhost\n::1\tlocalhost\n")
         .map_err(|e| format!("/etc/hosts: {e}"))?;
     set_mode(&hosts, 0o644)
+}
+
+/// Removes from `cache_dir` each kept disk that this engine would never open again: a regular file
+/// named `*.ext4` whose name does not end with the current init's key and [`DISK_MAKING`] (#670).
+/// It runs after a new disk is made, so the cache does not grow with every new init or way of
+/// making disks. A VM that has one open goes on reading it until it stops. A disk for an image no
+/// longer used, under the current key, is kept: the image may come back. A file it cannot remove
+/// is left for the next time; the job does not depend on it. Returns what it removed.
+fn remove_stale_disks(cache_dir: &Path, init_key: &str) -> Vec<PathBuf> {
+    let current = format!("-{init_key}-{DISK_MAKING}.ext4");
+    let mut removed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return removed;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let stale = name
+            .to_str()
+            .is_some_and(|n| n.ends_with(".ext4") && !n.ends_with(&current));
+        let file = entry.file_type().is_ok_and(|t| t.is_file());
+        if stale && file && std::fs::remove_file(entry.path()).is_ok() {
+            removed.push(entry.path());
+        }
+    }
+    removed.sort();
+    removed
 }
 
 /// Sets `path`'s mode exactly; a mode given when a file is made is narrowed by the umask.
@@ -940,6 +970,51 @@ mod tests {
             assert_eq!(mode(&root.join(path)), want, "/{path}");
         }
         let _ = make_removable(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_disks_this_engine_would_open_again_are_kept() {
+        let dir = std::env::temp_dir().join(format!("hyalos-microvm-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dir.ext4")).unwrap();
+        std::fs::create_dir_all(dir.join(".build-1")).unwrap();
+        let key = "0123456789abcdef";
+        let kept = [
+            format!("aaaa-{key}-{DISK_MAKING}.ext4"),
+            format!("bbbb-{key}-{DISK_MAKING}.ext4"),
+            format!("probe-{key}-{DISK_MAKING}.ext4"),
+            "notes.txt".to_string(),
+        ];
+        let stale = [
+            format!("aaaa-{key}.ext4"),
+            format!("probe-{key}.ext4"),
+            format!("aaaa-fedcba9876543210-{DISK_MAKING}.ext4"),
+            format!("probe-fedcba9876543210-{DISK_MAKING}.ext4"),
+            format!("aaaa-{key}-m1.ext4"),
+        ];
+        for name in kept.iter().chain(&stale) {
+            std::fs::write(dir.join(name), b"disk").unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("notes.txt"), dir.join("link.ext4")).unwrap();
+        let mut want: Vec<PathBuf> = stale.iter().map(|n| dir.join(n)).collect();
+        want.sort();
+        assert_eq!(remove_stale_disks(&dir, key), want);
+        for name in kept
+            .iter()
+            .map(String::as_str)
+            .chain(["dir.ext4", ".build-1", "link.ext4"])
+        {
+            assert!(dir.join(name).symlink_metadata().is_ok(), "{name} was kept");
+        }
+        for name in &stale {
+            assert!(!dir.join(name).exists(), "{name} was removed");
+        }
+        assert_eq!(remove_stale_disks(&dir, key), Vec::<PathBuf>::new());
+        assert_eq!(
+            remove_stale_disks(&dir.join("absent"), key),
+            Vec::<PathBuf>::new()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
