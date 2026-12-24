@@ -12,7 +12,8 @@ operator runs it in their own terminal. It decides nothing, starts nothing and c
 `profile` reads the profile's config.yaml, which Hermes rewrites itself, so it needs PyYAML: run it
 with Hermes's own Python. It refuses unless the model is offered `start_os_task`, `job_status` and
 `job_result` from the `hyalos` server and nothing else: no built-in toolset (no terminal, no file
-tools), no plugin, no tool search bridge, no sampling, and never `pass_authorisation`. The server
+tools) on any platform Hermes 1.0.8 knows, no plugin, no tool search bridge, no sampling, no
+setting it does not know, and never `pass_authorisation`. The server
 speaks MCP 2026-07-28 only (`protocol: stateless`), on loopback or as `hyalos mcp`, and the
 credential is named as `${NAME}`, never written in.
 
@@ -23,7 +24,8 @@ wrote. It prints one line, `Hermes Agent <v> (upstream <c>), MCP SDK <v>, <n> of
 `initialize`, which the server refuses, ADR-0073), 2 for `stop` (the evidence does not say).
 
 `absent` looks for a dummy value, read from a file so it is never on a command line, in every file
-under the paths, and names the files that hold it, never the value. Exit 0 when no file holds it.
+under the paths, as raw bytes, and names the files that hold it, never the value. A link or a file
+it cannot read is refused, not vouched for. Exit 0 only when every file was read and none holds it.
 
 Each refusal is `refused: <check>: <what>`, never a value a file holds.
 """
@@ -44,6 +46,21 @@ SERVER_TOOLS = frozenset({
 # What the profile offers the model: start, status and result (design.md §2, Client actions).
 ALLOWED = frozenset({"start_os_task", "job_status", "job_result"})
 TOOLSET = "mcp-hyalos"
+# Hermes 1.0.8's platforms: the 14 in hermes_cli/platforms.py and the 11 more its bundled platform
+# plugins register (get_all_platforms() in the published image). A platform with no row in
+# platform_toolsets gets its default toolset, hermes-<platform>, with the terminal and file tools,
+# so every one needs a row. Hermes has no catch-all row.
+PLATFORMS = ("cli", "telegram", "discord", "slack", "whatsapp", "whatsapp_cloud", "signal",
+             "bluebubbles", "email", "mattermost", "matrix", "webhook", "api_server", "cron",
+             "a2a", "buzz", "google_chat", "irc", "line", "ntfy", "photon", "raft", "simplex", "sms",
+             "teams")
+# Plugins Hermes 1.0.8 puts into plugins.enabled when plugins.disabled does not name them.
+DISABLED_PLUGINS = frozenset({"hermes-mobile-app-connector", "qqbot", "weixin"})
+# The settings the server's entry may hold, and its `tools` map. Anything else is refused, so a
+# setting that would widen what the model is offered fails until this check knows it.
+SERVER_KEYS = frozenset({"url", "headers", "command", "args", "env", "protocol", "sampling",
+                         "tools", "enabled", "events", "auth", "timeout", "connect_timeout"})
+TOOLS_KEYS = frozenset({"include", "prompts", "resources"})
 REFERENCE = re.compile(r"\$\{[A-Z_][A-Z0-9_]*\}\Z")
 URL = re.compile(r"http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mcp\Z")
 ENGINE = re.compile(r"(hyalos|/.+/engine/hyalos)\Z")
@@ -90,12 +107,17 @@ def profile_faults(doc):
         out.append("mcp_servers.hyalos.events must be off")
     if hy.get("auth") is not None:
         out.append("mcp_servers.hyalos.auth must be absent: the credential is a bearer you issued")
+    if set(hy) - SERVER_KEYS:
+        out.append("mcp_servers.hyalos holds a setting this check does not know")
     if hy.get("sampling") != {"enabled": False}:
         out.append("mcp_servers.hyalos.sampling must be exactly {enabled: false}")
     tools = hy.get("tools")
     tools = tools if isinstance(tools, dict) else {}
+    if set(tools) - TOOLS_KEYS:
+        out.append("mcp_servers.hyalos.tools holds a setting this check does not know")
     include = tools.get("include")
-    if not (isinstance(include, list) and len(include) == len(ALLOWED) and set(include) == ALLOWED):
+    if not (isinstance(include, list) and all(isinstance(t, str) for t in include)
+            and len(include) == len(ALLOWED) and set(include) == ALLOWED):
         out.append("mcp_servers.hyalos.tools.include must be exactly start_os_task, job_status, "
                    "job_result: pass_authorisation stays with the agent's user")
     if tools.get("prompts") is not False or tools.get("resources") is not False:
@@ -108,13 +130,19 @@ def profile_faults(doc):
     else:
         out += stdio_faults(hy)
     toolsets = doc.get("platform_toolsets")
-    if (not isinstance(toolsets, dict) or "cli" not in toolsets
+    if (not isinstance(toolsets, dict) or any(p not in toolsets for p in PLATFORMS)
             or any(v != [TOOLSET] for v in toolsets.values())):
-        out.append(f"platform_toolsets must give cli, and every platform listed, only [{TOOLSET}]: "
-                   "no terminal, file or other built-in toolset")
+        out.append(f"platform_toolsets must give each of {', '.join(PLATFORMS)}, and any other "
+                   f"platform listed, only [{TOOLSET}]: a platform with no row gets its default, "
+                   "with the terminal and file tools")
     plugins = doc.get("plugins")
-    if not isinstance(plugins, dict) or plugins.get("enabled") != []:
-        out.append("plugins.enabled must be []: a plugin adds toolsets of its own")
+    disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+    if (not isinstance(plugins, dict) or plugins.get("enabled") != []
+            or not isinstance(disabled, list) or not all(isinstance(n, str) for n in disabled)
+            or not DISABLED_PLUGINS <= set(disabled)):
+        out.append("plugins.enabled must be [] and plugins.disabled must name "
+                   f"{', '.join(sorted(DISABLED_PLUGINS))}: a plugin adds toolsets of its own, and "
+                   "Hermes turns those on unless they are disabled")
     search = doc.get("tools").get("tool_search") if isinstance(doc.get("tools"), dict) else None
     if not isinstance(search, dict) or search.get("enabled") != "off":
         out.append('tools.tool_search.enabled must be "off" (quoted): its bridge would stand '
@@ -246,21 +274,26 @@ def absent(args):
         return refuse("absent", ["the dummy value cannot be read"])
     if not DUMMY.match(value):
         return refuse("absent", ["the dummy value must be 16 to 256 letters, digits, '.', '_' "
-                                 "or '-', so that no encoding hides it"])
+                                 "or '-', so that no escaping changes it"])
     needle = value.encode("ascii")
     skip = {Path(p).resolve() for p in args.skip}
-    found, unread, count = [], [], 0
+    found, unread, links, count = [], [], [], 0
     for root in args.paths:
         if not os.path.lexists(root):
             unread.append(root)
             continue
         if os.path.isdir(root) and not os.path.islink(root):
-            files = [Path(d, f) for d, _, names in os.walk(root, onerror=lambda e: unread.append(
-                e.filename)) for f in names]
+            files = []
+            for d, dirs, names in os.walk(root, onerror=lambda e: unread.append(e.filename)):
+                files += [Path(d, f) for f in names]
+                links += [str(Path(d, x)) for x in dirs if os.path.islink(os.path.join(d, x))]
         else:
             files = [Path(root)]
         for path in sorted(files):
-            if path.is_symlink() or not path.is_file() or path.resolve() in skip:
+            if path.is_symlink():
+                links.append(str(path))
+                continue
+            if not path.is_file() or path.resolve() in skip:
                 continue
             try:
                 held = needle in path.read_bytes()
@@ -270,9 +303,10 @@ def absent(args):
             count += 1
             if held:
                 found.append(str(path))
-    if found or unread:
+    if found or unread or links:
         return refuse("absent", [f"the dummy value is in {p}" for p in found]
-                      + [f"{p} cannot be read, so it is not vouched for" for p in unread])
+                      + [f"{p} cannot be read, so it is not vouched for" for p in unread]
+                      + [f"{p} is a link, so it is not vouched for" for p in sorted(links)])
     print(f"ok: the dummy value is in none of {count} files")
     return 0
 

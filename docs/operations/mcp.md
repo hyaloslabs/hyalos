@@ -54,7 +54,7 @@ Claude Code was checked November 7, 2026, in spike #92 ([findings](../planning/s
 | Client | Version checked | Connects |
 | --- | --- | --- |
 | Claude Code | 2.1.318 | Yes. It calls every tool plainly, so it uses `job_status` and `job_result`, not `tasks/get`. |
-| Hermes Agent | 1.0.3, 1.0.8 | Yes. It uses the Python MCP SDK 2.3.0 and opens with `server/discover`. It calls every tool plainly, so it uses `job_status` and `job_result`. Hermes now ships from GitHub (`NousResearch/hermes-agent`); its PyPI package stopped at 0.19.0, which pins MCP SDK 1.26.0, opens with `initialize` and is refused. |
+| Hermes Agent | 1.0.3, 1.0.8 | Yes. It uses the Python MCP SDK 2.3.0 and opens with `server/discover`. It calls every tool plainly, so it uses `job_status` and `job_result`. 1.0.8 was checked against the protocol layer only, with no credential and not the engine's own tools. Hermes now ships from GitHub (`NousResearch/hermes-agent`); its PyPI package stopped at 0.19.0, which pins MCP SDK 1.26.0, opens with `initialize` and is refused. |
 
 The server offers no MCP Apps: everything it returns is plain text and structured content, approvals included.
 

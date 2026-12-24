@@ -21,12 +21,40 @@ mcp_servers:
       include: [start_os_task, job_status, job_result]
       prompts: false
       resources: false
-# No built-in toolset: no terminal, file, code execution, browser, memory or delegation.
+# No built-in toolset on any platform: no terminal, file, code execution, browser, memory or
+# delegation. A platform with no row gets its default, which has the terminal and file tools, and
+# Hermes has no catch-all row, so each of the 25 platforms Hermes 1.0.8 knows has one.
 platform_toolsets:
   cli: [mcp-hyalos]
-# Plugins add toolsets of their own.
+  telegram: [mcp-hyalos]
+  discord: [mcp-hyalos]
+  slack: [mcp-hyalos]
+  whatsapp: [mcp-hyalos]
+  whatsapp_cloud: [mcp-hyalos]
+  signal: [mcp-hyalos]
+  bluebubbles: [mcp-hyalos]
+  email: [mcp-hyalos]
+  mattermost: [mcp-hyalos]
+  matrix: [mcp-hyalos]
+  webhook: [mcp-hyalos]
+  api_server: [mcp-hyalos]
+  cron: [mcp-hyalos]
+  a2a: [mcp-hyalos]
+  buzz: [mcp-hyalos]
+  google_chat: [mcp-hyalos]
+  irc: [mcp-hyalos]
+  line: [mcp-hyalos]
+  ntfy: [mcp-hyalos]
+  photon: [mcp-hyalos]
+  raft: [mcp-hyalos]
+  simplex: [mcp-hyalos]
+  sms: [mcp-hyalos]
+  teams: [mcp-hyalos]
+# Plugins add toolsets of their own. Hermes 1.0.8 adds these three to enabled at start unless
+# disabled names them.
 plugins:
   enabled: []
+  disabled: [hermes-mobile-app-connector, qqbot, weixin]
 # Hand the model the three tools themselves, not a search bridge in front of them. Quoted, since
 # YAML reads a bare off as false.
 tools:

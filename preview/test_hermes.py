@@ -165,9 +165,23 @@ HTTP_FAULTS = {
     "another platform with terminal": (put(["platform_toolsets", "telegram"], ["terminal"]),
                                        "platform_toolsets"),
     "no cli row": (put(["platform_toolsets"], {"telegram": ["mcp-hyalos"]}), "platform_toolsets"),
+    "only the cli row": (put(["platform_toolsets"], {"cli": ["mcp-hyalos"]}), "platform_toolsets"),
     "toolsets missing": (drop(["platform_toolsets"]), "platform_toolsets"),
     "a plugin": (put(["plugins", "enabled"], ["hermes-mobile-app-connector"]), "plugins"),
     "plugins missing": (drop(["plugins"]), "plugins"),
+    "nothing disabled": (drop(["plugins", "disabled"]), "plugins"),
+    **{f"{name} left to Hermes": (
+        put(["plugins", "disabled"],
+            sorted({"hermes-mobile-app-connector", "qqbot", "weixin"} - {name})), "plugins")
+       for name in ("hermes-mobile-app-connector", "qqbot", "weixin")},
+    "disabled as a word": (put(["plugins", "disabled"], "hermes-mobile-app-connector qqbot weixin"),
+                           "plugins"),
+    "a setting the check does not know": (put(["mcp_servers", "hyalos", "lazy"], True),
+                                          "does not know"),
+    "a transport": (put(["mcp_servers", "hyalos", "transport"], "sse"), "does not know"),
+    "an exclude list": (put(["mcp_servers", "hyalos", "tools", "exclude"], []), "does not know"),
+    "a list in include": (put(["mcp_servers", "hyalos", "tools", "include"],
+                              [["start_os_task"], "job_status", "job_result"]), "tools.include"),
     "tool search left on": (put(["tools", "tool_search", "enabled"], "auto"), "tool_search"),
     "tool search as a YAML false": (put(["tools", "tool_search", "enabled"], False), "tool_search"),
     "tool search missing": (drop(["tools"]), "tool_search"),
@@ -214,6 +228,13 @@ def profile_cases(tmp):
     code, _, err = check(put(["mcp_servers", "hyalos", "command"], "/opt/set-1/engine/hyalos")(
         stdio(committed())))
     expect("s_05_1_a_sets_engine_passes", code == 0, err)
+    rows = committed()["platform_toolsets"]
+    expect("s_05_1_the_profile_has_a_row_for_each_of_the_25_platforms", len(rows) == 25, str(rows))
+    for platform in rows:
+        code, out, err = check(drop(["platform_toolsets", platform])(committed()))
+        expect(f"s_05_1_refused_no_{platform}_row", code == 1 and "platform_toolsets" in err, err)
+    code, _, err = check(put(["mcp_servers", "hyalos", "timeout"], 30)(committed()))
+    expect("s_05_1_a_timeout_passes", code == 0, err)
     for cases, base in ((HTTP_FAULTS, committed), (STDIO_FAULTS, lambda: stdio(committed()))):
         for name, (change, words) in cases.items():
             code, out, err = check(change(copy.deepcopy(base())))
@@ -326,7 +347,10 @@ def probe_cases(tmp):
     code, out, _ = run("probe", "--version", Path(tmp, "none"), "--sdk", "2.3.0", "--test",
                        Path(tmp, "none"))
     expect("s_05_1_unreadable_evidence_stops", code == 2, out)
-    code, out, _ = probe(connected(ENGINE), log=None)
+    # With the engine's eight tools in the test output, only the missing log keeps this from
+    # supported.
+    Path(tmp, "version").write_text(VERSION)
+    Path(tmp, "test").write_text(connected(ENGINE))
     Path(tmp, "log").unlink(missing_ok=True)
     code, out, _ = run("probe", "--version", Path(tmp, "version"), "--sdk", "2.3.0", "--test",
                        Path(tmp, "test"), "--log", Path(tmp, "log"))
@@ -362,7 +386,16 @@ def absent_cases(tmp):
     (outside / "held").write_text("dummy0651abcdef0123456789")
     (root / "link").symlink_to(outside, target_is_directory=True)
     code, out, err = run("absent", value, root, "--skip", root / ".env")
-    expect("s_05_1_absent_follows_no_link", code == 0, err)
+    expect("s_05_1_absent_a_link_to_a_directory_is_not_vouched_for",
+           code == 1 and "link is a link" in err and "outside" not in err, err)
+    (root / "link").unlink()
+    (root / "file-link").symlink_to(outside / "held")
+    code, out, err = run("absent", value, root, "--skip", root / ".env")
+    expect("s_05_1_absent_a_link_to_a_file_is_not_vouched_for",
+           code == 1 and "file-link is a link" in err, err)
+    (root / "file-link").unlink()
+    code, out, err = run("absent", value, root, "--skip", root / ".env")
+    expect("s_05_1_absent_with_the_links_gone_it_passes", code == 0, err)
     code, out, err = run("absent", value, root, Path(tmp, "nowhere"), "--skip", root / ".env")
     expect("s_05_1_absent_a_missing_path_is_not_vouched_for", code == 1 and "nowhere" in err, err)
     if os.geteuid() != 0:
@@ -374,6 +407,9 @@ def absent_cases(tmp):
                code == 1 and "locked.log" in err, err)
         locked.chmod(0o600)
         locked.unlink()
+    else:
+        print("test-hermes: the unreadable-file case skipped: root reads every file "
+              "(a skip is not a pass)")
     for short in ("short", "has space in it 0651", "quote\"d0651abcdefgh"):
         value.write_text(short)
         code, out, err = run("absent", value, root)

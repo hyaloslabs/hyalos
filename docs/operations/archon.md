@@ -70,7 +70,7 @@ If the `start` node failed, or the workflow stopped before it replied, look befo
 
 A waiting task keeps the first identifier it was given, and a second is refused (`os.authorisation_given`). If the customer authorised again (`notary authorize --again`) after you handed one over, the notary accepts only the newest round, so the run would be refused before any session. Stop the waiting task (`hyalos stop <task>`, or `hyalos cancel <task>` while the program is unsigned), wait until `hyalos status <task>` reads `cancelled`, and launch `hyalos-os-task` again. Compare the identity the new `start` reply gives, and have the customer authorise that exact identity before you hand anything over. Nothing retries by itself.
 
-Rehearse this once before the first real handoff, with an identifier the notary never issued and the program unsigned, so that nothing runs: launch the pass workflow with the dummy, launch it again with a second one and see it refused, then stop the task and start afresh. [hermes.md](hermes.md#rehearse-the-handoff-with-a-dummy-identifier) gives the commands.
+Rehearse this once before the first real handoff, with an identifier the notary never issued and the program unsigned, so that nothing runs. A signature is for the program, not for one task: first check that `hyalos status <task>` reads `waits for the operator to sign program …, and for …`, and if the program is signed already, stop the task and do not rehearse on that install. Then: launch the pass workflow with the dummy, launch it again with a second one and see it refused, then stop the task and start afresh. [hermes.md](hermes.md#rehearse-the-handoff-with-a-dummy-identifier) gives the commands.
 
 ## The wait node
 

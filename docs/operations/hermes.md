@@ -9,7 +9,7 @@ This page sets up one Hermes profile that offers its model three tools, `start_o
 | Version | Checked | What was shown |
 | --- | --- | --- |
 | 1.0.3 | December 20, 2026 ([#656](https://github.com/hyaloslabs/hyalos/pull/656)) | Against the engine at `03f4ccf`, over stdio, with a credential: all 8 tools discovered, and the advisories task run once (a one-maintainer simulation) |
-| 1.0.8 (`nousresearch/hermes-agent:v1.0.8`, upstream `a6a70598`, MCP SDK 2.3.0) | December 22, 2026 | Against the engine's MCP protocol layer at `3349baf` (`hyalos-mcp-conformance`), over HTTP on loopback: it opens with `server/discover` and sends `_meta` with `2026-07-28` on every request, never `initialize`. The profile below offers its model exactly the tools it includes. With `protocol: legacy` it sends `initialize`, is refused with `-32601` and connects to nothing |
+| 1.0.8 (`nousresearch/hermes-agent:v1.0.8`, upstream `a6a70598`, MCP SDK 2.3.0) | December 22 and 24, 2026 | Against the engine's MCP protocol layer at `3349baf` (`hyalos-mcp-conformance`, its fixture tools, no credential), over HTTP on loopback: it opens with `server/discover` and sends `_meta` with `2026-07-28` on every request, never `initialize`. The profile below offers its model exactly the tools it includes, and Hermes resolves every platform's tools to the `hyalos` server alone. With `protocol: legacy` it sends `initialize`, is refused with `-32601` and connects to nothing. Not yet checked against the engine's own eight tools |
 
 Check again whenever Hermes changes version, with [the check below](#check-it-before-you-submit). If a version opens with `initialize`, record it in [mcp.md](mcp.md#which-clients-can-connect)'s table as unsupported and run nothing from it.
 
@@ -41,7 +41,7 @@ hermes profile create hyalos
 
 Record the digest: it is the version you check. Then:
 
-1. Add the settings in `preview/hermes/profile.yaml` to `$HERMES_DATA/profiles/hyalos/config.yaml`, and set the model the profile uses there (`model.default`, `model.provider` and its key, as Hermes's own setup writes them). Leave every other key of the profile as Hermes wrote it, but `plugins.enabled`, which the settings set to `[]`.
+1. Add the settings in `preview/hermes/profile.yaml` to `$HERMES_DATA/profiles/hyalos/config.yaml`, replacing the keys of the same name (`mcp_servers`, `platform_toolsets`, `plugins`, `tools`), and set the model the profile uses there (`model.default`, `model.provider` and its key, as Hermes's own setup writes them). Leave every other key of the profile as Hermes wrote it. Keep this profile for Hyalos alone: set up no messaging platform in it.
 2. Write the credential into `$HERMES_DATA/profiles/hyalos/.env` as one line, `HYALOS_AGENT_CREDENTIAL=hyalos-agent-…`. Paste it yourself, never through an agent. Hermes keeps that file at mode 0600 and fills `${HYALOS_AGENT_CREDENTIAL}` in the header from it when it connects, and `mcp test` shows it as `***`. In the 1.0.8 check, after a test and a chat, a dummy credential was in no file of Hermes's state but `.env`, and in no request to the model.
 3. Check the profile, with Hermes's own Python, which has the YAML reader the check needs:
 
@@ -51,7 +51,7 @@ Record the digest: it is the version you check. Then:
      -I /check/hermes_check.py profile /opt/data/profiles/hyalos/config.yaml
    ```
 
-   It prints `ok: profile offers the model start_os_task, job_status and job_result only`, or one `refused:` line for each setting that would offer more. Run it again after any change to the profile, and after `hermes tools` or `hermes mcp configure`, which rewrite it.
+   It prints `ok: profile offers the model start_os_task, job_status and job_result only`, or one `refused:` line for each setting that would offer more, or that the check does not know. Run it again after any change to the profile, after `hermes tools`, `hermes plugins` or `hermes mcp configure`, which rewrite it, and after a Hermes upgrade, whose new platforms or plugins it does not know.
 
 What the settings do:
 
@@ -61,8 +61,8 @@ What the settings do:
 | `protocol: stateless` | Revision 2026-07-28 ([above](#which-hermes)) |
 | `tools.include: [start_os_task, job_status, job_result]`, prompts and resources off | Start, status and result. `pass_authorisation` is left off: any agent credential could call it ([mcp.md](mcp.md#hyalos-tasks-the-agent-starts)), so the profile does not offer it, and the identifier never passes through the model |
 | `sampling.enabled: false` | Hyalos asks the client for nothing; this keeps it so |
-| `platform_toolsets.cli: [mcp-hyalos]` | No built-in toolset: no terminal, file tools, code execution, browser, memory, delegation or the rest |
-| `plugins.enabled: []` | A plugin adds toolsets of its own. The default `hermes-mobile-app-connector` adds `mobile_device` |
+| `platform_toolsets`, each of the 25 platforms `[mcp-hyalos]` | No built-in toolset: no terminal, file tools, code execution, browser, memory, delegation or the rest. Hermes has no catch-all row: a platform with none gets its default, `hermes-<platform>`, with the terminal and the file tools, and its gateway starts any platform it finds set up. In the 1.0.8 check, with the telegram row taken out, Hermes resolved telegram's tools to `terminal`, `file`, `code_execution`, `browser` and 13 more. The 25 are the 14 Hermes 1.0.8 builds in and the 11 its bundled platform plugins add |
+| `plugins.enabled: []`, `plugins.disabled` naming `hermes-mobile-app-connector`, `qqbot` and `weixin` | A plugin adds toolsets of its own. Hermes 1.0.8 adds those three to `enabled` at start unless `disabled` names them, and `disabled` wins |
 | `tools.tool_search.enabled: "off"` | Hermes otherwise hands the model a search bridge (`tool_search`, `tool_describe`, `tool_call`) in place of the tools. Off, the model is offered the three tools themselves |
 
 With these settings the 1.0.8 check saw the model offered exactly the tools the profile includes, by the names `mcp__hyalos__<tool>`, and no other.
@@ -97,11 +97,12 @@ sdk=$(docker run --rm --entrypoint /opt/hermes/.venv/bin/python "$IMAGE" \
 log=$HERMES_DATA/profiles/hyalos/logs/agent.log
 from=$(stat -c %s "$log" 2>/dev/null || echo 0)
 hermes -p hyalos mcp test hyalos > hermes.test
+set --; [ -e "$log" ] && set -- --log "$log" --log-from "$from"
 python3 -I preview/hermes_check.py probe --version hermes.version --sdk "$sdk" \
-  --test hermes.test --log "$log" --log-from "$from"
+  --test hermes.test "$@"
 ```
 
-Leave out `--log` and `--log-from` if the profile has no `logs/agent.log` yet. Expect one line and exit 0:
+`mcp test` writes no `logs/agent.log` when it connects cleanly, so on a new profile there may be none: the check leaves out `--log` then. A log that is there and cannot be read is `stop`. Expect one line and exit 0:
 
 ```
 Hermes Agent 1.0.8 (upstream a6a70598), MCP SDK 2.3.0, 8 of 8 tools: supported
@@ -114,17 +115,17 @@ Hermes Agent 1.0.8 (upstream a6a70598), MCP SDK 2.3.0, 8 of 8 tools: supported
 
 ## Rehearse the handoff with a dummy identifier
 
-Before the first real handoff, rehearse it once on the real setup, with an identifier the notary never issued. It shows that the identifier stays out of Hermes, and what to do when the customer authorises again. Nothing runs and nothing is spent: the program stays unsigned.
+Before the first real handoff, rehearse it once on the real setup, with an identifier the notary never issued. It shows that the identifier stays out of Hermes, and what to do when the customer authorises again. Nothing runs and nothing is spent, but only while the program is unsigned. A signature is for the program, not for one task, so a program you have signed before, for an earlier run, stands for this task too.
 
-1. In Hermes, start the task as in [Run it](#run-it), step 2. Note the v1 task id. Do not sign the program.
-2. In your own terminal, make a dummy identifier and hand it over:
+1. In Hermes, start the task as in [Run it](#run-it), step 2. Note the v1 task id. Then, in your own terminal, run `hyalos status <task>`. It must read `waits for the operator to sign program …, and for the customer's authorisation of hyalOS task …`. If it reads only `waits for the customer's authorisation …`, the program is signed and a job would start as soon as an identifier is kept: run `hyalos stop <task>` and do not rehearse on this install. Do not sign the program.
+2. In the agent's user's terminal, make a dummy identifier and hand it over:
 
    ```
    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > dummy.id
    hyalos pass-authorisation <task> "$(cat dummy.id)"
    ```
 
-3. Ask Hermes for the task's status. It waits only on your signature: the identifier is kept.
+3. Ask Hermes for the task's status. It waits only on your signature, `waits for the operator to sign program …`: the identifier is kept.
 4. Look for the dummy in everything Hermes kept:
 
    ```
@@ -132,8 +133,15 @@ Before the first real handoff, rehearse it once on the real setup, with an ident
    ```
 
    It must print `ok: the dummy value is in none of <n> files`. If it names a file, the identifier reached Hermes: stop, and find out how before any real handoff.
-5. Hand over a second dummy, as if the customer had authorised again (`notary authorize --again`). It is refused, `os.authorisation_given`: the first identifier stands, and the notary would accept only the newest round.
-6. So stop the task, in your own terminal: `hyalos stop <task>`. Wait until `hyalos status <task>` reads `cancelled (agent)` before anything starts again: only one task per identity may wait.
+5. In the agent's user's terminal, hand over a second dummy, as if the customer had authorised again (`notary authorize --again`):
+
+   ```
+   head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > dummy2.id
+   hyalos pass-authorisation <task> "$(cat dummy2.id)"
+   ```
+
+   It is refused, `os.authorisation_given`: the first identifier stands, and the notary would accept only the newest round.
+6. So stop the task: `hyalos stop <task>`. Wait until `hyalos status <task>` reads `cancelled (agent)` before anything starts again: only one task per identity may wait.
 7. Start afresh from Hermes. It answers a new v1 task id. Compare the identity it gives with the one before, and have the customer authorise that exact identity before any handoff. Then stop it too, if it was only for the rehearsal.
 
 The same steps are what to do for real when the customer authorises again after you handed over an identifier: the first stands, so stop the waiting task and start afresh. Nothing retries by itself.
