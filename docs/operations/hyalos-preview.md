@@ -19,8 +19,8 @@ This page is the route through it. Each step links to the procedure that holds t
 | Host | x86-64 Linux with KVM (`/dev/kvm`). Other platforms are [#618](https://github.com/hyaloslabs/hyalos/issues/618) | The project's test host, x86-64 Linux, rustc 1.99.1 |
 | Customer services | Linux with systemd, as root, for the system units ([hyalos-customer-services.md](hyalos-customer-services.md)) | `systemd-analyze verify` in CI; the rendered units under a user manager on the test host, not under the system manager |
 | The set | Built from one commit with `preview/build.py stage`, then checked with `build.py check` ([hyalos-tasks.md](hyalos-tasks.md#1-build-the-install)) | Staged on the test host at `a846d15` (December 21, 2026) and `34b495f` (December 21) |
-| Archon | `hyalos-os-task` and `hyalos-os-pass` ([archon.md](archon.md)) | Archon v0.18.0, December 20, 2026, against the engine at `03f4ccf`, before the preview's slices |
-| Hermes Agent | 1.0.8, over MCP 2026-07-28 on loopback HTTP, with the profile in `preview/hermes/profile.yaml` only ([hermes.md](hermes.md)) | 1.0.3 against the engine at `03f4ccf` (December 20, 2026); 1.0.8 against the engine's MCP protocol layer only, with no credential (December 22 and 24) |
+| Archon | `hyalos-os-task` and `hyalos-os-pass` ([archon.md](archon.md)) | Archon v0.18.0, December 20, 2026, against engines built before the preview's slices: `42abe49` for task 165, `03f4ccf` for tasks 170 and 175 |
+| Hermes Agent | 1.0.8, over MCP 2026-07-28 on loopback HTTP, with the profile in `preview/hermes/profile.yaml` only ([hermes.md](hermes.md)) | 1.0.3 against the engine at `03f4ccf` over stdio, not the loopback HTTP this page supports (December 20, 2026); 1.0.8 against the engine's MCP protocol layer only, with no credential (December 22 and 24) |
 | Return to an earlier engine | v0.1.10 reads the current log. v0.1.9 cannot (schema 27), so it returns only to its own backup ([hyalos-preview-evidence.md](hyalos-preview-evidence.md#return-to-an-earlier-install)) | Both, on fixture logs, December 24, 2026 |
 
 Any other client version is unsupported until its check passes: [hermes.md](hermes.md#check-it-before-you-submit) for Hermes. A client that opens with `initialize` is refused, and there is no other path ([mcp.md](mcp.md#which-clients-can-connect), [ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
@@ -36,7 +36,7 @@ The task's inputs are public: the four package lines in `hyalos-os/tasks/advisor
 | **The agent's user** | Their client (Archon or Hermes) and its profile. Starts the task once, relays the identity to the customer, and hands over the identifier the customer returns with `hyalos pass-authorisation` in their own terminal, never through the model |
 | **An author** | A task of their own, tested offline with the SDK |
 
-No client and no agent takes a decision, holds a secret or sees the identifier. Each step runs in its owner's own terminal ([hyalos-tasks.md](hyalos-tasks.md#who-does-what)).
+No client and no agent takes a decision. The client holds only the agent credential the operator issued: Hermes in its profile's `.env`, Archon in `$HYALOS_AGENT_CREDENTIAL`. No model sees that credential or the customer's identifier. The identifier goes in through `hyalos pass-authorisation`, run by the agent's user, or Archon's bash-only `hyalos-os-pass` node, which has no model. Each decision runs in its owner's own terminal ([hyalos-tasks.md](hyalos-tasks.md#who-does-what)).
 
 ## The route
 
@@ -72,11 +72,11 @@ Every claim below names its date, where it ran, the version and who played which
 
 ### The measures, as of December 24, 2026
 
-- **M1: not shown.** No submission has been timed on a preview candidate. Earlier submissions, against the engine at `03f4ccf` before the preview's slices, are in the table below:
+- **M1: not shown.** No submission has been timed on a preview candidate. Earlier submissions, against engines built before the preview's slices (`42abe49` for task 165, `03f4ccf` for the rest), are in the table below:
   - **Hermes 1.0.3:** one was timed, at 10 seconds to the three identifiers.
   - **Archon:** no launch was timed, so no blanket pass is possible.
   - **Cold setup:** not timed. Only the scripted part, from a copied set to the readiness report, was timed: 4 seconds on the test host. That leaves out the owners' steps.
-- **M2: not shown. No series has been counted: 0 of 10.** The three earlier successes would not count. Their posts were never matched at the destination, and they ran before the candidate.
+- **M2: not shown. No series has been counted: 0 of 10.** The two earlier successes, jobs 171 and 181, would not count. Their posts were never matched at the destination, and they ran before the candidate.
 - **M3: withheld.**
   - **The dry run below:** reproduced every step that needs no owner.
   - **The steps that need the owners:** not replayed on a real install, so they are not reproducible from this evidence. These are both client paths with a credential, a signature and an authorisation; the customer's system units across a reboot; and a return on a real install with a coding job.
@@ -90,7 +90,7 @@ Every hyalOS submission on record, by phase. Times are in seconds. "n/m" is not 
 | 2026-12-20 | Archon v0.18.0 | 165 | 166 | n/m | n/m | failed, `os.monitor_failed` (fixed by #643) | not checked | 0 | no: failed job |
 | 2026-12-20 | Archon v0.18.0 | 170 | 171 | n/m | n/m; the wait saw `working` at 19:58:55 and `completed` at 20:04:26 UTC | succeeded, `os.ok`; 17 inferences by `claude-haiku-5-5`, cost not recorded (#411) | not checked | 0; an altered copy refused (1) | no: no post matched, before the candidate |
 | 2026-12-20 | Archon v0.18.0 | 175 | none | n/m | none | the wait gave up after 2 polls (exit 5); the customer authorised nothing, on purpose | none | none | no: no job |
-| 2026-12-20 | Hermes 1.0.3 | 180 | 181 | 10 | 392 | succeeded, `os.ok` | not checked | 0; an altered copy refused | no: no post matched, before the candidate |
+| 2026-12-20 | Hermes 1.0.3, over stdio | 180 | 181 | 10 | 392 | succeeded, `os.ok` | not checked | 0; an altered copy refused | no: no post matched, before the candidate |
 
 All four were one-maintainer simulations: the same person played the operator, the customer and the agent's user, on the test host. They ran on an install made with private build and install scripts, before this page's procedures existed. None reached 600 seconds where it was measured. Sources:
 - tasks 165, 170 and 175: [hyalos-kernel-agent Slice 6](../plans/hyalos-kernel-agent/progress/slice-06.md);
