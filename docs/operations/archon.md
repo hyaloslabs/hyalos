@@ -60,7 +60,7 @@ Any agent credential may pass the identifier for any waiting task, as any may st
 
 ### Time it
 
-The preview measures two times for each run: from launching `hyalos-os-task` to the `start` node's reply with all three of the task id, the task identity and the program (its target is under 600 seconds), and from the launch to `report`'s result. Note the clock (`date -u`) at the launch, at the `start` reply and at the result. Setting up before the launch is timed apart.
+The preview's measures time Hyalos's own `hyalos start-os`, not a client ([the measures](hyalos-preview.md#the-three-measures)). If you want Archon's times, note the clock (`date -u`) at the launch of `hyalos-os-task`, at the `start` node's reply with all three of the task id, the task identity and the program, and at `report`'s result. Setting up before the launch is timed apart.
 
 ### A lost start reply
 
