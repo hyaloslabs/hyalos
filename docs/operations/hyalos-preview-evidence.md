@@ -2,7 +2,7 @@
 
 This page is for the operator and the customer of a hyalOS preview install ([hyalos-tasks.md](hyalos-tasks.md)). It is step 7 of [the preview's route](hyalos-preview.md#the-route), and what it produces is published in [the preview's evidence](hyalos-preview.md#the-evidence). It covers two things.
 
-- **A controlled series** of the advisories task ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)), started from one client, on one installed candidate in one environment. Ten consecutive attempts must each succeed, each make its one test post, and each pass the customer's audit. Failed attempts stay in the series.
+- **A controlled series** of the advisories task ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)), started with `hyalos start-os`, on one installed candidate in one environment. Ten consecutive attempts must each succeed, each make its one test post, and each pass the customer's audit. Failed attempts stay in the series.
 - **A return to an earlier install** after the series, without losing history, keys or the ledger.
 
 `preview/trials.py` does the comparisons and the scoring. It decides nothing and starts nothing: every run, signature, authorisation, post and audit is its owner's. Nothing here retries a submission, a handoff, an authorisation or a delivery.
@@ -10,7 +10,7 @@ This page is for the operator and the customer of a hyalOS preview install ([hya
 ## Who does what
 
 - **You, the operator:** freeze the candidate, the environment and the path; run the checks before each attempt. **Decision:** sign the program. Look at the test destination before the launch and after the result. Give the customer the evidence, and run `trials.py`.
-- **The agent's user:** starts the task from the client, once per attempt, and passes the customer's identifier in their own terminal ([archon.md](archon.md), [hermes.md](hermes.md)).
+- **The agent's user:** starts the task with `hyalos start-os`, once per attempt, and passes the customer's identifier with `hyalos pass-authorisation`, both in their own terminal.
 - **The customer:** authorises the exact task identity with a fresh canary. Verifies each record with their own verifier and keys ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)), and runs the altered-copy check once.
 
 ## Freeze the series
@@ -21,7 +21,7 @@ Start a new numbered series once a single task has run end to end: attempt 1 is 
 - **the environment:** the host, its kernel and the date;
 - **the path:** `cli`, for attempts started with `hyalos start-os`. Only those count for the [measures](hyalos-preview.md#the-three-measures). A series run from a client names it, for example `archon 0.18.0, hyalos-os-task`, and is that client user's evidence.
 
-Pass them to every attempt as `--candidate`, `--environment` and `--client`. The score counts a streak only on one candidate, one environment and one path. A change starts the count again; it does not continue it.
+Pass them to every attempt's `compare` as `--candidate`, `--environment` and `--client`. The score counts a streak only on one candidate, one environment and one path. A change starts the count again; it does not continue it.
 
 Keep the series file private: it holds receipts and paths. `trials.py` writes it with mode 0600.
 
@@ -43,7 +43,7 @@ Keep the series file private: it holds receipts and paths. `trials.py` writes it
 ## Run one attempt
 
 1. Note the time with `date -u +%FT%TZ`. That is `--launched`.
-2. Start the task from the client, once, with the four package lines ([archon.md](archon.md#run-it), [hermes.md](hermes.md#run-it)). Note the time the reply holds all three identifiers: `--identified`. Note the identity and program from the reply.
+2. Run `hyalos start-os advisories <the four package lines>` once ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)). Note the time the reply holds all three identifiers: `--identified`. Note the identity and program from the reply.
 3. Sign the program, if needed. The customer authorises the exact identity, and the agent's user passes the identifier.
 4. Follow the task to its result. Note the time of the result: `--finished`.
 5. Save what the engine says, in your own terminal:
@@ -57,7 +57,7 @@ Keep the series file private: it holds receipts and paths. `trials.py` writes it
 6. Look at the test destination again. Write every post that arrived after your checkpoint into `posts.json`, as `[{"id": "<message id>", "content": "<the message as posted>"}]`, and `[]` if there was none. Keep this file private.
 7. Give the customer the record with its two sidecars, the guest, the `inputs` file and the ledger's links. The customer runs their verifier ([verify-a-hyalos-record.md](verify-a-hyalos-record.md#5-run-it)) and tells you its exit.
 
-If the client's start reply was lost, look with `hyalos tasks` before asking again ([hermes.md](hermes.md#run-it)), and count what happened under the same attempt number.
+If the start's reply was lost, look with `hyalos tasks` before starting again, and count what happened under the same attempt number.
 
 ## Compare and record
 
