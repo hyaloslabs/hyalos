@@ -165,7 +165,7 @@ The same steps are what to do for real when the customer authorises again after 
    crates.io time 0.1.43
    ```
 
-   Time it from your request to the reply with all three. The preview's target is under 600 seconds.
+   The preview's measures time `hyalos start-os`, not Hermes ([the measures](hyalos-preview.md#the-three-measures)). For Hermes's own time, note the clock at your request and at the reply with all three.
 3. Relay the identity to the customer, who authorises it (`notary authorize --dir <notary directory> --task <identity> --attempts 1`) and returns the identifier. **Decision:** sign the program in your own terminal: `hyalos os sign <program>`. The agent's user hands over the identifier in their own terminal: `hyalos pass-authorisation <task> <identifier>`. Never paste it into Hermes.
 4. Follow the task. Ask Hermes for `job_status` on the task, or run `bash .archon/scripts/hyalos-wait.sh <task>` in your own terminal, which shows who can act at each step ([archon.md](archon.md#the-wait-node)). Once it reads `completed`, ask Hermes for `job_result`. The run succeeded only if the outcome is `succeeded`, with the task identity, the program, the record's SHA-256 and its path. Time it from your first request to the result.
 5. The customer verifies the record ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)).

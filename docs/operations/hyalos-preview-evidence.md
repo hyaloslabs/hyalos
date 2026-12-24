@@ -9,19 +9,19 @@ This page is for the operator and the customer of a hyalOS preview install ([hya
 
 ## Who does what
 
-- **You, the operator:** freeze the candidate, the environment and the client path; run the checks before each attempt. **Decision:** sign the program. Look at the test destination before the launch and after the result. Give the customer the evidence, and run `trials.py`.
+- **You, the operator:** freeze the candidate, the environment and the path; run the checks before each attempt. **Decision:** sign the program. Look at the test destination before the launch and after the result. Give the customer the evidence, and run `trials.py`.
 - **The agent's user:** starts the task from the client, once per attempt, and passes the customer's identifier in their own terminal ([archon.md](archon.md), [hermes.md](hermes.md)).
 - **The customer:** authorises the exact task identity with a fresh canary. Verifies each record with their own verifier and keys ([verify-a-hyalos-record.md](verify-a-hyalos-record.md)), and runs the altered-copy check once.
 
 ## Freeze the series
 
-Start a new numbered series after the client was demonstrated: attempt 1 is the first run you count. Write down, before attempt 1:
+Start a new numbered series once a single task has run end to end: attempt 1 is the first run you count. Write down, before attempt 1:
 
 - **the candidate:** the set's commit and inventory SHA-256, as `build.py check` takes them ([hyalos-tasks.md](hyalos-tasks.md));
 - **the environment:** the host, its kernel and the date;
-- **the client path:** for example `archon 0.18.0, hyalos-os-task` or `hermes 1.0.8, MCP over loopback`.
+- **the path:** `cli`, for attempts started with `hyalos start-os`. Only those count for the [measures](hyalos-preview.md#the-three-measures). A series run from a client names it, for example `archon 0.18.0, hyalos-os-task`, and is that client user's evidence.
 
-Pass them to every attempt as `--candidate`, `--environment` and `--client`. The score counts a streak only on one candidate, one environment and one client path. A change starts the count again; it does not continue it.
+Pass them to every attempt as `--candidate`, `--environment` and `--client`. The score counts a streak only on one candidate, one environment and one path. A change starts the count again; it does not continue it.
 
 Keep the series file private: it holds receipts and paths. `trials.py` writes it with mode 0600.
 
@@ -114,7 +114,7 @@ python3 -I preview/trials.py publish --series series.jsonl
 - The same hyalOS task identity may recur: it is the same task with the same inputs.
 - **M1** passes only if every measured launch reached all three identifiers in under 600 seconds. An unmeasured launch rules out a blanket pass.
 
-`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no handoff identifier. That is what to publish. Add the rows to [the preview's evidence](hyalos-preview.md#adding-to-it), with the candidate, the environment, the client path and who played each role.
+`publish` prints every attempt as a Markdown row, failures included. A row holds the attempt, the date, the client, the v1 task and job, whether it counts, the receipt's verdict, the audit's exit, the two times and the reasons. It holds no receipt id, no post, no path and no handoff identifier. That is what to publish. Add the rows to [the preview's evidence](hyalos-preview.md#adding-to-it), with the candidate, the environment, the path and who played each role.
 
 ## Check that an altered copy is refused
 

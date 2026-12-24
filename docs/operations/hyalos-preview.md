@@ -2,13 +2,13 @@
 
 The preview lets you try one hyalOS task end to end, on a host of your own:
 - install a matched set of programs, or upgrade an existing v1 install to one;
-- start the public advisory-triage task from Archon or Hermes Agent;
+- start the public advisory-triage task with Hyalos's own commands, `hyalos start-os` and `hyalos pass-authorisation`;
 - understand a wait, and reconnect to the same task;
 - have the customer verify the record under their own keys;
 - go back to an earlier install;
 - test a second task offline.
 
-This page is the route through it. Each step links to the procedure that holds the commands. The [evidence](#the-evidence) section says what has been shown so far, and when.
+This page is the route through it. An MCP client such as Archon or Hermes Agent can start the same task. A client is its user's to install, run and keep working: its page here is an integration note, and the preview does not measure it ([the measures](#the-three-measures)). Each step links to the procedure that holds the commands. The [evidence](#the-evidence) section says what has been shown so far, and when.
 
 > **What this is not.** The preview is not a release: no hyalOS program has one, so you build the set yourself from a commit. Nothing in it has had an independent security review ([#63](https://github.com/hyaloslabs/hyalos/issues/63), [#491](https://github.com/hyaloslabs/hyalos/issues/491)). Everything shown so far was shown by one maintainer and an agent on the project's test host. That is a **one-maintainer simulation** of the three roles, which shows the mechanism and not the independence between them.
 
@@ -23,7 +23,7 @@ This page is the route through it. Each step links to the procedure that holds t
 | Hermes Agent | 1.0.8, over MCP 2026-07-28 on loopback HTTP, with the profile in `preview/hermes/profile.yaml` only ([hermes.md](hermes.md)) | 1.0.3 against the engine at `03f4ccf` over stdio, not the loopback HTTP this page supports (December 20, 2026); 1.0.8 against the engine's MCP protocol layer only, with no credential (December 22 and 24) |
 | Return to an earlier engine | v0.1.10 reads the current log. v0.1.9 cannot (schema 27), so it returns only to its own backup ([hyalos-preview-evidence.md](hyalos-preview-evidence.md#return-to-an-earlier-install)) | Both, on fixture logs, December 24, 2026 |
 
-Any other client version is unsupported until its check passes: [hermes.md](hermes.md#check-it-before-you-submit) for Hermes. A client that opens with `initialize` is refused, and there is no other path ([mcp.md](mcp.md#which-clients-can-connect), [ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
+The Archon and Hermes rows record what was checked, for a user who brings one of them. Any other client version is unsupported until its check passes: [hermes.md](hermes.md#check-it-before-you-submit) for Hermes. A client that opens with `initialize` is refused, and there is no other path ([mcp.md](mcp.md#which-clients-can-connect), [ADR-0073](../adr/0073-clients-on-older-mcp-revisions-are-unsupported.md)).
 
 The task's inputs are public: the four package lines in `hyalos-os/tasks/advisories/packages`. Its one effect is a Discord post, which must go to a destination kept for tests.
 
@@ -45,10 +45,10 @@ No client and no agent takes a decision. The client holds only the agent credent
    - **On a clean host:** follow steps 2 to 6 of [hyalos-tasks.md](hyalos-tasks.md), then [Check that it is ready](hyalos-tasks.md#check-that-it-is-ready) with `readiness.py check`.
    - **On an existing v1 install:** follow [Upgrade an existing install](hyalos-tasks.md#upgrade-an-existing-install). Back the log up first, keep the prior install, and pass `readiness.py upgrade` before you switch.
 3. **The customer's services.** [hyalos-customer-services.md](hyalos-customer-services.md): enrol once, check the canary by hand, then enable the notary and the canary's timer under systemd so they outlast a logout.
-4. **Start the task from a client.** [archon.md](archon.md) or [hermes.md](hermes.md). For Hermes, run the profile check and the probe first, and rehearse the handoff with a dummy identifier. The tools and their commands are in [mcp.md](mcp.md#hyalos-tasks-the-agent-starts).
+4. **Start the task.** Run `hyalos start-os advisories <input-line>...` with the four package lines ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts), [mcp.md](mcp.md#hyalos-tasks-the-agent-starts)). It replies with the v1 task id, the task identity and the program digest. The customer authorises the identity, and you hand the identifier over with `hyalos pass-authorisation <task> <identifier>`. A client of your own calls the same tools, `start_os_task` and `pass_authorisation`: [archon.md](archon.md) and [hermes.md](hermes.md) are notes for those two.
 5. **Follow a wait and reconnect.**
-   - **Archon:** the wait node says who can act at each step ([archon.md](archon.md#what-it-shows-while-the-task-waits)). It ends with exit 0, 3, 4 or 5 ([How it ends](archon.md#how-it-ends)).
-   - **To reconnect:** use the same v1 task id ([archon.md](archon.md#reconnect-to-the-same-task), and **Reconnect** in [hermes.md](hermes.md#run-it)). Never start the task again.
+   - **The wait:** `bash .archon/scripts/hyalos-wait.sh <task>` says who can act at each step and ends with exit 0, 3, 4 or 5 ([archon.md](archon.md#how-it-ends)). It needs no Archon. `hyalos status <task>` gives one reading.
+   - **To reconnect:** run `hyalos status <task>` and `hyalos result <task>` with the same v1 task id, from any terminal. Never start the task again.
    - **Success:** a wait that ends is not a success. Only `job_result`'s outcome `succeeded` is.
 6. **The customer verifies the record.** [verify-a-hyalos-record.md](verify-a-hyalos-record.md): the record's hash, the guest, the inputs and `hyalos-verify` under the customer's own keys. Exit 0 passes, 1 refuses and 2 is inconclusive. Check once that an altered copy is refused ([hyalos-preview-evidence.md](hyalos-preview-evidence.md#check-that-an-altered-copy-is-refused)).
 7. **The controlled series, and the way back.** [hyalos-preview-evidence.md](hyalos-preview-evidence.md):
@@ -62,9 +62,11 @@ No client and no agent takes a decision. The client holds only the agent credent
 
 | | Target | Clock |
 | --- | --- | --- |
-| **M1** | Under 600 seconds per client, on a prepared host | From launching the documented submission to the reply holding the v1 task id, the task identity and the program digest. Cold setup, from a clean host to `readiness.py check`'s `ready`, is timed apart. So is the time from launch to the result |
-| **M2** | Ten consecutive qualifying attempts on one installed candidate, in one environment, from one client path | `trials.py score`. A failed attempt stays in the series and starts the count again ([Score and publish](hyalos-preview-evidence.md#score-and-publish)) |
-| **M3** | A reader follows this page through both client paths, a reconnect, the customer's verification, the way back and the second task, with no private script | A dated replay of every step. One step that cannot be reproduced withholds M3 |
+| **M1** | Under 600 seconds, on a prepared host | From running `hyalos start-os` to its reply holding the v1 task id, the task identity and the program digest. Cold setup, from a clean host to `readiness.py check`'s `ready`, is timed apart. So is the time from the start to the result |
+| **M2** | Ten consecutive qualifying attempts on one installed candidate, in one environment, all started with `hyalos start-os` | `trials.py score`, with `--client cli`. A failed attempt stays in the series and starts the count again ([Score and publish](hyalos-preview-evidence.md#score-and-publish)) |
+| **M3** | A reader follows this page with Hyalos's own commands: a start, a reconnect, the customer's verification, the way back and the second task, with no private script | A dated replay of every step. One step that cannot be reproduced withholds M3 |
+
+**The measures leave the clients out.** Until December 24, 2026 the pack's [PRD](../plans/hyalos-preview/prd.md) measured M1 for each client and M3 through both client paths. On that date the owner restated them around Hyalos's own commands: Archon and Hermes are their users' responsibility, and a time taken through a client measures that client as much as Hyalos. Runs made from a client stay in the evidence, labelled with the client, and count for none of the three.
 
 ## The evidence
 
@@ -72,14 +74,12 @@ Every claim below names its date, where it ran, the version and who played which
 
 ### The measures, as of December 24, 2026
 
-- **M1: not shown.** No submission has been timed on a preview candidate. Earlier submissions, against engines built before the preview's slices (`42abe49` for task 165, `03f4ccf` for the rest), are in the table below:
-  - **Hermes 1.0.3:** one was timed, at 10 seconds to the three identifiers.
-  - **Archon:** no launch was timed, so no blanket pass is possible.
+- **M1: not shown.** No `hyalos start-os` has been timed on a preview candidate. The earlier submissions in the table below all came from clients, against engines built before the preview's slices (`42abe49` for task 165, `03f4ccf` for the rest), so none counts. One, from Hermes 1.0.3, reached the three identifiers in 10 seconds.
   - **Cold setup:** not timed. Only the scripted part, from a copied set to the readiness report, was timed: 4 seconds on the test host. That leaves out the owners' steps.
 - **M2: not shown. No series has been counted: 0 of 10.** The two earlier successes, jobs 171 and 181, would not count. Their posts were never matched at the destination, and they ran before the candidate.
 - **M3: withheld.**
   - **The dry run below:** reproduced every step that needs no owner.
-  - **The steps that need the owners:** not replayed on a real install, so they are not reproducible from this evidence. These are both client paths with a credential, a signature and an authorisation; the customer's system units across a reboot; and a return on a real install with a coding job.
+  - **The steps that need the owners:** not replayed on a real install, so they are not reproducible from this evidence. These are a start with `hyalos start-os`, a signature and an authorisation; the customer's system units across a reboot; and a return on a real install with a coding job.
 
 ### Submissions
 
@@ -129,4 +129,4 @@ Steps 2 to 7 on a real install were not run: they need the owners. Every one is 
 
 ### Adding to it
 
-Run a series as [hyalos-preview-evidence.md](hyalos-preview-evidence.md) says. Then add `trials.py publish`'s rows, the candidate's commit and inventory SHA-256, the environment, the client path, the date and who played each role. Rewrite the measures above only from those rows. If one person played two roles, say so. A miss at or above 600 seconds, a failed attempt and a field that could not be recorded each stay in the table, with its reason.
+Run a series as [hyalos-preview-evidence.md](hyalos-preview-evidence.md) says. Then add `trials.py publish`'s rows, the candidate's commit and inventory SHA-256, the environment, the path (`cli`), the date and who played each role. Rewrite the measures above only from those rows. If one person played two roles, say so. A miss at or above 600 seconds, a failed attempt and a field that could not be recorded each stay in the table, with its reason.
