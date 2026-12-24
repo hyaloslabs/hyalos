@@ -43,7 +43,13 @@ Keep the series file private: it holds receipts and paths. `trials.py` writes it
 ## Run one attempt
 
 1. Note the time with `date -u +%FT%TZ`. That is `--launched`.
-2. Run `hyalos start-os advisories <the four package lines>` once ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)). Note the time the reply holds all three identifiers: `--identified`. Note the identity and program from the reply.
+2. Run the start once, each package line in its own quotes ([hyalos-tasks.md](hyalos-tasks.md#tasks-the-agent-starts)):
+
+   ```
+   hyalos start-os advisories 'npm lodash 4.17.20' 'npm minimist 1.2.5' 'PyPI jinja2 2.11.2' 'crates.io time 0.1.43'
+   ```
+
+   Note the time the reply holds all three identifiers: `--identified`. Note the identity and program from the reply.
 3. Sign the program, if needed. The customer authorises the exact identity, and the agent's user passes the identifier.
 4. Follow the task to its result. Note the time of the result: `--finished`.
 5. Save what the engine says, in your own terminal:
