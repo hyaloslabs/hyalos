@@ -51,15 +51,16 @@ The holder's engine mode is in scope.
 | Audit and replay | `hyalos-os/audit/` | `Host`, the call limits, the contract (`contract.rs`), the program digest, replay, and what an audit states (`report.rs`) |
 | Verifier | `hyalos-os/verify/` | `hyalos-verify`, the customer's program |
 | Profile | `hyalos-os/profile/` | The execution profiles `hyalos.profile/1` and `/2` |
-| Attestation | `hyalos-os/attest/`, `hyalos-os/attest-check/`, `hyalos-os/notary/`, `hyalos-os/testkit/` | `attest` (`ask`, `check`, `pinned`, `link-key`), over TLSNotary; the customer's `notary` and `canary`, in their own crate, `hyalos-notary`, on `attest`'s library; and the stand-in provider `standin` the tests run, in the test kit `hyalos-testkit` (ADR-0153). The notary checks each run's intent link against the authorisation (ADR-0152) |
-| Connectors | `hyalos-os/connect/` | `hyalos-effect-github` (kind `0`) and `hyalos-effect-discord` (kind `1`), each reading its one credential from descriptor 3 and making one fixed-shape request, and `hyalos-source-osv`, which needs no credential and writes the framed inputs or nothing. [`EFFECTS.md`](../EFFECTS.md) states each kind |
+| Attestation | `hyalos-os/attest/`, `hyalos-os/attest-check/`, `hyalos-os/notary/`, `hyalos-os/testkit/` | `attest` (`ask`, `check`, `pinned`, `link-key`), over TLSNotary; the customer's `notary` and `canary`, in their own crate, `hyalos-notary`, on `attest`'s library; and the stand-in provider `standin` the tests run, in the test kit `hyalos-testkit` (ADR-0153). The notary checks each run's intent link against the authorisation (ADR-0152), and under `--existing`, as its systemd unit starts it, makes no missing key or sequences file (ADR-0162) |
+| Connectors | `hyalos-os/connect/` | `hyalos-effect-github` (kind `0`) and `hyalos-effect-discord` (kind `1`), each reading its one credential from descriptor 3 and making one fixed-shape request, `hyalos-source-osv`, which needs no credential and writes the framed inputs or nothing, and `hyalos-task-start`, which checks a task setup file, runs the source connector and prints the task and program digests for the engine, with no credential. [`EFFECTS.md`](../EFFECTS.md) states each kind |
 | Tasks and the SDK generator | `hyalos-os/tasks/`, `hyalos-os/generate/generate.py` | The digest, triage and advisory tasks' contracts, scripts and generated SDKs, and the contract corpus (`tasks/corpus/`). `tasks/count/` is an example tested offline only, with a Python harness that stands in for nothing the monitor does. The generator is Python, outside the monitor; its output travels as a code record, bound into the task identity |
 
 The record format is [`RECORD.md`](../RECORD.md), the guest interface [`ABI.md`](../ABI.md), and
 what a notary's customer must do on each change [`CHANGES.md`](../CHANGES.md).
 
 **Two kinds of ADR.** The repository's own ADRs have four digits and live under `docs/adr/`
-(ADR-0130 to ADR-0152 concern hyalOS). The plan packs under `docs/plans/` each number their own
+(ADR-0130 to ADR-0153, ADR-0161 and ADR-0162 concern hyalOS; ADR-0156 to ADR-0160 are the engine's
+side of a task an agent starts). The plan packs under `docs/plans/` each number their own
 decisions with three digits, under `docs/plans/<pack>/decisions/`, from ADR-001 in every pack, so
 the same number names different decisions in different packs. This file always names a pack ADR's
 pack. The packs that built hyalOS, under the parent `hyalos-kernel`: `hyalos-kernel-notary`,
@@ -67,12 +68,13 @@ pack. The packs that built hyalOS, under the parent `hyalos-kernel`: `hyalos-ker
 kernel, the runner's confinement and this package), `hyalos-kernel-python` (the Python guest spike),
 `hyalos-kernel-capsules` (the task contract, `hyalos.abi/2` and record version 5),
 `hyalos-guest-utf8` (the MicroPython guest's UTF-8 check), `hyalos-kernel-connectors` (the
-connectors and bindings) and `hyalos-kernel-engine` (the engine handoff).
+connectors and bindings), `hyalos-kernel-engine` (the engine handoff) and `hyalos-kernel-agent`
+(the task start helper). `hyalos-preview` added the notary's supervised start.
 
 ## Scope
 
-**Our own code.** All of `hyalos-os/`: about 9,500 lines of non-test Rust on the operator's side
-against a budget of 12,000 (ADR-0133), and about 1,700 in the customer's notary crate against a
+**Our own code.** All of `hyalos-os/`: about 9,800 lines of non-test Rust on the operator's side
+against a budget of 12,000 (ADR-0133), and about 1,800 in the customer's notary crate against a
 budget of its own of 2,500 (`cargo xtask lines`, ADR-0153), and the Python SDK generator. The test
 kit, `hyalos-os/testkit/`, is test code, not counted, like the tests. `unsafe` is allowed only in
 the eleven files of `crates/xtask/src/hyalos.rs::UNSAFE_FILES`, each use with a `SAFETY` comment
@@ -80,7 +82,10 @@ the eleven files of `crates/xtask/src/hyalos.rs::UNSAFE_FILES`, each use with a 
 package's first pin (`7a6e648`, 2026-11-25) that code has gained the task contract and
 `hyalos.abi/2` with record version 5 (ADR-0138 to ADR-0146), the connector tools and the operator's
 bindings, the holder's engine mode (the `HYALOS_*_FD` descriptors and `HYALOS_LEDGER_DIR`,
-ADR-0150, ADR-0151) and the notary's check of the run's intent link (ADR-0152). The MicroPython
+ADR-0150, ADR-0151), the notary's check of the run's intent link (ADR-0152), the task start helper
+`hyalos-task-start` (`hyalos-kernel-agent`), the probe's request shapes that fit in the hidden bytes
+(ADR-0161), and the notary's `--existing` start with the customer's systemd units under
+`hyalos-os/notary/systemd/` (ADR-0162). The MicroPython
 guest's port and patch under `spikes/438/micropython/` are in scope as a guest, which the threat
 model treats as hostile.
 
@@ -132,7 +137,8 @@ the operator's machine beyond what the runner can reach.
 ## Threat model
 
 From the `Modifier: security` sections of the `design.md` of `hyalos-kernel-core`,
-`hyalos-kernel-capsules`, `hyalos-kernel-connectors` and `hyalos-kernel-engine`.
+`hyalos-kernel-capsules`, `hyalos-kernel-connectors`, `hyalos-kernel-engine`, `hyalos-kernel-agent`
+(the task start helper) and `hyalos-preview` (the notary's supervised start).
 
 **Assets.** The operator's chain and signing path (the ledger key); the credentials a run uses: the
 model's bearer credential and the operator's transport key, which `attest` uses, and each effect
@@ -145,7 +151,10 @@ records (advisories from OSV or issue titles, untrusted); the five requests the 
 through port `0x1000`; frames on the runner channel; the kernel image file; the bindings file, or in
 engine mode the one bindings line and the descriptors the engine names in `HYALOS_*_FD`; the effect
 tool beside the monitor and the replies it and the source connector read; the first message on the
-notary link; the environment variables and arguments that select test behaviour.
+notary link; the task setup file and the guest and whole files it names, and the
+`hyalos-source-osv` and `task-kernel` the task start helper runs; the notary's key, transport key
+and sequences files when its supervised service restarts it; the environment variables and
+arguments that select test behaviour.
 
 **Attacker.** A guest, or a task input, that exploits `wasmi` and so controls the kernel image; from
 there, code that exploits the monitor's request handling and so controls the machine runner. A
@@ -175,6 +184,9 @@ record.
 | A body steered by hostile input breaks out of its template | Each kind refuses its fence, bidirectional and C0 controls and an over-long body before any request, and Discord gets every mention off | `hyalos-os/connect/src/lib_tests.rs::connectors_s_04_2_e1_tool_a_body_that_closes_the_block_sends_nothing`, `hyalos-os/connect/tests/github.rs::connectors_s_03_3_e1_tool_the_binary_refuses_the_fence_or_non_utf8_before_any_request` |
 | A service reply makes a tool echo a secret or record a false receipt | One request, no redirect, no retry, at most 1 MiB read; nothing printed on failure; the monitor records a receipt only of its kind's exact form for the bound destination | `hyalos-os/connect/tests/discord.rs::connectors_s_04_5_tool_no_run_prints_any_part_of_the_url`, `hyalos-os/monitor/src/live_tests.rs::connectors_7_4_monitor_only_a9s_two_forms_for_the_bound_destination_are_receipts`, `::connectors_8_1_monitor_only_discord_and_1_to_20_digits_is_a_chat_receipt` |
 | A hostile OSV reply shapes the inputs | The connector sends only the package list and the ids OSV returned, and writes nothing unless every reply has the exact shape; the contract's `accepts` bounds what it wrote. That the inputs came from OSV is a stated limit of every version 5 report | `hyalos-os/connect/tests/osv.rs::connectors_s_06_3_e2_tool_a_reply_of_another_shape_writes_nothing`, `::connectors_s_06_4_tool_requests_carry_only_the_list_and_ids_from_the_reply`, `hyalos-os/verify/tests/cli.rs::connectors_s_07_1_e2_every_golden_v5_report_ends_with_the_source_limit_once` |
+| A loose or swapped task setup file, guest or whole file makes the task start helper fetch or name another task | The setup file must be a regular file, not a symbolic link, mode 600 or 400, owned by the helper's user, and the same file once open; the guest and whole files it names the same, writable by neither group nor others in place of the mode rule. Nothing is fetched until all pass, and a refusal leaves no `guest` or `inputs` it wrote. The guest is copied from the handle checked; the whole files are only checked, and the source connector opens them again by path, so a swap after the check is not caught there, though the printed task digest covers what was fetched | `hyalos-os/connect/tests/task_start.rs::local_2_1_a_symbolic_link_is_unusable`, `::local_2_1_mode_644_is_unusable`, `::local_2_1_a_group_writable_guest_is_unusable`, `::local_2_1_a_group_writable_whole_file_is_unusable` |
+| Another program is run in place of the source connector or the monitor | The helper runs only `hyalos-source-osv` and `task-kernel` beside its own executable, each a regular file and not a symbolic link, owned by its user or root and writable by neither group nor others, as their directory must be, and refuses a missing one | `hyalos-os/connect/tests/task_start.rs::local_2_6_a_group_writable_task_kernel_is_refused`, `::local_2_6_a_group_writable_source_osv_is_refused`, `::local_2_6_a_missing_task_kernel_is_refused` |
+| A supervised restart of the notary, after its state is lost, enrols a new key or resets its ticket budget without the customer | Under `--existing`, as its systemd unit starts it, the notary makes no missing key, transport key or sequences file and exits writing nothing; a restart keeps the keys and the budget (ADR-0162) | `hyalos-os/attest/tests/notary.rs::existing_s_04_1_e3_a_missing_file_refuses_the_supervised_start_and_writes_nothing`, `::existing_s_04_1_e2_a_supervised_restart_keeps_the_keys_and_the_budget`, `::existing_a_supervised_start_makes_no_directory_and_no_lock` |
 | An operator runs a task over inputs the customer did not authorise | The first message carries the run's intent link; the notary refuses `task` unless its hash is the run and its task is the authorisation's, before any ticket is spent or session served (ADR-0152). The monitor reports it `NoAuthorisation` | `hyalos-os/attest/tests/notary.rs::adr_0152_an_intent_naming_another_task_is_refused_task_and_spends_nothing`, `::adr_0152_intent_bytes_that_are_not_the_runs_link_are_refused_task`, `hyalos-os/monitor/src/forgery_engine_tests.rs::engine_s_07_5_e2_a_run_on_inputs_one_byte_different_is_refused_before_it_is_served` |
 | A notary or tool of another release serves a run | The release, which ends in a digest of the request templates, is the first thing the notary compares; it answers `release`, which the monitor reports as `ReleaseMismatch`, before the canary is read or any ticket spent | `hyalos-os/attest/tests/notary.rs::adr_0152_a_tool_of_the_release_before_hears_release_and_spends_nothing`, `::capsules_s_06_6_e2_a_run_of_the_old_release_is_refused_and_no_ticket_is_spent` |
 | An operator presents a forged record: other inputs under the authorisation, another run told to the notary, a changed body | The audit recomputes the task and checks it against the ticket and the intent, and replay refuses any difference from what the guest gives | `hyalos-os/monitor/src/forgery_tests.rs::record_s_05_7_e2_a_varied_input_under_the_original_authorisation_is_refused`, `::s_03_5_e5_an_operator_who_tells_the_notary_another_run_is_refused`, `hyalos-os/monitor/src/live_tests.rs::connectors_s_04_6_e1_monitor_a_chat_record_replayed_with_a_changed_body_diverges` |
@@ -342,8 +354,9 @@ Each of these is known and accepted for now. A finding that one is worse than st
   Every version 5 report says so (`hyalos-os/audit/src/report.rs::SOURCE_LIMIT`).
 - The notary must be upgraded with the operator's tools: `attest` is 0.3.0, and a notary or tool of
   another release refuses every session `release`, spending nothing (`CHANGES.md`).
-- The released verifier `verifier-v0.2.0` reads record versions 1 to 5. A customer still holding
-  `verifier-v0.1.0` cannot audit a version 5 record, so a current run needs the new release.
+- The released verifier `verifier-v0.2.1` reads record versions 1 to 5, as `verifier-v0.2.0` did;
+  0.2.1 is built with serde_json 1.0.157 (#639). A customer still holding `verifier-v0.1.0` cannot
+  audit a version 5 record.
 - The deadline's call time was measured on the one-process path only; the two-machine path is not
   measured, and the question ceiling of 200 is provisional (ADR-0140).
 - `RECORD.md`'s "What a pass does not prove" lists the rest, including the hidden bytes of a
@@ -424,30 +437,29 @@ No bare-metal host has been measured.
 
 - #491: the independent review this package is for. Its scope, which #412 asked for, is
   `scope.toml`.
-- #615: `hyalos-os/monitor/src/live_tests.rs::connectors_7_1_monitor_the_tool_has_no_core_file_and_a_failed_step_starts_nothing`,
-  the leaked-descriptor test, failed once in CI and passed on the rerun. The cause is not
-  diagnosed: an `ETXTBSY` race in the test, or the leaked descriptor reaching another test's child.
-- #441 and #442: the other request shapes that fit in a request's hidden bytes, and whether to prove
-  in zero knowledge that they hold no line break.
+- #442: whether to prove in zero knowledge that a request's hidden bytes hold no line break.
+  ADR-0161 settled #441: the probe sends the eight line-ending pairs that fit, and on the operator's
+  runs the provider refused five and read the other three as the approved body. The shape with an
+  `x-api-key` header after a junk bearer was not tested and stays a limit (ADR-012 of `hyalos-kernel-notary`).
 
 ## Commit under review
 
-`2ba10d5c23a009cde204bf3ba6cd768a291a8b9c`
+`1905e71d5804bf2d51644e3b35563ea474f060bd`
 
-This is `main` when this package was re-pinned, and the commit the releases `v0.1.10` and
-`verifier-v0.2.0` were built from: the merge-base of the pull request that re-pins it,
+This is `main` when this package was re-pinned, and the commit the releases `v0.1.11` and
+`verifier-v0.2.1` were built from: the merge-base of the pull request that re-pins it,
 since a file cannot name the commit that adds it. The code under review is that commit. The pull
 request changes only this file, so on the commit that merges it this prints nothing:
 
 ```bash
-git diff --stat 2ba10d5c23a009cde204bf3ba6cd768a291a8b9c HEAD -- hyalos-os ':(exclude)hyalos-os/review/README.md'
+git diff --stat 1905e71d5804bf2d51644e3b35563ea474f060bd HEAD -- hyalos-os ':(exclude)hyalos-os/review/README.md'
 ```
 
 A clone of `main` is at a later commit. Run the commands below from it, since the commit under
 review holds the previous version of this file, and run the command above first: while it prints
 nothing, hyalOS's code in the clone is the code under review. If it prints anything, the code has
 moved since: read the commit above in a separate worktree
-(`git worktree add ../under-review 2ba10d5c23a009cde204bf3ba6cd768a291a8b9c`), and treat what
+(`git worktree add ../under-review 1905e71d5804bf2d51644e3b35563ea474f060bd`), and treat what
 changed after it as out of scope. The MicroPython guest is outside `hyalos-os/`; check it the same
 way with `git diff --stat <commit> HEAD -- spikes/438/micropython spikes/438/guests`.
 
@@ -507,11 +519,11 @@ cargo run --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel
 cargo run --release --locked --manifest-path hyalos-os/Cargo.toml -p task-kernel -- probe-host
 ```
 
-The four test runs must pass. On the commit under review CI (run `47664953873`) reported, for the
-workspace, 853 passed and 6 ignored over 44 test binaries (the ignored ones rewrite committed
+The four test runs must pass. On the commit under review CI (run `51688737380`) reported, for the
+workspace, 891 passed and 6 ignored over 45 test binaries (the ignored ones rewrite committed
 evidence and are run only by hand), `release_switches` 9, the connectors' release test 3 and the
-audit's default-build tests 4; the workspace step took about nine and a half minutes with a warm
-build cache. The fuzzer ends with exit 0 and a line `100000 random requests: …, no crash`. The
+audit's default-build tests 4; the workspace step took about eleven and a quarter minutes with a
+warm build cache. The fuzzer ends with exit 0 and a line `100000 random requests: …, no crash`. The
 probe prints five lines and exits 0 when all five are blocked or 1 when any is reachable; both are
 results, to compare with the table under **Limits**. Exit 2 means it could not test.
 
